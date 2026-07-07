@@ -23,19 +23,22 @@
 
 | 层次 | 选型 |
 |------|------|
-| Agent 框架 | LangGraph (Python) |
+| Agent 框架 | LangGraph (Python 3.13) |
 | Web 框架 | FastAPI |
-| 异步驱动 | asyncpg + SQLAlchemy 2.0 (async) |
+| 包管理 | uv |
+| 异步驱动 | asyncpg + SQLAlchemy 2.0 (async, 混合策略) |
 | ORM 迁移 | alembic |
-| 前端 | React 19 + TanStack Router/Query + Zustand + shadcn/ui + Tailwind v4 |
-| 构建工具 | Vite 8 / pnpm 11 |
+| 前端 | React 19.2 + TypeScript 7.0 + Vite (Rolldown) 8.1 + React Compiler |
+| 前端状态 | TanStack Router 1.170 + TanStack Query 5.101 + Zustand 5.0 + Zod 4.4 |
+| 前端 Lint | oxlint + oxfmt |
+| 前端组件 | shadcn/ui + Tailwind CSS v4 + Framer Motion |
 | 主数据库 | PostgreSQL 17 + pgvector + pg_uuidv7 + JSONB + 分区表 |
-| 缓存/实时 | Redis 7.4+ |
+| 缓存/实时 | Redis 8.0 |
 | 对象存储 | MinIO / AWS S3 |
 | 消息队列 | Redis Streams |
 | 连接池 | PgBouncer |
-| 工具调用 | MCP 协议 |
-| 可观测性 | OpenTelemetry + Langfuse + Prometheus + Grafana + Jaeger |
+| 工具调用 | MCP 协议（自研 + 社区现成） |
+| 可观测性 | OpenTelemetry + Langfuse + Prometheus + Grafana + Jaeger + Loki |
 
 > 数据持久化统一基于 **PostgreSQL 17 + pgvector**（结构化数据 + 向量检索 + JSONB 灵活字段 + 分区表）。主键采用 **UUID v7**（时间有序，索引友好）。详见 [架构设计](docs/architecture.md)。
 
@@ -45,10 +48,10 @@
 
 ### 环境要求
 
-- Python 3.12+
+- Python 3.13+ / uv
 - Node.js 22+ / pnpm 11+
 - PostgreSQL 17+ (启用 `pg_uuidv7`、`vector`、`pg_trgm` 扩展)
-- Redis 7.4+
+- Redis 8.0+
 
 ### 启动后端
 
@@ -87,8 +90,10 @@ docker compose up -d              # 启动 PG / Redis / MinIO / MCP Servers / �
 | 文档 | 内容 |
 |------|------|
 | [总体架构设计](docs/architecture.md) | 分层架构、数据流闭环、技术栈、关键架构决策 |
-| [世界引擎设计](docs/world-engine.md) | World Tick / Character Tick / 多智能体调度 |
-| [Action系统设计](docs/action-system.md) | Action 定义、分类、执行闭环、注册机制 |
+| [角色设计](docs/character-design.md) | 角色档案、实时状态、记忆模型、计划系统、关系图谱、角色卡 |
+| [小镇设计](docs/town-design.md) | 世界地图、场景清单、移动矩阵、资源系统、节日与事件 |
+| [世界引擎设计](docs/world-engine.md) | World Tick / Character Tick / 演化列表 / 作息 / 动态耗时 |
+| [Action系统设计](docs/action-system.md) | Action 定义、结构化决策、参数化、完成事件、主动分享、LLM 边界 |
 | [记忆系统设计](docs/memory-system.md) | 三层记忆、pgvector 检索、反思、规划 |
 | [模块与MCP系统设计](docs/module-system.md) | 模块管理器、生命周期、MCP 工具调用层 |
 | [消息服务设计](docs/messaging-service.md) | 多平台接入、消息标准化、主动推送 |
@@ -132,8 +137,8 @@ ai-town/
 │   │   ├── pyproject.toml
 │   │   ├── Dockerfile
 │   │   └── tests/
-│   ├── frontend/               # React 前端
-│   ├── mcp-servers/            # MCP Server 集合
+│   ├── frontend/               # React 19 前端 (React Compiler + oxlint + 二次元现代风)
+│   ├── mcp-servers/            # MCP Server 集合 (自研: code-executor/shop/social 等)
 │   └── shared/                 # 前后端共享 (types / openapi)
 ├── docs/                       # 项目文档
 ├── docker-compose.yml
