@@ -38,7 +38,7 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
     def __init__(self, session: AsyncSession):
         super().__init__(session, MemoryEpisode)
 
-    async def add(self, episode: MemoryEpisode) -> MemoryEpisode:
+    async def add(self, obj: MemoryEpisode) -> MemoryEpisode:
         """添加记忆（ORM）
 
         ⚠️ 新增记忆时 materialized=false，embedding=NULL。
@@ -46,9 +46,9 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
 
         引用完整性由数据库外键保证（character_id REFERENCES characters.id ON DELETE CASCADE）。
         """
-        self.session.add(episode)
+        self.session.add(obj)
         await self.session.flush()
-        return episode
+        return obj
 
     async def recent(
         self, character_id: UUID, limit: int = 50
@@ -96,11 +96,21 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
     ) -> list[MemoryEpisode]:
         """拉取未向量化的记忆（供 embedding worker 异步处理）
 
-        利用 idx_mem_unmaterialized 部分索引。
+        利用 idx_mem_unmaterialized 部分索引（已排除 fail_count >= 5 的熔断记忆）。
+        v4: 同时排除未到 next_retry_at 时间的记忆（指数退避）。
         """
+        from datetime import datetime, timezone
+
+        now = datetime.now(timezone.utc)
         stmt = (
             select(MemoryEpisode)
-            .where(MemoryEpisode.materialized.is_(False))
+            .where(
+                MemoryEpisode.materialized.is_(False),
+                MemoryEpisode.fail_count < 5,  # 跳过熔断记忆
+                # v4: 仅拉取 next_retry_at 为 NULL（未失败过）或已到重试时间的记忆
+                (MemoryEpisode.next_retry_at.is_(None))
+                | (MemoryEpisode.next_retry_at <= now),
+            )
             .order_by(MemoryEpisode.timestamp)
             .limit(limit)
             .with_for_update(skip_locked=True)  # 跳过被锁的行，避免 worker 竞争
@@ -116,6 +126,8 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
     ) -> None:
         """更新记忆的向量并标记为已 materialize
 
+        成功时清空 fail_count、last_error、next_retry_at。
+
         Args:
             episode_id: 记忆 ID
             character_id: 角色 ID（分区键，必须提供）
@@ -127,10 +139,87 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
                 MemoryEpisode.id == episode_id,
                 MemoryEpisode.character_id == character_id,
             )
-            .values(embedding=embedding, materialized=True)
+            .values(
+                embedding=embedding,
+                materialized=True,
+                fail_count=0,        # 成功后清空失败计数
+                last_error=None,
+                next_retry_at=None,  # v4: 清空重试时间
+            )
         )
         await self.session.execute(stmt)
         await self.session.flush()
+
+    async def mark_embedding_failed(
+        self,
+        episode_id: UUID,
+        character_id: UUID,
+        error: str,
+    ) -> None:
+        """标记向量化失败（v3 新增，v4 增加指数退避）
+
+        累加 fail_count，记录 last_error（截断 1000 字），
+        并根据 fail_count 设置 next_retry_at（指数退避）。
+        达到最大重试次数（5）后，由 fetch_unmaterialized 自动过滤。
+
+        退避策略：
+            retry 1 → 60s 后
+            retry 2 → 180s 后
+            retry 3 → 600s 后
+            retry 4 → 1800s 后
+            retry 5 → 熔断（不再重试）
+
+        Args:
+            episode_id: 记忆 ID
+            character_id: 角色 ID（分区键，必须提供）
+            error: 错误信息
+        """
+        from datetime import datetime, timedelta, timezone
+
+        # 指数退避表（秒）：fail_count 累加后的值 → 等待秒数
+        backoff_seconds = {1: 60, 2: 180, 3: 600, 4: 1800}
+
+        truncated_error = error[:1000] if error else "unknown error"
+
+        # 先读取当前 fail_count 以计算 next_retry_at
+        stmt_select = select(MemoryEpisode.fail_count).where(
+            MemoryEpisode.id == episode_id,
+            MemoryEpisode.character_id == character_id,
+        )
+        result = await self.session.execute(stmt_select)
+        current_fail_count = result.scalar_one()
+
+        new_fail_count = current_fail_count + 1
+        wait_seconds = backoff_seconds.get(new_fail_count, 0)
+        next_retry = (
+            datetime.now(timezone.utc) + timedelta(seconds=wait_seconds)
+            if wait_seconds > 0
+            else None
+        )
+
+        stmt = (
+            update(MemoryEpisode)
+            .where(
+                MemoryEpisode.id == episode_id,
+                MemoryEpisode.character_id == character_id,
+            )
+            .values(
+                fail_count=new_fail_count,
+                last_error=truncated_error,
+                next_retry_at=next_retry,
+            )
+        )
+        await self.session.execute(stmt)
+        await self.session.flush()
+        logger.warning(
+            "embedding_marked_failed",
+            episode_id=str(episode_id),
+            character_id=str(character_id),
+            error=truncated_error[:200],
+            fail_count=new_fail_count,
+            next_retry_at=next_retry.isoformat() if next_retry else None,
+            circuit_broken=new_fail_count >= 5,
+        )
 
     async def search_hybrid(
         self, character_id: UUID, query_vec: list[float], top_k: int = 10

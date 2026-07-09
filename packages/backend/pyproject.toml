@@ -7,6 +7,8 @@ dependencies = [
     # Web 框架
     "fastapi>=0.115",
     "uvicorn[standard]>=0.34",
+    # WebSocket（FastAPI/Starlette 底层实现之一，显式声明避免被移除）
+    "websockets>=13.0",
     # 数据库
     "sqlalchemy[asyncio]>=2.0",
     "alembic>=1.14",
@@ -36,6 +38,9 @@ dependencies = [
     "python-jose[cryptography]>=3.3",
     "passlib[bcrypt]>=1.7",
     "pyyaml>=6.0",
+    # 定时调度（月度分区预创建、Phase 3.5 成本控制等）
+    "apscheduler>=3.11",
+    "fastmcp>=3.4.4",
 ]
 
 [project.optional-dependencies]
