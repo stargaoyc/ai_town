@@ -19,6 +19,10 @@ class Character(Base):
 
     来源：角色卡 YAML 导入
     关联：character_states / action_records / memory_episodes / plans / relations
+
+    ⚠️ personality 列已在 0002_optimize 迁移中删除：
+    - 性格标签统一存储在 traits.personality（list[str]）中
+    - 角色卡导入时 importer 会自动将 personality 合并到 traits
     """
     __tablename__ = "characters"
 
@@ -26,14 +30,19 @@ class Character(Base):
     name: Mapped[str] = mapped_column(String(100), comment="角色名")
     age: Mapped[int | None] = mapped_column(Integer, comment="年龄")
     occupation: Mapped[str | None] = mapped_column(String(100), comment="职业")
-    personality: Mapped[dict] = mapped_column(JSONB, default=list, comment="性格标签列表")
-    traits: Mapped[dict] = mapped_column(JSONB, default=dict, comment="特征字典（hobby/schedule/mbti 等）")
+    traits: Mapped[dict] = mapped_column(
+        JSONB, default=dict,
+        comment="特征字典（personality/hobby/schedule/mbti 等）"
+    )
     backstory: Mapped[str | None] = mapped_column(Text, comment="背景故事")
     avatar_url: Mapped[str | None] = mapped_column(String(500), comment="头像 URL")
     voice_preset: Mapped[str | None] = mapped_column(String(100), comment="语音预设")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, comment="是否参与世界")
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP, server_default="now()", comment="创建时间"
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP, server_default="now()", onupdate="now()", comment="更新时间（触发器自动维护）"
     )
 
     # 关联
@@ -66,6 +75,10 @@ class CharacterState(Base):
     current_action: Mapped[dict | None] = mapped_column(JSONB, comment="当前动作")
     phone_battery: Mapped[int] = mapped_column(Integer, default=75, comment="手机电量 0-100")
     social_energy: Mapped[int] = mapped_column(Integer, default=60, comment="社交能量 0-100")
+    version: Mapped[int] = mapped_column(
+        Integer, default=1, nullable=False,
+        comment="乐观锁版本号（防止并发覆盖）"
+    )
     updated_at: Mapped[datetime] = mapped_column(
         TIMESTAMP, server_default="now()", onupdate="now()", comment="更新时间"
     )

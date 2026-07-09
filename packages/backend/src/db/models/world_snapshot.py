@@ -1,6 +1,11 @@
-"""世界快照模型 - 用于世界回放与恢复
+"""世界快照模型 - 冷启动恢复用
 
-定期持久化世界状态，支持回滚到任意时间点。
+事件溯源 + 定期快照架构：
+- world_events: 差分事件（高频，仅状态变化时写入）
+- world_snapshots: 完整状态快照（低频，每 1000 Tick 存一次）
+- 冷启动：加载最新快照 → 回放之后的增量事件 → 恢复状态
+
+⚠️ world_snapshots 在 0001_init 中创建，v2 曾误删，v3 已恢复保留。
 """
 from datetime import datetime
 from uuid import UUID
@@ -14,29 +19,46 @@ from src.db.base import Base
 
 
 class WorldSnapshot(Base):
-    """世界快照表
+    """世界快照表 - 每 1000 Tick 存一次完整世界状态
 
-    快照内容：
-    - tick_id: 第几个 World Tick
-    - world_time: 虚拟时间
-    - weather: 天气
-    - locations: 各场景状态与在场角色
+    用于冷启动恢复：从最新快照开始，仅回放之后的增量 world_events，
+    将启动时间控制在恒定范围内（避免随运行时长线性增长）。
+
+    字段说明：
+    - tick_id: 快照对应的 Tick 序号
+    - world_time: 虚拟世界时间
+    - weather: 天气状态
+    - locations: 所有场景状态（拥挤度等）
     - resources: 资源状态
-    - active_events: 活跃事件
-
-    用途：调试回放、灾难恢复
+    - active_events: 活跃事件列表
     """
     __tablename__ = "world_snapshots"
 
-    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
-    tick_id: Mapped[int] = mapped_column(BigInteger, comment="Tick 序号")
-    world_time: Mapped[datetime] = mapped_column(comment="虚拟时间")
-    weather: Mapped[str | None] = mapped_column(String(20), comment="天气")
-    locations: Mapped[dict] = mapped_column(JSONB, comment="场景状态")
-    resources: Mapped[dict] = mapped_column(JSONB, comment="资源状态")
-    active_events: Mapped[list] = mapped_column(JSONB, default=list, comment="活跃事件")
+    id: Mapped[UUID] = mapped_column(
+        primary_key=True, default=uuid7, comment="快照 ID"
+    )
+    tick_id: Mapped[int] = mapped_column(
+        BigInteger, comment="快照对应的 Tick 序号"
+    )
+    world_time: Mapped[datetime | None] = mapped_column(
+        TIMESTAMP(timezone=True), comment="虚拟世界时间"
+    )
+    weather: Mapped[str | None] = mapped_column(
+        String(20), comment="天气状态"
+    )
+    locations: Mapped[dict | None] = mapped_column(
+        JSONB, comment="所有场景状态 JSON"
+    )
+    resources: Mapped[dict | None] = mapped_column(
+        JSONB, comment="资源状态 JSON"
+    )
+    active_events: Mapped[dict | None] = mapped_column(
+        JSONB, comment="活跃事件列表 JSON"
+    )
     created_at: Mapped[datetime] = mapped_column(
-        TIMESTAMP(timezone=True), server_default="now()", comment="创建时间"
+        TIMESTAMP(timezone=True), server_default="now()", comment="快照创建时间"
     )
 
-    __table_args__ = (Index("idx_world_tick", "tick_id"),)
+    __table_args__ = (
+        Index("idx_world_tick", "tick_id"),
+    )

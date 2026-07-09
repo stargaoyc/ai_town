@@ -2,10 +2,12 @@
 
 启动流程：
 1. 初始化 Redis / LLM / Action Registry / Memory Services
-2. 启动 World Engine（后台任务）
-3. 启动 Character Tick Engine（后台任务）
-4. 注册 API 路由
-5. 监听 shutdown 信号，优雅停止
+2. 预创建数据库分区（pre_create_partitions）
+3. 启动 Embedding Worker（异步向量化后台任务）
+4. 启动 World Engine（后台任务）
+5. 启动 Character Tick Engine（后台任务）
+6. 注册 API 路由
+7. 监听 shutdown 信号，优雅停止
 
 API 路由：
 - /health - 健康检查
@@ -33,11 +35,12 @@ from src.db.repositories import (
     ActionRepository,
     CharacterRepository,
     MemoryRepository,
-    SnapshotRepository,
+    WorldEventRepository,
 )
 from src.db.session import db
 from src.llm import LLMClient, PromptTemplates
 from src.memory import EpisodeService, ReflectionService, RetrievalService
+from src.memory.embedding_worker import EmbeddingWorker
 from src.modules import (
     CharacterImporter,
     DurationCalculator,
@@ -65,6 +68,7 @@ character_engine: CharacterTickEngine | None = None  # type: ignore
 registry: ActionRegistry | None = None
 llm: LLMClient | None = None
 prompts: PromptTemplates | None = None
+embedding_worker: EmbeddingWorker | None = None
 
 
 @asynccontextmanager
@@ -80,6 +84,7 @@ async def lifespan(app: FastAPI):
     """
     global redis, world_engine, character_engine, registry, llm, prompts
     global scene_loader, schedule_system, duration_calculator, movement_system
+    global embedding_worker
 
     logger.info("ai_town_backend_starting")
 
@@ -92,6 +97,18 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error("redis_connection_failed", error=str(e), exc_info=True)
         raise
+
+    # 1.5 预创建分区（确保月初写入不报错）
+    try:
+        from src.db.session import db
+        from sqlalchemy import text
+        async with db.session() as session:
+            await session.execute(text("SELECT pre_create_partitions(3);"))
+            await session.commit()
+        logger.info("partitions_pre_created", months_ahead=3)
+    except Exception as e:
+        logger.warning("partition_pre_create_failed", error=str(e), exc_info=True)
+        # 不中断启动，分区可能已存在或由运维手动创建
 
     # 2. 初始化 LLM 客户端
     try:
@@ -110,6 +127,21 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error("action_registry_initialization_failed", error=str(e), exc_info=True)
         raise
+
+    # 3.5 启动 Embedding Worker（异步向量化后台任务）
+    embedding_task: asyncio.Task | None = None
+    try:
+        embedding_worker = EmbeddingWorker(
+            session_factory=db.session,
+            llm_client=llm,
+            batch_size=20,
+            poll_interval=5.0,
+        )
+        embedding_task = asyncio.create_task(embedding_worker.run())
+        logger.info("embedding_worker_started", batch_size=20, poll_interval=5.0)
+    except Exception as e:
+        logger.error("embedding_worker_start_failed", error=str(e), exc_info=True)
+        embedding_worker = None
 
     # 4. 启动 World Engine
     try:
@@ -169,6 +201,17 @@ async def lifespan(app: FastAPI):
 
     # === Shutdown ===
     logger.info("ai_town_backend_shutting_down")
+
+    # 停止 Embedding Worker
+    if embedding_worker:
+        await embedding_worker.stop()
+        logger.info("embedding_worker_stopped")
+    if embedding_task:
+        embedding_task.cancel()
+        try:
+            await embedding_task
+        except asyncio.CancelledError:
+            pass
 
     # 取消 Character Tick 循环
     if character_tick_task:
@@ -342,7 +385,7 @@ async def get_character(character_id: str):
             "name": character.name,
             "age": character.age,
             "occupation": character.occupation,
-            "personality": character.personality,
+            "personality": character.traits.get("personality", []),
             "traits": character.traits,
             "backstory": character.backstory,
             "is_active": character.is_active,
@@ -371,31 +414,33 @@ async def get_world_state():
     return {"data": dict(state)}
 
 
-@app.get("/api/v1/world/snapshot/{tick_id}")
-async def get_world_snapshot(tick_id: int):
-    """获取历史快照
+@app.get("/api/v1/world/events/{tick_id}")
+async def get_world_events(tick_id: int):
+    """获取指定 Tick 的世界事件
 
     Args:
         tick_id: Tick ID
 
     Returns:
-        世界历史快照
+        该 Tick 的所有世界事件（差分记录）
     """
     async with db.session() as session:
-        repo = SnapshotRepository(session)
-        snapshot = await repo.get_by_tick(tick_id)
+        repo = WorldEventRepository(session)
+        events = await repo.get_by_tick(tick_id)
 
-    if not snapshot:
-        raise HTTPException(status_code=404, detail="Snapshot not found")
+    if not events:
+        raise HTTPException(status_code=404, detail="No events found for this tick")
 
     return {
-        "tick_id": snapshot.tick_id,
-        "world_time": snapshot.world_time.isoformat() if snapshot.world_time else None,
-        "weather": snapshot.weather,
-        "locations": snapshot.locations,
-        "resources": snapshot.resources,
-        "active_events": snapshot.active_events,
-        "created_at": snapshot.created_at.isoformat(),
+        "tick_id": tick_id,
+        "events": [
+            {
+                "event_type": e.event_type,
+                "payload": e.payload,
+                "created_at": e.created_at.isoformat(),
+            }
+            for e in events
+        ],
     }
 
 
@@ -591,6 +636,9 @@ async def get_admin_status():
         "llm": {
             "initialized": llm is not None,
             "model": settings.model_chat,
+        },
+        "embedding_worker": {
+            "running": embedding_worker is not None and embedding_worker._running,
         },
         "phase2": {
             "scene_loader": scene_loader is not None,
