@@ -67,6 +67,7 @@ from src.observability import (
 )
 from src.scheduler import PartitionScheduler
 from src.security.rate_limiter import RateLimiter
+from src.adapters import OneBotAdapter
 
 # 尝试导入 CharacterTickEngine（可能尚未创建）
 try:
@@ -92,6 +93,9 @@ rate_limiter: RateLimiter | None = None
 
 # WebSocket 连接管理器（单例）- 用于 Web 客户端实时聊天
 ws_manager = WebSocketManager()
+
+# OneBot v12 适配器（QQ 机器人接入）
+onebot_adapter = OneBotAdapter()
 
 
 @asynccontextmanager
@@ -259,10 +263,24 @@ async def lifespan(app: FastAPI):
         manager=type(ws_manager).__name__,
     )
 
+    # 8. 启动 OneBot 适配器（QQ 机器人反向 WebSocket）
+    try:
+        await onebot_adapter.start()
+        logger.info("onebot_adapter_started", endpoint="/ws/onebot/v12")
+    except Exception as e:
+        logger.error("onebot_adapter_start_failed", error=str(e), exc_info=True)
+
     yield
 
     # === Shutdown ===
     logger.info("ai_town_backend_shutting_down")
+
+    # 停止 OneBot 适配器
+    try:
+        await onebot_adapter.stop()
+        logger.info("onebot_adapter_stopped")
+    except Exception as e:
+        logger.error("onebot_adapter_stop_failed", error=str(e))
 
     # 停止分区调度器
     if partition_scheduler:
@@ -357,10 +375,15 @@ async def _character_tick_loop() -> None:
 # === FastAPI 应用实例 ===
 # /health 和 /ws 端点无需鉴权，所有 /api/v1/ 路由强制鉴权
 async def _api_auth(request: Request) -> dict | None:
-    """条件鉴权：仅 /api/ 路径需要鉴权（登录接口豁免）"""
-    if request.url.path.startswith("/api/"):
-        if request.url.path == "/api/v1/auth/login":
-            return None
+    """条件鉴权：仅 /api/ 路径需要鉴权（登录接口豁免）
+
+    WebSocket 路径跳过鉴权（Request 依赖在 WebSocket 上下文中不可用）。
+    """
+    path = request.url.path
+    # WebSocket 路径和登录接口跳过鉴权
+    if path.startswith("/ws/") or path == "/api/v1/auth/login":
+        return None
+    if path.startswith("/api/"):
         return await auth_dependency(request)
     return None
 
@@ -370,7 +393,6 @@ app = FastAPI(
     description="二次元 AI 小镇陪伴智能体 - World Engine + LangGraph",
     version="0.1.0",
     lifespan=lifespan,
-    dependencies=[Depends(_api_auth)],
 )
 
 # CORS 中间件
@@ -382,8 +404,78 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# 鉴权中间件（ASGI 层面，兼容 WebSocket）
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+
+class AuthMiddleware:
+    """ASGI 鉴权中间件：仅 /api/ 路径需要鉴权，WebSocket 和其他路径豁免"""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            # WebSocket / lifespan 直接透传
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        # 豁免：非 /api/ 路径、登录接口
+        if not path.startswith("/api/") or path == "/api/v1/auth/login":
+            await self.app(scope, receive, send)
+            return
+
+        # 从 headers 中提取 Authorization
+        headers = dict(scope.get("headers", []))
+        auth_header = headers.get(b"authorization", b"").decode()
+        api_key_header = headers.get(b"x-api-key", b"").decode()
+
+        # 验证 JWT 或 API Key
+        from src.auth import verify_token, _validate_api_key
+
+        authenticated = False
+        if auth_header.startswith("Bearer "):
+            token = auth_header[7:]
+            try:
+                verify_token(token)
+                authenticated = True
+            except Exception:
+                pass
+        elif api_key_header and _validate_api_key(api_key_header):
+            authenticated = True
+
+        if not authenticated:
+            # 返回 401
+            await _send_401(send)
+            return
+
+        await self.app(scope, receive, send)
+
+
+async def _send_401(send: Send) -> None:
+    body = b'{"detail":"Not authenticated"}'
+    await send({
+        "type": "http.response.start",
+        "status": 401,
+        "headers": [
+            [b"content-type", b"application/json"],
+            [b"content-length", str(len(body)).encode()],
+        ],
+    })
+    await send({
+        "type": "http.response.body",
+        "body": body,
+    })
+
+
+app.add_middleware(AuthMiddleware)
+
 # 注册 WebSocket 路由（/ws/chat/{character_id}）
 app.include_router(ws_router)
+
+# 注册 OneBot v12 反向 WebSocket 路由（/ws/onebot/v12）
+app.include_router(onebot_adapter.router)
 
 # Phase 4: 可观测性初始化（OTel Trace + Prometheus Metrics + Langfuse）
 setup_tracing(app)
@@ -411,28 +503,30 @@ async def health():
 
 @app.post("/api/v1/auth/login")
 async def login(body: dict):
-    """登录接口 - 通过 API Key 换取 JWT Token
+    """登录接口 - 账号密码换取 JWT Token
 
-    请求体: {"api_key": "your-api-key"}
-    返回: {"token": "jwt_token", "user_id": "static", "expires_in": 86400}
+    请求体: {"username": "admin", "password": "admin123"}
+    返回: {"token": "jwt_token", "user_id": "admin", "expires_in": 86400}
     """
     import secrets
 
-    api_key = body.get("api_key", "")
-    if not api_key:
-        raise HTTPException(status_code=400, detail="api_key is required")
+    username = body.get("username", "")
+    password = body.get("password", "")
+    if not username or not password:
+        raise HTTPException(status_code=400, detail="username and password are required")
 
-    # 校验 API Key（与 middleware 中 _validate_api_key 逻辑一致）
-    if not settings.api_key or not secrets.compare_digest(api_key, settings.api_key):
-        raise HTTPException(status_code=401, detail="Invalid API key")
+    # 校验账号密码
+    if not secrets.compare_digest(username, settings.admin_username) or not secrets.compare_digest(password, settings.admin_password):
+        logger.warning("auth_login_failed", username=username)
+        raise HTTPException(status_code=401, detail="Invalid username or password")
 
     # 生成 JWT Token
-    token = create_token("static")
-    logger.info("auth_login_success", user_id="static")
+    token = create_token(username)
+    logger.info("auth_login_success", user_id=username)
 
     return {
         "token": token,
-        "user_id": "static",
+        "user_id": username,
         "expires_in": settings.jwt_expire_hours * 3600,
     }
 
@@ -520,13 +614,42 @@ async def get_world_state():
     """获取世界状态
 
     Returns:
-        世界当前状态（从 Redis 读取）
+        世界当前状态（与前端 WorldState 接口对齐）
     """
     if not redis:
         raise HTTPException(status_code=503, detail="Redis not connected")
 
+    import json
+
     state = await redis.hgetall("world:state")
-    return {"data": dict(state)}
+    tick_id = int(state.get("tick_id", 0)) if state.get("tick_id") else 0
+    world_time_raw = str(state.get("world_time", ""))
+    # 兼容历史数据：world_time 可能被 JSON 序列化过两次
+    try:
+        world_time = json.loads(world_time_raw)
+        if not isinstance(world_time, str):
+            world_time = world_time_raw
+    except (json.JSONDecodeError, TypeError):
+        world_time = world_time_raw
+    weather = str(state.get("weather", "sunny"))
+    temperature = state.get("temperature")
+
+    # 查询活跃角色数
+    active_characters = 0
+    try:
+        async with db.session() as session:
+            repo = CharacterRepository(session)
+            active_characters = len(await repo.get_active_characters())
+    except Exception as e:
+        logger.warning("world_state_active_characters_failed", error=str(e))
+
+    return {
+        "tick_id": tick_id,
+        "world_time": world_time,
+        "weather": weather,
+        "temperature": int(temperature) if temperature is not None else None,
+        "active_characters": active_characters,
+    }
 
 
 @app.get("/api/v1/world/events/{tick_id}")
@@ -927,7 +1050,7 @@ async def import_characters_batch(directory: str = "configs/characters"):
     """批量导入角色卡目录
 
     Args:
-        directory: 角色卡目录路径（默认 configs/characters）
+        directory: 角色卡目录路径（默认 configs/characters，相对于项目根目录）
 
     Returns:
         导入结果统计
@@ -935,10 +1058,18 @@ async def import_characters_batch(directory: str = "configs/characters"):
     if not redis:
         raise HTTPException(status_code=503, detail="Redis not connected")
 
+    # 自动定位项目根目录：从 packages/backend 上两级到项目根
+    from pathlib import Path
+
+    project_root = Path(__file__).resolve().parents[3]  # src/main.py -> backend -> packages -> aitown
+    resolved = project_root / directory
+    if not resolved.is_dir():
+        raise HTTPException(status_code=400, detail=f"目录不存在: {resolved}")
+
     async with db.session() as session:
         importer = CharacterImporter(session, redis)
         try:
-            characters = await importer.import_directory(directory)
+            characters = await importer.import_directory(str(resolved))
         except Exception as e:
             raise HTTPException(status_code=400, detail=str(e))
 
