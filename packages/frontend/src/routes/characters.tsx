@@ -1,61 +1,51 @@
-import { createFileRoute } from '@tanstack/react-router';
+import { createFileRoute, Link } from '@tanstack/react-router';
+import { ErrorDisplay, StatusBadge, PageHeader, SkeletonList, EmptyState } from '@/components/ui';
+import { useCharacters } from '@/lib/queries';
 
 export const Route = createFileRoute('/characters')({
   component: CharactersPage,
 });
 
 function CharactersPage() {
-  const characters = [
-    { id: '1', name: '结衣奈', age: 17, occupation: '高中生', mood: 'calm', location: '咖啡店' },
-    { id: '2', name: '小春', age: 16, occupation: '高中生', mood: 'happy', location: '学校' },
-  ];
+  const { data, isLoading, error } = useCharacters();
 
   return (
-    <div className="container mx-auto p-8">
-      <GlassCard>
-        <h2 className="text-2xl font-semibold text-sakura-600 mb-4">
-          角色列表
-        </h2>
-        <div className="grid gap-4">
-          {characters.map((char) => (
-            <CharacterCard key={char.id} character={char} />
+    <div className="space-y-6 animate-fade-in-up">
+      <PageHeader title="角色列表" subtitle="小镇中的所有角色" icon="👥" />
+
+      {isLoading && <SkeletonList count={4} />}
+      {error && <ErrorDisplay error={error} />}
+      {data && data.data.length === 0 && <EmptyState icon="👻" title="还没有角色" subtitle="导入角色卡后将显示在这里" />}
+
+      {data && data.data.length > 0 && (
+        <div className="grid md:grid-cols-2 gap-4">
+          {data.data.map((char) => (
+            <Link key={char.id} to="/characters/$characterId" params={{ characterId: char.id }}>
+              <div className="p-5 rounded-2xl bg-glass-bg backdrop-blur-glass-blur border border-white/40 flex items-center gap-4 hover:shadow-glow hover:scale-[1.02] transition-all cursor-pointer">
+                <div className="w-14 h-14 rounded-full bg-gradient-to-br from-sakura-300 to-twilight-300 flex items-center justify-center text-white font-bold text-xl shadow-lg">
+                  {char.name[0]}
+                </div>
+                <div className="flex-1">
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="font-semibold text-sakura-600 text-lg">{char.name}</span>
+                    <StatusBadge
+                      status={char.is_active ? 'ok' : 'idle'}
+                      label={char.is_active ? '活跃' : '休眠'}
+                    />
+                  </div>
+                  <div className="text-sm text-twilight-400">
+                    {char.age ? `${char.age}岁 · ` : ''}{char.occupation ?? '未知职业'}
+                  </div>
+                  {char.backstory && (
+                    <div className="text-xs text-twilight-300 mt-1 line-clamp-1">{char.backstory}</div>
+                  )}
+                </div>
+                <div className="text-sakura-400 text-sm">→</div>
+              </div>
+            </Link>
           ))}
         </div>
-      </GlassCard>
-    </div>
-  );
-}
-
-function GlassCard({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="bg-glass-bg backdrop-blur-glass-blur rounded-2xl p-6 shadow-soft">
-      {children}
-    </div>
-  );
-}
-
-function CharacterCard({ character }: { character: {
-  id: string;
-  name: string;
-  age: number;
-  occupation: string;
-  mood: string;
-  location: string;
-}}) {
-  return (
-    <div className="p-4 rounded-xl bg-white/30 flex items-center gap-4">
-      <div className="w-12 h-12 rounded-full bg-sakura-300 flex items-center justify-center text-sakura-600 font-bold">
-        {character.name[0]}
-      </div>
-      <div>
-        <div className="font-semibold text-sakura-600">{character.name}</div>
-        <div className="text-sm text-twilight-400">
-          {character.age}岁 · {character.occupation}
-        </div>
-        <div className="text-xs text-twilight-300">
-          📍 {character.location} · 😊 {character.mood}
-        </div>
-      </div>
+      )}
     </div>
   );
 }
