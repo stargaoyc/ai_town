@@ -125,8 +125,13 @@ async def lifespan(app: FastAPI):
         # 测试连接
         await redis.ping()
         logger.info("redis_connected", url=settings.redis_url)
+        # 设置 Prometheus Redis 连接状态指标
+        from src.observability.metrics import REDIS_CONNECTED
+        REDIS_CONNECTED.set(1)
     except Exception as e:
         logger.error("redis_connection_failed", error=str(e), exc_info=True)
+        from src.observability.metrics import REDIS_CONNECTED
+        REDIS_CONNECTED.set(0)
         raise
 
     # 1.1 初始化成本控制 + 速率限制器（依赖 Redis）
@@ -241,8 +246,10 @@ async def lifespan(app: FastAPI):
     try:
         scene_loader = SceneLoader(redis)
         # 尝试加载场景配置（文件可能不存在）
-        scenes_path = Path("configs/scenes.yaml")
-        map_path = Path("configs/world-map.yaml")
+        # 使用项目根目录定位配置文件（运行目录为 packages/backend/）
+        project_root = Path(__file__).resolve().parents[3]
+        scenes_path = project_root / "configs" / "scenes.yaml"
+        map_path = project_root / "configs" / "world-map.yaml"
         if scenes_path.exists() and map_path.exists():
             await scene_loader.load_from_files(scenes_path, map_path)
             logger.info("scene_loader_initialized", scenes=len(scene_loader.get_all_scenes()))
@@ -274,6 +281,10 @@ async def lifespan(app: FastAPI):
 
     # === Shutdown ===
     logger.info("ai_town_backend_shutting_down")
+
+    # 刷新 Langfuse 缓冲区，确保追踪数据已发送
+    from src.observability.langfuse_tracing import flush_langfuse
+    flush_langfuse()
 
     # 停止 OneBot 适配器
     try:
@@ -320,13 +331,17 @@ async def lifespan(app: FastAPI):
 async def _character_tick_loop() -> None:
     """Character Tick 后台循环
 
-    定期对所有活跃角色执行 Tick，推进角色状态
+    定期对所有活跃角色执行 Tick，推进角色状态。
+    遇到 LLM 限流 (429) 时自动退避，避免抢占消息处理的 API 配额。
     """
     logger.info("character_tick_loop_started", interval=settings.character_tick_seconds)
 
+    backoff_multiplier = 1  # 限流退避倍数
+    max_backoff = 10        # 最大退避倍数
+
     while True:
         try:
-            await asyncio.sleep(settings.character_tick_seconds)
+            await asyncio.sleep(settings.character_tick_seconds * backoff_multiplier)
 
             if not character_engine or not redis:
                 continue
@@ -340,28 +355,55 @@ async def _character_tick_loop() -> None:
                 logger.debug("no_active_characters")
                 continue
 
-            logger.info("character_tick_batch_start", count=len(characters))
+            # 更新活跃角色数 Gauge
+            from src.observability.metrics import ACTIVE_CHARACTERS
+            ACTIVE_CHARACTERS.set(len(characters))
+
+            logger.info("character_tick_batch_start", count=len(characters), backoff=backoff_multiplier)
 
             # 对每个角色执行 Tick
             success_count = 0
+            rate_limited = False
             for char in characters:
                 try:
                     await character_engine.tick_character(char.id)
                     success_count += 1
                 except Exception as e:
+                    error_str = str(e)
+                    # 记录 Character Tick 错误指标
+                    from src.observability.metrics import CHARACTER_TICK_ERRORS
+                    CHARACTER_TICK_ERRORS.labels(character_id=str(char.id)).inc()
+                    # 检测 LLM 限流 (429)，立即停止当前批次并退避
+                    if "429" in error_str or "RateLimitError" in error_str:
+                        logger.warning(
+                            "character_tick_rate_limited",
+                            character_id=str(char.id),
+                            character_name=char.name,
+                            backoff_multiplier=backoff_multiplier,
+                        )
+                        rate_limited = True
+                        break
                     logger.error(
                         "character_tick_failed",
                         character_id=str(char.id),
                         character_name=char.name,
-                        error=str(e),
+                        error=error_str,
                         exc_info=True,
                     )
+
+            # 限流退避：逐次增加等待时间，成功后逐步恢复
+            if rate_limited:
+                backoff_multiplier = min(backoff_multiplier * 2, max_backoff)
+                logger.warning("character_tick_backoff", multiplier=backoff_multiplier)
+            elif success_count > 0:
+                backoff_multiplier = 1  # 全部或部分成功，恢复正常间隔
 
             logger.info(
                 "character_tick_batch_complete",
                 total=len(characters),
                 success=success_count,
                 failed=len(characters) - success_count,
+                rate_limited=rate_limited,
             )
 
         except asyncio.CancelledError:
@@ -373,21 +415,6 @@ async def _character_tick_loop() -> None:
 
 
 # === FastAPI 应用实例 ===
-# /health 和 /ws 端点无需鉴权，所有 /api/v1/ 路由强制鉴权
-async def _api_auth(request: Request) -> dict | None:
-    """条件鉴权：仅 /api/ 路径需要鉴权（登录接口豁免）
-
-    WebSocket 路径跳过鉴权（Request 依赖在 WebSocket 上下文中不可用）。
-    """
-    path = request.url.path
-    # WebSocket 路径和登录接口跳过鉴权
-    if path.startswith("/ws/") or path == "/api/v1/auth/login":
-        return None
-    if path.startswith("/api/"):
-        return await auth_dependency(request)
-    return None
-
-
 app = FastAPI(
     title="AI Town Backend",
     description="二次元 AI 小镇陪伴智能体 - World Engine + LangGraph",
@@ -432,13 +459,14 @@ class AuthMiddleware:
         api_key_header = headers.get(b"x-api-key", b"").decode()
 
         # 验证 JWT 或 API Key
-        from src.auth import verify_token, _validate_api_key
+        from src.auth import decode_token
+        from src.auth.middleware import _validate_api_key
 
         authenticated = False
         if auth_header.startswith("Bearer "):
             token = auth_header[7:]
             try:
-                verify_token(token)
+                decode_token(token)
                 authenticated = True
             except Exception:
                 pass

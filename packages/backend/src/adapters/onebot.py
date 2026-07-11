@@ -3,7 +3,7 @@
 职责：
 1. 作为 WebSocket 服务端接收 OneBot v12 实现（NapCat / Lagrange 等）的反向连接
 2. 解析 OneBot v12 事件（消息 / 元事件 / 心跳），转发消息至 MessageService
-3. 通过 OneBot send_message action 向用户回推角色回复
+3. 通过 OneBot send_private_msg / send_group_msg action 向用户回推角色回复
 
 设计要点：
 - 反向 WebSocket：OneBot 实现主动连接本服务端（endpoint: /ws/onebot/v12）
@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 from uuid import UUID
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -43,12 +42,14 @@ logger = get_logger(__name__)
 
 
 def _get_default_character_id() -> UUID | None:
-    """从环境变量读取默认对话角色 ID
+    """从配置读取默认对话角色 ID
 
     Returns:
         角色 UUID；未配置或格式非法时返回 None
     """
-    raw = os.environ.get("ONEBOT_DEFAULT_CHARACTER_ID")
+    from src.config import settings
+
+    raw = settings.onebot_default_character_id
     if not raw:
         return None
     try:
@@ -205,13 +206,16 @@ class OneBotAdapter:
                 pass
 
     async def handle_event(self, event: dict, onebot_ws: WebSocket) -> None:
-        """分发 OneBot v12 事件到对应处理器
+        """分发 OneBot 事件到对应处理器（兼容 OneBot 11 和 v12）
+
+        OneBot 11 使用 post_type，OneBot v12 使用 type。
 
         Args:
-            event: OneBot v12 事件字典
+            event: OneBot 事件字典
             onebot_ws: 该事件来源的 WebSocket 连接（用于回推消息）
         """
-        event_type = event.get("type")
+        # 兼容 OneBot 11 (post_type) 和 OneBot v12 (type)
+        event_type = event.get("type") or event.get("post_type")
 
         if event_type == "message":
             await self._handle_message_event(event, onebot_ws)
@@ -225,7 +229,7 @@ class OneBotAdapter:
             logger.debug("onebot_unknown_event", event_type=event_type)
 
     async def _handle_message_event(self, event: dict, onebot_ws: WebSocket) -> None:
-        """处理 OneBot v12 消息事件（私聊 / 群聊）
+        """处理 OneBot 消息事件（私聊 / 群聊），兼容 OneBot 11 和 v12
 
         流程：
         1. 提取 user_id / group_id / message_type / raw_message
@@ -233,7 +237,7 @@ class OneBotAdapter:
         3. 调用 MessageService.handle_user_message 生成角色回复
         4. 通过 send_message 回推回复
         """
-        # OneBot v12: detail_type 取值为 private / group
+        # 兼容 OneBot v12 (detail_type) 和 OneBot 11 (message_type)
         detail_type = event.get("detail_type") or event.get("message_type")
         user_id = event.get("user_id")
         group_id = event.get("group_id")
@@ -345,21 +349,22 @@ class OneBotAdapter:
             )
 
     async def _handle_meta_event(self, event: dict) -> None:
-        """处理 OneBot v12 元事件（心跳 / 生命周期）
+        """处理 OneBot 元事件（心跳 / 生命周期）
 
+        兼容 OneBot v12 (detail_type) 和 OneBot 11 (meta_event_type)。
         仅记录日志，不做业务处理。
         """
-        detail_type = event.get("detail_type")
+        detail_type = event.get("detail_type") or event.get("meta_event_type")
         if detail_type == "heartbeat":
             logger.debug(
                 "onebot_heartbeat",
                 status=event.get("status"),
                 interval=event.get("interval"),
             )
-        elif detail_type == "lifecycle":
+        elif detail_type in ("lifecycle", "enable", "disable"):
             logger.info(
                 "onebot_lifecycle",
-                sub_type=event.get("sub_type"),
+                sub_type=event.get("sub_type") or detail_type,
             )
         else:
             logger.debug("onebot_meta_event", detail_type=detail_type)
@@ -372,10 +377,11 @@ class OneBotAdapter:
         group_id: str | int | None,
         message: str,
     ) -> None:
-        """通过 OneBot v12 send_message action 回推消息
+        """通过 OneBot action 回推消息（兼容 OneBot 11 和 v12）
 
-        构造 OneBot v12 标准的 send_message action，通过传入的 WebSocket 连接
-        发送给 OneBot 实现，由其实际投递到 QQ 私聊/群聊。
+        优先使用 OneBot 11 的 send_private_msg / send_group_msg，
+        因为主流实现（NapCat / Lagrange）对 OneBot 11 API 支持更完善。
+        若 OneBot 11 API 不可用，回退到 OneBot v12 的 send_message。
 
         Args:
             onebot_ws: OneBot 实现的 WebSocket 连接
@@ -384,26 +390,43 @@ class OneBotAdapter:
             group_id: OneBot 群 ID（群聊必填）
             message: 待发送的纯文本消息
         """
-        # 根据 OneBot v12 规范组装 action
-        params: dict = {
-            "detail_type": event_type,
-            "message": [{"type": "text", "data": {"text": message}}],
-        }
-        if event_type == "group":
+        is_group = event_type == "group"
+
+        if is_group:
             if group_id is None:
                 logger.warning("onebot_send_missing_group_id", user_id=user_id)
                 return
-            params["group_id"] = group_id
+            # OneBot 11: send_group_msg
+            action_name = "send_group_msg"
+            params: dict = {
+                "group_id": group_id,
+                "message": message,
+            }
         else:
             if user_id is None:
                 logger.warning("onebot_send_missing_user_id", group_id=group_id)
                 return
-            params["user_id"] = user_id
+            # OneBot 11: send_private_msg
+            action_name = "send_private_msg"
+            params = {
+                "user_id": user_id,
+                "message": message,
+            }
 
         action = {
-            "action": "send_message",
+            "action": action_name,
             "params": params,
         }
+
+        # 发送前检查 WebSocket 连接是否仍然存活
+        if onebot_ws.client_state != WebSocketState.CONNECTED:
+            logger.warning(
+                "onebot_send_ws_disconnected",
+                event_type=event_type,
+                user_id=user_id,
+                group_id=group_id,
+            )
+            return
 
         try:
             await onebot_ws.send_text(json.dumps(action, ensure_ascii=False))
@@ -413,6 +436,14 @@ class OneBotAdapter:
                 user_id=user_id,
                 group_id=group_id,
                 message_length=len(message),
+            )
+        except RuntimeError as e:
+            # WebSocket 已关闭（处理 LLM 回复期间连接断开）
+            logger.warning(
+                "onebot_send_ws_closed",
+                event_type=event_type,
+                user_id=user_id,
+                error=str(e),
             )
         except Exception as e:
             logger.error(
