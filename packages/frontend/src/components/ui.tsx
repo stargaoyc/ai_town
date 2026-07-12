@@ -69,6 +69,8 @@ export function NavLayout({ children }: { children: ReactNode }) {
     { to: "/world", label: "世界", icon: "🌍" },
     { to: "/map", label: "地图", icon: "🗺️" },
     { to: "/admin", label: "管理", icon: "⚙️" },
+    { to: "/notifications", label: "通知", icon: "🔔" },
+    { to: "/settings", label: "设置", icon: "🔧" },
   ];
 
   const initials = userId ? userId.slice(0, 2).toUpperCase() : "??";
@@ -85,7 +87,7 @@ export function NavLayout({ children }: { children: ReactNode }) {
               <span className="text-2xl">🌸</span>
               <span>AI Town</span>
             </Link>
-            <div className="hidden md:flex gap-1">
+            <div className="hidden md:flex gap-1 items-center">
               {links.map((link) => (
                 <Link
                   key={link.to}
@@ -357,10 +359,14 @@ export function PageHeader({
   title,
   subtitle,
   icon,
+  backTo,
+  backLabel,
 }: {
   title: string;
   subtitle?: string;
   icon?: string;
+  backTo?: string;
+  backLabel?: string;
 }) {
   return (
     <motion.div
@@ -369,6 +375,20 @@ export function PageHeader({
       transition={{ duration: 0.5 }}
       className="mb-6"
     >
+      {backTo && (
+        <Link
+          to={backTo}
+          className="inline-flex items-center gap-1.5 text-sm text-twilight-400 hover:text-sakura-600 transition-colors mb-3 group"
+        >
+          <motion.span
+            whileHover={{ x: -3 }}
+            className="inline-block"
+          >
+            ←
+          </motion.span>
+          {backLabel || "返回"}
+        </Link>
+      )}
       <h1 className="text-2xl md:text-3xl font-bold gradient-text flex items-center gap-3">
         {icon && (
           <motion.span

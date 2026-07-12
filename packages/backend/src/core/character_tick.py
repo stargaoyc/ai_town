@@ -128,6 +128,12 @@ class CharacterTickEngine:
         # 3. LLM 决策
         decision = await self._decide(character_id, context, candidates)
 
+        # 3.5 MCP 工具调用（如果 LLM 决定使用工具）
+        if decision.action == "use_tool":
+            tool_result = await self._execute_mcp_tool(character_id, decision, context)
+            # 工具调用后，继续执行一个默认 Action（如 wait）
+            decision.action = "wait"
+
         # 4. 执行 Action
         await self._execute_action(character_id, decision, context)
 
@@ -287,6 +293,14 @@ class CharacterTickEngine:
             for a in candidates
         ])
 
+        # 构建 MCP 工具列表文本（角色可调用外部工具获取信息）
+        try:
+            from src.mcp import MCPClient
+            mcp_client = MCPClient()
+            mcp_tools_text = mcp_client.format_tools_for_prompt()
+        except Exception:
+            mcp_tools_text = "（MCP 工具不可用）"
+
         # 构建记忆文本
         memories_text = "\n".join([
             m.get("content", str(m)) if isinstance(m, dict) else str(m)
@@ -315,6 +329,15 @@ class CharacterTickEngine:
             memories=memories_text,
             plans=plans_text,
             candidates=candidates_text,
+        )
+
+        # 追加 MCP 工具信息到 Prompt
+        prompt += (
+            f"\n\n[可用工具（MCP）]\n"
+            f"你可以在行动中使用以下工具获取信息或执行操作：\n"
+            f"{mcp_tools_text}\n"
+            f"如需使用工具，在 action 字段填写 \"use_tool\"，"
+            f"在 params 中填写 tool_name（如 \"weather.get_current_weather\"）和 tool_args（参数字典）。"
         )
 
         # 定义决策结果 schema
@@ -352,7 +375,8 @@ class CharacterTickEngine:
             action_id = "wait" if "wait" in valid_action_ids else valid_action_ids[0]
 
         # 防御性处理 LLM 返回值类型
-        raw_plan_changes = result.get("planChanges", [])
+        # 注意：LLM 可能返回 "planChanges": null，此时 dict.get() 返回 None 而非默认值 []
+        raw_plan_changes = result.get("planChanges") or []
         plan_changes = [
             pc if isinstance(pc, dict) else {"description": str(pc)}
             for pc in raw_plan_changes
@@ -369,6 +393,83 @@ class CharacterTickEngine:
             plan_changes=plan_changes,
             proactive_share_intent=proactive_share_intent,
         )
+
+    async def _execute_mcp_tool(
+        self, character_id: UUID, decision: DecisionResult, context: dict
+    ) -> dict | None:
+        """执行 MCP 工具调用
+
+        当 LLM 决定使用工具时，通过 MCPClient 调用对应 MCP Server，
+        将工具结果存入角色记忆，供后续决策使用。
+
+        Args:
+            character_id: 角色 ID
+            decision: 决策结果（params 中包含 tool_name 和 tool_args）
+            context: 感知环境结果
+
+        Returns:
+            工具返回结果字典，失败时返回 None
+        """
+        from src.mcp import MCPClient
+
+        tool_name = decision.params.get("tool_name", "")
+        tool_args = decision.params.get("tool_args", {})
+
+        if not tool_name:
+            logger.warning("mcp_tool_call_no_tool_name", character_id=str(character_id))
+            return None
+
+        character = context["character"]
+        logger.info(
+            "mcp_tool_call_start",
+            character_id=str(character_id),
+            character_name=character.name,
+            tool_name=tool_name,
+            tool_args=tool_args,
+        )
+
+        client = MCPClient()
+        result = await client.call_tool_by_full_name(tool_name, tool_args)
+
+        if result.get("success"):
+            logger.info(
+                "mcp_tool_call_success",
+                character_id=str(character_id),
+                tool_name=tool_name,
+                result_preview=str(result.get("result", ""))[:200],
+            )
+
+            # 将工具结果存入角色记忆
+            try:
+                async with db.session() as session:
+                    mem_repo = MemoryRepository(session)
+                    episode_service = EpisodeService(self.llm, mem_repo)
+                    await episode_service.create_episode(
+                        character_id,
+                        f"[工具调用] {tool_name}({tool_args}) → {str(result.get('result', ''))[:500]}",
+                        action_id="use_tool",
+                        location=context["state"].get("location"),
+                        importance=7,
+                        character_name=character.name,
+                        reason=f"使用工具 {tool_name}",
+                        mood=context["state"].get("mood"),
+                    )
+                    await session.commit()
+            except Exception as e:
+                logger.warning(
+                    "mcp_tool_memory_save_failed",
+                    character_id=str(character_id),
+                    error=str(e),
+                )
+        else:
+            logger.warning(
+                "mcp_tool_call_failed",
+                character_id=str(character_id),
+                tool_name=tool_name,
+                error=result.get("error"),
+            )
+
+        return result
 
     async def _execute_action(
         self, character_id: UUID, decision: DecisionResult, context: dict
@@ -408,6 +509,25 @@ class CharacterTickEngine:
         if decision.action == "move" and decision.params.get("target_scene"):
             new_state["location"] = decision.params["target_scene"]
 
+        # 被动恢复：仅在"休息类"动作下恢复社交能量（休息/睡觉/读书等独处活动）
+        # phone_battery 仅通过 charge_phone 恢复（已在 action cost 中定义）
+        # 避免资源永久为 0，同时不违反常识（读书不会给手机充电）
+        _SOLO_RECOVERY_ACTIONS = {"relax", "sleep", "read_book"}
+        if decision.action in _SOLO_RECOVERY_ACTIONS:
+            cur_se = int(new_state.get("social_energy", 0) or 0)
+            new_state["social_energy"] = min(100, cur_se + 10)
+
+        # 设置当前动作（供前端展示"当前行为"）
+        from datetime import timedelta
+        action_end = datetime.now(timezone.utc) + timedelta(minutes=duration)
+        new_state["current_action"] = {
+            "action_id": decision.action,
+            "action_name": action_def.name,
+            "params": decision.params,
+            "reason": decision.reason,
+            "end_time": action_end.isoformat(),
+        }
+
         # 事务化执行
         try:
             async with db.session() as session:
@@ -438,7 +558,24 @@ class CharacterTickEngine:
                     phone_battery=int(new_state["phone_battery"]) if new_state.get("phone_battery") is not None else None,
                     social_energy=int(new_state["social_energy"]) if new_state.get("social_energy") is not None else None,
                     location=new_state.get("location"),
+                    current_action=new_state.get("current_action"),
                 )
+
+                # 写入状态历史快照（支持前端状态趋势图表）
+                from src.db.models import CharacterStateHistory
+                history = CharacterStateHistory(
+                    character_id=character_id,
+                    location=new_state.get("location"),
+                    stamina=int(new_state.get("stamina", 0) or 0),
+                    satiety=int(new_state.get("satiety", 0) or 0),
+                    mood=new_state.get("mood"),
+                    money=int(new_state.get("money", 0) or 0),
+                    phone_battery=int(new_state.get("phone_battery", 0) or 0),
+                    social_energy=int(new_state.get("social_energy", 0) or 0),
+                    action_id=decision.action,
+                    recorded_at=datetime.now(timezone.utc),
+                )
+                session.add(history)
 
             # 更新 Redis 实时状态
             await self.redis.hset(
@@ -495,12 +632,32 @@ class CharacterTickEngine:
             reflection_service = ReflectionService(self.llm, mem_repo, ref_repo)
 
             # 写入记忆片段
+            # 根据动作类型动态计算重要性（1-10）
+            _ACTION_IMPORTANCE = {
+                "wait": 2, "rest": 3, "sleep": 3,
+                "eat": 4, "drink": 4,
+                "move": 4, "go_out": 5,
+                "work": 6, "study": 6, "practice": 6,
+                "social": 7, "chat": 7, "play": 6,
+                "shop": 5, "buy": 5,
+                "explore": 7, "adventure": 8,
+            }
+            base_importance = _ACTION_IMPORTANCE.get(decision.action, 5)
+            # 如果理由中包含情绪关键词，提升重要性
+            reason_lower = (decision.reason or "").lower()
+            if any(kw in reason_lower for kw in ["开心", "兴奋", "生气", "难过", "惊讶", "重要", "特别"]):
+                base_importance = min(10, base_importance + 2)
+            importance = max(1, min(10, base_importance))
+
             await episode_service.create_episode(
                 character_id,
                 memory_content,
                 action_id=decision.action,
                 location=state.get("location"),
-                importance=5,  # 默认重要性
+                importance=importance,
+                character_name=character.name,
+                reason=decision.reason,
+                mood=state.get("mood"),
             )
 
             # 检查反思
@@ -564,6 +721,7 @@ class CharacterTickEngine:
                 llm=self.llm,
                 prompts=self.prompts,
                 ws_manager=ws_manager,
+                redis=self.redis,
             )
 
             result = await sharing_svc.evaluate_and_share(

@@ -61,15 +61,26 @@ class Settings(BaseSettings):
     llm_circuit_breaker_threshold: int = 5
     llm_circuit_breaker_recovery_timeout: int = 60
 
+    # Memory LLM Scoring
+    memory_llm_scoring_enabled: bool = False
+
     # World Engine
     world_tick_seconds: int = 30
     world_tick_minutes: int = 10
     world_weather_interval: int = 60
-    world_snapshot_interval: int = 120  # 每 N Tick 持久化差分事件到 world_events
+    world_snapshot_interval: int = 10  # 每 N Tick 持久化差分事件到 world_events（降低以让前端事件时间线更快有数据）
     world_full_snapshot_interval: int = 1000  # 每 N Tick 存一次完整快照到 world_snapshots（冷启动恢复）
     character_tick_seconds: int = 30
     character_max_concurrent: int = 10
     character_lock_ttl_seconds: int = 30
+
+    # 主动分享配置
+    share_cooldown_seconds: int = 1800       # 分享冷却时间（秒），同一角色两次分享的最小间隔
+    share_daily_limit: int = 8               # 单角色每日最大主动分享次数（防刷屏）
+    share_probability_action: float = 0.6    # 特定 Action 完成时的分享概率（0.0-1.0）
+    share_probability_mood: float = 0.5      # 强烈情绪时的分享概率（0.0-1.0）
+    share_probability_location: float = 0.2  # 位置变化时的分享概率（0.0-1.0）
+    share_probability_routine: float = 0.15  # 日常行为的分享概率（0.0-1.0）
 
     # OneBot 适配器
     onebot_default_character_id: str | None = None
@@ -81,4 +92,4 @@ class Settings(BaseSettings):
     onebot_group_character_map: str = "{}"
 
 
-settings = Settings()
+settings = Settings()  # type: ignore[call-arg]

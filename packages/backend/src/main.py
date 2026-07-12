@@ -20,18 +20,18 @@ API 路由：
 
 import asyncio
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile, File
+from fastapi import Body, Depends, FastAPI, HTTPException, Request, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 from structlog import get_logger
 
 from src.actions import ActionRegistry, register_all
-from src.auth import auth_dependency, create_token
-from src.config import settings
+from src.auth import auth_dependency, create_token, get_current_user
+from src.config import settings, Settings
 from src.core import WorldEngine
 from src.cost_control.budget_manager import set_budget_manager
 from src.cost_control.circuit_breaker import set_circuit_breaker
@@ -133,6 +133,22 @@ async def lifespan(app: FastAPI):
         from src.observability.metrics import REDIS_CONNECTED
         REDIS_CONNECTED.set(0)
         raise
+
+    # 1.2 加载运行时配置覆盖（从 Redis 读取，覆盖 settings 对象）
+    try:
+        import json
+        raw_overrides = await redis.get("config:overrides")
+        if raw_overrides:
+            overrides = json.loads(raw_overrides)  # type: ignore[arg-type]
+            applied = 0
+            for key, value in overrides.items():
+                if hasattr(settings, key):
+                    setattr(settings, key, value)
+                    applied += 1
+            if applied > 0:
+                logger.info("runtime_config_overrides_loaded", count=applied, keys=list(overrides.keys()))
+    except Exception as e:
+        logger.warning("runtime_config_override_load_failed", error=str(e))
 
     # 1.1 初始化成本控制 + 速率限制器（依赖 Redis）
     set_budget_manager(redis, daily_budget_usd=settings.llm_daily_budget_usd)
@@ -436,7 +452,31 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 
 class AuthMiddleware:
-    """ASGI 鉴权中间件：仅 /api/ 路径需要鉴权，WebSocket 和其他路径豁免"""
+    """ASGI 鉴权中间件：仅 /api/ 路径需要鉴权，WebSocket 和其他路径豁免
+
+    鉴权策略：
+    - 非 /api/ 路径（/health, /metrics, /docs 等）→ 豁免
+    - /api/v1/auth/login → 豁免（登录接口）
+    - GET /api/v1/ 只读公开端点 → 豁免（Dashboard 无需登录可查看）
+    - 其他 /api/ 请求（POST/PUT/DELETE）→ 需要 JWT 或 API Key
+    """
+
+    # 公开只读 GET 路径前缀（无需登录即可查看）
+    PUBLIC_GET_PREFIXES = (
+        "/api/v1/world",
+        "/api/v1/characters",
+        "/api/v1/actions",
+        "/api/v1/town/scenes",
+        "/api/v1/memories",
+        "/api/v1/messages/history",
+        "/api/v1/conversations",
+        "/api/v1/admin/onebot/messages",
+        "/api/v1/admin/proactive-shares",
+        "/api/v1/admin/world/snapshots",
+        "/api/v1/mcp/servers",
+        "/api/v1/mcp/tools",
+        "/api/v1/modules",
+    )
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -448,10 +488,19 @@ class AuthMiddleware:
             return
 
         path = scope.get("path", "")
+        method = scope.get("method", "GET")
+
         # 豁免：非 /api/ 路径、登录接口
         if not path.startswith("/api/") or path == "/api/v1/auth/login":
             await self.app(scope, receive, send)
             return
+
+        # 豁免：GET 只读公开端点（Dashboard 无需登录可查看）
+        if method == "GET":
+            for prefix in self.PUBLIC_GET_PREFIXES:
+                if path.startswith(prefix):
+                    await self.app(scope, receive, send)
+                    return
 
         # 从 headers 中提取 Authorization
         headers = dict(scope.get("headers", []))
@@ -633,6 +682,10 @@ async def get_character(character_id: str):
             "satiety": state.satiety,
             "mood": state.mood,
             "money": state.money,
+            "phone_battery": state.phone_battery,
+            "social_energy": state.social_energy,
+            "current_action": state.current_action,
+            "version": state.version,
         },
     }
 
@@ -1035,11 +1088,15 @@ async def get_admin_status():
 
 
 @app.post("/api/v1/admin/characters/import")
-async def import_character_card(yaml_file: UploadFile = File(...)):
+async def import_character_card(
+    payload: dict = Body(...),
+):
     """导入角色卡 YAML 文件
 
+    通过 JSON body 提供 yaml 字段（值为 YAML 字符串）。
+
     Args:
-        yaml_file: YAML 文件上传
+        payload: JSON body，包含 yaml 字段
 
     Returns:
         创建的角色信息
@@ -1047,12 +1104,18 @@ async def import_character_card(yaml_file: UploadFile = File(...)):
     if not redis:
         raise HTTPException(status_code=503, detail="Redis not connected")
 
-    import yaml
+    import yaml as yaml_lib
 
-    content = await yaml_file.read()
+    yaml_text = payload.get("yaml")
+    if not yaml_text:
+        raise HTTPException(
+            status_code=422,
+            detail="请在 JSON body 中提供 yaml 字段",
+        )
+
     try:
-        data = yaml.safe_load(content.decode("utf-8"))
-    except yaml.YAMLError as e:
+        data = yaml_lib.safe_load(yaml_text)
+    except yaml_lib.YAMLError as e:
         raise HTTPException(status_code=400, detail=f"YAML 解析失败: {e}")
 
     async with db.session() as session:
@@ -1074,11 +1137,13 @@ async def import_character_card(yaml_file: UploadFile = File(...)):
 
 
 @app.post("/api/v1/admin/characters/import-batch")
-async def import_characters_batch(directory: str = "configs/characters"):
-    """批量导入角色卡目录
+async def import_characters_batch(
+    payload: dict = Body(...),
+):
+    """批量导入角色卡（多角色 YAML，用 --- 分隔）
 
     Args:
-        directory: 角色卡目录路径（默认 configs/characters，相对于项目根目录）
+        payload: JSON body，包含 yaml 字段（多角色 YAML 文本）
 
     Returns:
         导入结果统计
@@ -1086,20 +1151,32 @@ async def import_characters_batch(directory: str = "configs/characters"):
     if not redis:
         raise HTTPException(status_code=503, detail="Redis not connected")
 
-    # 自动定位项目根目录：从 packages/backend 上两级到项目根
-    from pathlib import Path
+    import yaml as yaml_lib
 
-    project_root = Path(__file__).resolve().parents[3]  # src/main.py -> backend -> packages -> aitown
-    resolved = project_root / directory
-    if not resolved.is_dir():
-        raise HTTPException(status_code=400, detail=f"目录不存在: {resolved}")
+    yaml_text = payload.get("yaml")
+    if not yaml_text:
+        raise HTTPException(
+            status_code=422,
+            detail="请在 JSON body 中提供 yaml 字段",
+        )
+
+    # 解析多文档 YAML（--- 分隔）
+    try:
+        docs = list(yaml_lib.safe_load_all(yaml_text))
+    except yaml_lib.YAMLError as e:
+        raise HTTPException(status_code=400, detail=f"YAML 解析失败: {e}")
+
+    docs = [d for d in docs if d]  # 过滤空文档
 
     async with db.session() as session:
         importer = CharacterImporter(session, redis)
-        try:
-            characters = await importer.import_directory(str(resolved))
-        except Exception as e:
-            raise HTTPException(status_code=400, detail=str(e))
+        characters = []
+        for i, data in enumerate(docs):
+            try:
+                character = await importer.import_from_dict(data)
+                characters.append(character)
+            except Exception as e:
+                logger.warning("batch_import_item_failed", index=i, error=str(e))
 
     return {
         "message": f"批量导入完成: {len(characters)} 个角色",
@@ -1393,10 +1470,10 @@ async def calculate_duration(
 
 @app.post("/api/v1/messages/send")
 async def send_message(
-    character_id: str,
-    user_id: str,
-    platform: str = "web",
-    content: str = "",
+    character_id: str = Body(...),
+    user_id: str = Body(...),
+    platform: str = Body("web"),
+    content: str = Body(""),
 ):
     """发送消息给角色并获取回复
 
@@ -1431,6 +1508,7 @@ async def send_message(
             session=session,
             llm=llm,
             prompts=prompts,
+            redis=redis,
         )
         try:
             result = await svc.handle_user_message(
@@ -1558,10 +1636,18 @@ async def list_conversations(
                 raise HTTPException(status_code=400, detail="Invalid UUID format")
             conversations = await repo.list_by_character(cid, limit=limit)
         else:
-            raise HTTPException(
-                status_code=400,
-                detail="Must provide character_id (with optional user_id)",
+            # 无过滤条件：返回所有会话（按 last_message_at 倒序）
+            from sqlalchemy import select as _select
+
+            from src.db.models import Conversation as _Conv
+
+            stmt = (
+                _select(_Conv)
+                .order_by(_Conv.last_message_at.desc().nullslast())
+                .limit(limit)
             )
+            result = await session.execute(stmt)
+            conversations = list(result.scalars())
 
     return {
         "data": [
@@ -1580,30 +1666,104 @@ async def list_conversations(
 
 
 @app.get("/api/v1/messages/stats")
-async def get_message_stats(character_id: str):
-    """获取角色消息统计（token/cost 累计，供成本监控）
+async def get_message_stats(
+    character_id: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+):
+    """获取消息统计（token/cost 累计，供成本监控）
 
     Args:
-        character_id: 角色 UUID
+        character_id: 可选，按角色过滤
+        start_date: 可选，起始日期（ISO 8601）
+        end_date: 可选，结束日期（ISO 8601）
 
     Returns:
-        累计 token 数与 cost（USD）
+        累计消息数、token 数与 cost（USD），含按角色/按日期分组
     """
-    try:
-        cid = UUID(character_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid UUID format")
+    from sqlalchemy import func as _func, select as _select
+
+    from src.db.models import Character as _Char, Conversation as _Conv, Message as _Msg
 
     async with db.session() as session:
-        repo = MessageRepository(session)
-        tokens, cost = await repo.sum_tokens_by_character(cid)
+        # 总计
+        base = _select(
+            _func.count(_Msg.id).label("total_messages"),
+            _func.coalesce(_func.sum(_Msg.tokens), 0).label("total_tokens"),
+            _func.coalesce(_func.sum(_Msg.cost), 0).label("total_cost"),
+        ).select_from(_Msg)
+        if character_id:
+            try:
+                cid = UUID(character_id)
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Invalid UUID format")
+            base = base.join(_Conv, _Msg.conversation_id == _Conv.id).where(
+                _Conv.character_id == cid
+            )
+
+        result = await session.execute(base)
+        row = result.one()
+        total_messages = int(row.total_messages or 0)
+        total_tokens = int(row.total_tokens or 0)
+        total_cost = float(row.total_cost or 0)
+
+        # 按角色分组
+        by_char_stmt = (
+            _select(
+                _Char.name.label("name"),
+                _func.count(_Msg.id).label("messages"),
+                _func.coalesce(_func.sum(_Msg.tokens), 0).label("tokens"),
+                _func.coalesce(_func.sum(_Msg.cost), 0).label("cost"),
+            )
+            .select_from(_Msg)
+            .join(_Conv, _Msg.conversation_id == _Conv.id)
+            .join(_Char, _Conv.character_id == _Char.id)
+            .group_by(_Char.name)
+        )
+        try:
+            char_result = await session.execute(by_char_stmt)
+            by_character = {
+                r.name: {
+                    "messages": int(r.messages),
+                    "tokens": int(r.tokens),
+                    "cost": float(r.cost),
+                }
+                for r in char_result
+            }
+        except Exception:
+            by_character = {}
+
+        # 按日期分组
+        by_day_stmt = (
+            _select(
+                _func.to_char(_Msg.created_at, "YYYY-MM-DD").label("date"),
+                _func.count(_Msg.id).label("messages"),
+                _func.coalesce(_func.sum(_Msg.tokens), 0).label("tokens"),
+                _func.coalesce(_func.sum(_Msg.cost), 0).label("cost"),
+            )
+            .select_from(_Msg)
+            .group_by("date")
+            .order_by("date")
+        )
+        try:
+            day_result = await session.execute(by_day_stmt)
+            by_day = {
+                r.date: {
+                    "messages": int(r.messages),
+                    "tokens": int(r.tokens),
+                    "cost": float(r.cost),
+                }
+                for r in day_result
+            }
+        except Exception:
+            by_day = {}
 
     return {
-        "data": {
-            "character_id": character_id,
-            "total_tokens": tokens,
-            "total_cost_usd": cost,
-        }
+        "total_messages": total_messages,
+        "total_tokens": total_tokens,
+        "total_cost": total_cost,
+        "by_character": by_character,
+        "by_day": by_day,
     }
 
 
@@ -1702,6 +1862,9 @@ async def get_mcp_server_detail(server_name: str):
     Returns:
         Server 详细信息（含工具清单）
     """
+    # 健康检查特殊路由（避免被 {server_name} 捕获）
+    if server_name == "health":
+        return await check_mcp_servers_health_impl()
     cfg = next((c for c in _MCP_SERVERS_CONFIG if c["name"] == server_name), None)
     if cfg is None:
         raise HTTPException(status_code=404, detail=f"MCP Server '{server_name}' not found")
@@ -1742,6 +1905,132 @@ async def list_all_mcp_tools():
         "data": tools,
         "total": len(tools),
     }
+
+
+@app.get("/api/v1/mcp/servers/health")
+async def check_mcp_servers_health():
+    """检查所有 MCP Server 的健康状态（路由入口）"""
+    return await check_mcp_servers_health_impl()
+
+
+async def check_mcp_servers_health_impl():
+    """检查所有 MCP Server 的健康状态（实现）
+
+    对每个配置的 MCP Server 发起 HTTP 连接检测，
+    返回在线/离线状态及响应延迟。
+
+    Returns:
+        各 Server 的健康状态列表
+    """
+    import os
+    import asyncio
+    import httpx
+
+    async def check_one(cfg: dict) -> dict:
+        endpoint = os.environ.get(cfg["env_key"], f"http://localhost:{cfg['default_port']}")
+        start = asyncio.get_event_loop().time()
+        try:
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                # 尝试连接 SSE 端点（FastMCP 默认 SSE 路径 /sse）
+                resp = await client.get(f"{endpoint}/sse", follow_redirects=False)
+                latency_ms = int((asyncio.get_event_loop().time() - start) * 1000)
+                return {
+                    "name": cfg["name"],
+                    "endpoint": endpoint,
+                    "status": "online",
+                    "latency_ms": latency_ms,
+                    "http_status": resp.status_code,
+                }
+        except Exception:
+            latency_ms = int((asyncio.get_event_loop().time() - start) * 1000)
+            return {
+                "name": cfg["name"],
+                "endpoint": endpoint,
+                "status": "offline",
+                "latency_ms": latency_ms,
+                "http_status": None,
+            }
+
+    results = await asyncio.gather(*[check_one(cfg) for cfg in _MCP_SERVERS_CONFIG])
+    return {
+        "data": results,
+        "total": len(results),
+        "online": sum(1 for r in results if r["status"] == "online"),
+        "offline": sum(1 for r in results if r["status"] == "offline"),
+    }
+
+
+@app.post("/api/v1/mcp/tools/{tool_name}/invoke")
+async def invoke_mcp_tool(
+    tool_name: str,
+    server_name: str,
+    args: dict = Body(...),
+):
+    """调用 MCP Server 的工具（测试用）
+
+    Args:
+        tool_name: 工具名称
+        server_name: 服务器名称
+        args: 工具参数（JSON body）
+
+    Returns:
+        工具执行结果
+    """
+    import os
+    import httpx
+
+    cfg = next((c for c in _MCP_SERVERS_CONFIG if c["name"] == server_name), None)
+    if cfg is None:
+        raise HTTPException(status_code=404, detail=f"MCP Server '{server_name}' not found")
+
+    if tool_name not in cfg["tools"]:
+        raise HTTPException(status_code=404, detail=f"Tool '{tool_name}' not found in server '{server_name}'")
+
+    endpoint = os.environ.get(cfg["env_key"], f"http://localhost:{cfg['default_port']}")
+
+    try:
+        # 通过 MCP SSE 协议调用工具
+        # FastMCP 2.0+ SSE 端点：POST /messages/ 调用工具
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            # 先连接 SSE 获取 session
+            sse_resp = await client.get(f"{endpoint}/sse", follow_redirects=False)
+            if sse_resp.status_code != 200:
+                return {
+                    "success": False,
+                    "error": f"MCP Server offline or SSE endpoint not available (HTTP {sse_resp.status_code})",
+                    "endpoint": endpoint,
+                }
+
+            # 调用工具
+            invoke_resp = await client.post(
+                f"{endpoint}/messages/",
+                json={
+                    "method": "tools/call",
+                    "params": {
+                        "name": tool_name,
+                        "arguments": args,
+                    },
+                },
+                timeout=30.0,
+            )
+            return {
+                "success": True,
+                "status_code": invoke_resp.status_code,
+                "result": invoke_resp.json() if invoke_resp.headers.get("content-type", "").startswith("application/json") else invoke_resp.text,
+                "endpoint": endpoint,
+            }
+    except httpx.ConnectError:
+        return {
+            "success": False,
+            "error": f"Cannot connect to MCP Server at {endpoint}. Is it running?",
+            "endpoint": endpoint,
+        }
+    except Exception as e:
+        return {
+            "success": False,
+            "error": str(e),
+            "endpoint": endpoint,
+        }
 
 
 @app.get("/api/v1/modules")
@@ -1833,3 +2122,938 @@ async def list_modules():
         "data": modules,
         "total": len(modules),
     }
+
+
+# =========================================================
+# 扩展 API 端点（前端功能支持）
+# =========================================================
+
+
+@app.get("/api/v1/characters/{character_id}/state-history")
+async def get_character_state_history(character_id: UUID, limit: int = 50):
+    """获取角色状态历史记录（用于状态图表）
+
+    Args:
+        character_id: 角色 ID
+        limit: 返回记录数（默认 50）
+
+    Returns:
+        状态历史列表（按时间正序，便于前端绘制曲线）
+    """
+    from sqlalchemy import desc, select
+
+    from src.db.models import CharacterStateHistory
+
+    async with db.session() as session:
+        # 优先从 character_state_history 表查询（每次状态更新都会写入快照）
+        stmt = (
+            select(CharacterStateHistory)
+            .where(CharacterStateHistory.character_id == character_id)
+            .order_by(desc(CharacterStateHistory.recorded_at))
+            .limit(limit)
+        )
+        result = await session.execute(stmt)
+        history_records = list(result.scalars())
+
+        if history_records:
+            return {
+                "data": [
+                    {
+                        "stamina": h.stamina,
+                        "satiety": h.satiety,
+                        "mood": h.mood,
+                        "money": h.money,
+                        "phone_battery": h.phone_battery,
+                        "social_energy": h.social_energy,
+                        "location": h.location,
+                        "action_id": h.action_id,
+                        "updated_at": h.recorded_at.isoformat() if h.recorded_at else None,
+                    }
+                    for h in reversed(history_records)
+                ],
+                "total": len(history_records),
+                "source": "history",
+            }
+
+        # 回退：历史表暂无数据时返回当前状态（至少一个点）
+        from src.db.models import CharacterState
+        cur_stmt = (
+            select(CharacterState)
+            .where(CharacterState.character_id == character_id)
+        )
+        cur_result = await session.execute(cur_stmt)
+        state = cur_result.scalar_one_or_none()
+
+    if state is None:
+        return {"data": [], "total": 0, "source": "empty"}
+
+    return {
+        "data": [
+            {
+                "stamina": state.stamina,
+                "satiety": state.satiety,
+                "mood": state.mood,
+                "money": state.money,
+                "phone_battery": state.phone_battery,
+                "social_energy": state.social_energy,
+                "location": state.location,
+                "action_id": None,
+                "updated_at": state.updated_at.isoformat() if state.updated_at else None,
+            }
+        ],
+        "total": 1,
+        "source": "current",
+    }
+
+
+@app.get("/api/v1/characters/{character_id}/messages")
+async def get_character_messages(character_id: UUID, limit: int = 50):
+    """获取角色的所有消息历史（跨会话）
+
+    Args:
+        character_id: 角色 ID
+        limit: 返回数量上限
+
+    Returns:
+        消息列表（按时间正序）
+    """
+    async with db.session() as session:
+        conv_repo = ConversationRepository(session)
+        msg_repo = MessageRepository(session)
+        conversations = await conv_repo.list_by_character(character_id, limit=100)
+        if not conversations:
+            return {"data": [], "total": 0}
+        all_messages = []
+        for conv in conversations:
+            msgs = await msg_repo.list_by_conversation(
+                conversation_id=conv.id,
+                limit=limit,
+                order_desc=True,
+            )
+            all_messages.extend(msgs)
+        # 按时间倒序排序后截断
+        all_messages.sort(
+            key=lambda m: m.created_at or datetime.min,
+            reverse=True,
+        )
+        all_messages = all_messages[:limit]
+        # 返回正序（旧到新）
+        all_messages.reverse()
+    return {
+        "data": [
+            {
+                "id": str(m.id),
+                "conversation_id": str(m.conversation_id),
+                "sender": m.sender,
+                "content": m.content,
+                "timestamp": m.created_at.isoformat() if m.created_at else None,
+            }
+            for m in all_messages
+        ],
+        "total": len(all_messages),
+    }
+
+
+@app.get("/api/v1/world/events")
+async def get_world_events_range(
+    start_tick: int = 0,
+    end_tick: int = 0,
+    event_type: str | None = None,
+    limit: int = 100,
+):
+    """查询 Tick 区间内的所有世界事件（用于事件时间线）
+
+    Args:
+        start_tick: 起始 Tick（默认 0）
+        end_tick: 结束 Tick（默认 0 表示当前 tick_id）
+        event_type: 事件类型过滤（可选）
+        limit: 返回数量上限
+
+    Returns:
+        世界事件列表（按 tick_id, created_at 排序）
+    """
+    if end_tick == 0 and world_engine:
+        end_tick = world_engine.tick_id
+
+    from sqlalchemy import select
+
+    from src.db.models import WorldEvent
+
+    async with db.session() as session:
+        stmt = (
+            select(WorldEvent)
+            .where(
+                WorldEvent.tick_id >= start_tick,
+                WorldEvent.tick_id <= end_tick,
+            )
+            .order_by(WorldEvent.tick_id, WorldEvent.created_at)
+            .limit(limit)
+        )
+        if event_type:
+            stmt = stmt.where(WorldEvent.event_type == event_type)
+
+        result = await session.execute(stmt)
+        events = list(result.scalars())
+
+    return {
+        "data": [
+            {
+                "id": str(e.id),
+                "tick_id": e.tick_id,
+                "event_type": e.event_type,
+                "event_key": e.event_key,
+                "payload": e.payload,
+                "created_at": e.created_at.isoformat() if e.created_at else None,
+            }
+            for e in events
+        ],
+        "total": len(events),
+    }
+
+
+@app.get("/api/v1/admin/onebot/messages")
+async def get_onebot_messages(limit: int = 50):
+    """获取 QQ 消息记录（用于 QQ 消息监控）
+
+    查询 platform=qq 的会话中的最近消息，包含发送者和内容。
+
+    Returns:
+        消息列表（按时间倒序）
+    """
+    from sqlalchemy import desc, select
+
+    from src.db.models import Conversation, Message
+
+    async with db.session() as session:
+        # 联合查询 Conversation + Message
+        stmt = (
+            select(Message, Conversation)
+            .join(Conversation, Message.conversation_id == Conversation.id)
+            .where(Conversation.platform == "qq")
+            .order_by(desc(Message.created_at))
+            .limit(limit)
+        )
+        result = await session.execute(stmt)
+        rows = result.all()
+
+    return {
+        "data": [
+            {
+                "message_id": str(msg.id),
+                "conversation_id": str(conv.id),
+                "character_id": str(conv.character_id),
+                "user_id": conv.user_id,
+                "sender": msg.sender,
+                "content": msg.content,
+                "tokens": msg.tokens,
+                "cost": msg.cost,
+                "created_at": msg.created_at.isoformat() if msg.created_at else None,
+            }
+            for msg, conv in rows
+        ],
+        "total": len(rows),
+    }
+
+
+@app.get("/api/v1/admin/proactive-shares")
+async def get_proactive_shares(limit: int = 50):
+    """获取主动分享历史记录
+
+    仅查询 extra_data.share_type='proactive' 的消息，
+    按 share_id 去重（同一次分享投递给多个用户只显示一条）。
+
+    Returns:
+        分享记录列表
+    """
+    from sqlalchemy import desc, select, text, func
+
+    from src.db.models import Message, Conversation
+
+    async with db.session() as session:
+        # 使用 DISTINCT ON 按 share_id 去重，每个 share_id 只取第一条
+        stmt = (
+            select(
+                Message,
+                Conversation.character_id,
+            )
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(
+                Message.sender == "character",
+                text("extra_data->>'share_type' = 'proactive'"),
+            )
+            .order_by(
+                text("extra_data->>'share_id'"),
+                desc(Message.created_at),
+            )
+            .distinct(text("extra_data->>'share_id'"))
+            .limit(limit)
+        )
+        result = await session.execute(stmt)
+        rows = list(result.all())
+
+    return {
+        "data": [
+            {
+                "message_id": str(m.id),
+                "conversation_id": str(m.conversation_id),
+                "character_id": str(char_id) if char_id else None,
+                "character_name": (m.extra_data or {}).get("character_name", ""),
+                "share_id": (m.extra_data or {}).get("share_id", ""),
+                "sender": m.sender,
+                "content": m.content,
+                "tokens": m.tokens,
+                "cost": m.cost,
+                "created_at": m.created_at.isoformat() if m.created_at else None,
+            }
+            for m, char_id in rows
+        ],
+        "total": len(rows),
+    }
+
+
+@app.post("/api/v1/admin/vector-search")
+async def vector_search(
+    character_id: UUID,
+    query: str,
+    top_k: int = 10,
+):
+    """向量检索测试 - 调试 pgvector 检索
+
+    Args:
+        character_id: 角色 ID
+        query: 查询文本
+        top_k: 返回结果数
+
+    Returns:
+        检索结果列表（含相似度分数）
+    """
+    if not llm:
+        raise HTTPException(503, "LLM client not initialized")
+
+    if not query.strip():
+        raise HTTPException(400, "Query text is required")
+
+    try:
+        # 生成查询向量
+        query_embedding = await llm.embed(query)
+
+        # 使用 MemoryRepository 进行向量检索
+        from src.db.repositories import MemoryRepository
+
+        async with db.session() as session:
+            repo = MemoryRepository(session)
+            results = await repo.search_hybrid(
+                character_id=character_id,
+                query_vec=query_embedding,
+                top_k=top_k,
+            )
+
+        return {
+            "query": query,
+            "character_id": str(character_id),
+            "data": [
+                {
+                    "id": str(ep["id"]),
+                    "content": ep["content"],
+                    "importance": ep["importance"],
+                    "timestamp": ep["timestamp"].isoformat() if ep.get("timestamp") else None,
+                    "similarity": float(ep.get("sim_score", 0.0)),
+                    "is_reflected": ep.get("is_reflected", False),
+                    "source_type": ep.get("source_type", "action"),
+                }
+                for ep in results
+            ],
+            "total": len(results),
+        }
+    except Exception as e:
+        raise HTTPException(500, f"Vector search failed: {e}")
+
+
+@app.get("/api/v1/admin/world/snapshots")
+async def get_world_snapshots(limit: int = 20):
+    """获取世界快照列表（用于冷启动恢复管理）
+
+    Returns:
+        快照列表（按 tick_id 倒序）
+    """
+    from sqlalchemy import desc, select
+
+    from src.db.models import WorldSnapshot
+
+    async with db.session() as session:
+        stmt = (
+            select(WorldSnapshot)
+            .order_by(desc(WorldSnapshot.tick_id))
+            .limit(limit)
+        )
+        result = await session.execute(stmt)
+        snapshots = list(result.scalars())
+
+    return {
+        "data": [
+            {
+                "id": str(s.id),
+                "tick_id": s.tick_id,
+                "world_time": s.world_time.isoformat() if s.world_time else None,
+                "weather": s.weather,
+                "locations": s.locations if isinstance(s.locations, dict) else {},
+                "resources": s.resources if isinstance(s.resources, dict) else {},
+                "active_events": s.active_events if isinstance(s.active_events, dict) else {},
+                "state": {
+                    "weather": s.weather,
+                    "locations": s.locations,
+                    "resources": s.resources,
+                    "active_events": s.active_events,
+                },
+                "created_at": s.created_at.isoformat() if s.created_at else None,
+            }
+            for s in snapshots
+        ],
+        "total": len(snapshots),
+    }
+
+
+@app.get("/api/v1/admin/logs")
+async def get_recent_logs(
+    lines: int = 100,
+    level: str | None = None,
+):
+    """获取最近的系统日志（从 data/logs/backend.log 读取）
+
+    Args:
+        lines: 返回的日志行数（最大 500）
+        level: 日志级别过滤（debug/info/warning/error），不传则返回所有
+
+    Returns:
+        日志条目列表（按时间倒序，每条为 JSON 解析后的 dict）
+    """
+    import json
+    from pathlib import Path
+
+    from src.observability.logging import _ensure_log_dir
+
+    lines = min(max(lines, 1), 500)
+
+    try:
+        log_dir = _ensure_log_dir()
+        log_file = log_dir / "backend.log"
+        if not log_file.exists():
+            return {"data": [], "total": 0, "source": str(log_file)}
+
+        # 读取最后 N 行（高效方式：从文件末尾向前读取）
+        with open(str(log_file), "r", encoding="utf-8") as f:
+            # 读取所有行并取最后 N 行（文件不大时足够）
+            all_lines = f.readlines()
+            recent_lines = all_lines[-lines:] if len(all_lines) > lines else all_lines
+
+        # 解析 JSON 日志行
+        logs = []
+        for line in reversed(recent_lines):  # 倒序：最新的在前
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+                # 日志级别过滤
+                if level:
+                    entry_level = entry.get("level", "").lower()
+                    if entry_level != level.lower():
+                        continue
+                logs.append(entry)
+            except json.JSONDecodeError:
+                # 非 JSON 行（如 ConsoleRenderer 输出），作为纯文本保留
+                logs.append({"event": line, "level": "info", "timestamp": ""})
+
+        return {
+            "data": logs[:lines],
+            "total": len(logs),
+            "source": str(log_file),
+        }
+    except Exception as e:
+        raise HTTPException(500, f"Failed to read logs: {e}")
+
+
+@app.get("/api/v1/admin/metrics-detail")
+async def get_detailed_metrics():
+    """获取详细的系统指标（解析 Prometheus 格式，返回结构化数据）
+
+    返回比 /metrics/ 端点更易消费的 JSON 结构，包含：
+    - 世界引擎指标（Tick 总数/耗时/错误/当前 ID）
+    - 角色引擎指标（Tick 总数/耗时/错误，按角色分组）
+    - Action 指标（执行次数/耗时，按 action_id 分组）
+    - LLM 指标（调用次数/Token/费用，按 model 分组）
+    - 消息指标（处理次数/耗时）
+    - 数据库指标（查询耗时分布）
+    - 系统状态（活跃角色数/Redis 状态）
+    - HTTP 请求指标（请求数/耗时，按 path 分组）
+    """
+    import re
+    from collections import defaultdict
+
+    from prometheus_client.parser import text_string_to_metric_families
+
+    try:
+        # 从 /metrics 端点获取原始文本
+        from prometheus_client import REGISTRY
+        from prometheus_client.exposition import generate_latest
+
+        raw_text = generate_latest(REGISTRY).decode("utf-8")
+
+        # 解析所有指标族
+        families = list(text_string_to_metric_families(raw_text))
+
+        result = {
+            "world": {},
+            "characters": {},
+            "actions": {},
+            "llm": {},
+            "messages": {},
+            "database": {},
+            "system": {},
+            "http": {},
+        }
+
+        for family in families:
+            name = family.name
+            for sample in family.samples:
+                labels = sample.labels or {}
+                value = sample.value
+
+                # 世界引擎
+                if name == "ai_town_world_tick_total":
+                    result["world"]["tick_total"] = int(value)
+                elif name == "ai_town_world_tick_errors_total":
+                    result["world"]["errors_total"] = int(value)
+                elif name == "ai_town_world_tick_id":
+                    result["world"]["current_tick_id"] = int(value)
+                elif name == "ai_town_world_tick_duration_seconds" and sample.name.endswith("_sum"):
+                    result["world"]["duration_sum"] = value
+                elif name == "ai_town_world_tick_duration_seconds" and sample.name.endswith("_count"):
+                    result["world"]["duration_count"] = int(value)
+
+                # 角色引擎
+                elif name == "ai_town_character_tick_total":
+                    char_id = labels.get("character_id", "unknown")
+                    result["characters"].setdefault("by_character", defaultdict(int))
+                    result["characters"]["by_character"][char_id] += int(value)
+                elif name == "ai_town_character_tick_errors_total":
+                    char_id = labels.get("character_id", "unknown")
+                    result["characters"].setdefault("errors_by_character", defaultdict(int))
+                    result["characters"]["errors_by_character"][char_id] += int(value)
+
+                # Action
+                elif name == "ai_town_action_execution_total":
+                    action_id = labels.get("action_id", "unknown")
+                    status = labels.get("status", "unknown")
+                    result["actions"].setdefault("by_action", {})
+                    result["actions"]["by_action"].setdefault(action_id, {"success": 0, "failed": 0})
+                    result["actions"]["by_action"][action_id][status] += int(value)
+
+                # LLM
+                elif name == "ai_town_llm_call_total":
+                    model = labels.get("model", "unknown")
+                    status = labels.get("status", "unknown")
+                    result["llm"].setdefault("calls", {})
+                    result["llm"]["calls"].setdefault(model, {"success": 0, "failed": 0})
+                    result["llm"]["calls"][model][status] += int(value)
+                elif name == "ai_town_llm_tokens_total":
+                    model = labels.get("model", "unknown")
+                    token_type = labels.get("type", "unknown")
+                    result["llm"].setdefault("tokens", {})
+                    result["llm"]["tokens"].setdefault(model, {"prompt": 0, "completion": 0})
+                    result["llm"]["tokens"][model][token_type] += int(value)
+                elif name == "ai_town_llm_cost_total_usd":
+                    result["llm"]["cost_total_usd"] = value
+
+                # 消息
+                elif name == "ai_town_message_processed_total":
+                    platform = labels.get("platform", "unknown")
+                    status = labels.get("status", "unknown")
+                    result["messages"].setdefault("by_platform", {})
+                    result["messages"]["by_platform"].setdefault(platform, {"success": 0, "failed": 0})
+                    result["messages"]["by_platform"][platform][status] += int(value)
+
+                # 系统
+                elif name == "ai_town_active_characters":
+                    result["system"]["active_characters"] = int(value)
+                elif name == "ai_town_redis_connected":
+                    result["system"]["redis_connected"] = int(value)
+
+                # HTTP
+                elif name == "ai_town_http_request_total":
+                    path = labels.get("path", "/")
+                    status = labels.get("status", "unknown")
+                    result["http"].setdefault("requests", {})
+                    result["http"]["requests"].setdefault(path, {"total": 0, "by_status": {}})
+                    result["http"]["requests"][path]["total"] += int(value)
+                    result["http"]["requests"][path]["by_status"][status] = (
+                        result["http"]["requests"][path]["by_status"].get(status, 0) + int(value)
+                    )
+
+        # 转换 defaultdict 为普通 dict
+        if "by_character" in result["characters"]:
+            result["characters"]["by_character"] = dict(result["characters"]["by_character"])
+        if "errors_by_character" in result["characters"]:
+            result["characters"]["errors_by_character"] = dict(result["characters"]["errors_by_character"])
+
+        # 计算汇总
+        result["characters"]["tick_total"] = sum(
+            result["characters"].get("by_character", {}).values()
+        )
+        result["llm"]["tokens_total"] = sum(
+            sum(t.values()) for t in result["llm"].get("tokens", {}).values()
+        )
+        result["llm"]["calls_total"] = sum(
+            sum(c.values()) for c in result["llm"].get("calls", {}).values()
+        )
+
+        return {"data": result}
+    except Exception as e:
+        raise HTTPException(500, f"Failed to parse metrics: {e}")
+
+
+# === 运行时配置管理 ===
+
+# 可通过前端动态调整的配置项白名单（键名 → 类型）
+_RUNTIME_CONFIG_KEYS = {
+    "share_cooldown_seconds": int,
+    "share_daily_limit": int,
+    "share_probability_action": float,
+    "share_probability_mood": float,
+    "share_probability_location": float,
+    "share_probability_routine": float,
+    "memory_llm_scoring_enabled": bool,
+    "world_tick_seconds": int,
+    "character_tick_seconds": int,
+    "character_max_concurrent": int,
+    "llm_daily_budget_usd": float,
+    "log_level": str,
+}
+
+# 配置项中文说明
+_CONFIG_LABELS = {
+    "share_cooldown_seconds": "分享冷却时间（秒）",
+    "share_daily_limit": "每日分享上限",
+    "share_probability_action": "Action 分享概率",
+    "share_probability_mood": "情绪分享概率",
+    "share_probability_location": "位置变化分享概率",
+    "share_probability_routine": "日常行为分享概率",
+    "memory_llm_scoring_enabled": "LLM 记忆评分",
+    "world_tick_seconds": "世界 Tick 间隔（秒）",
+    "character_tick_seconds": "角色 Tick 间隔（秒）",
+    "character_max_concurrent": "角色并发上限",
+    "llm_daily_budget_usd": "LLM 日预算（美元）",
+    "log_level": "日志级别",
+}
+
+
+@app.get("/api/v1/admin/config")
+async def get_runtime_config():
+    """获取运行时配置（环境变量默认值 + Redis 覆盖值）
+
+    Returns:
+        各配置项的当前值、默认值、类型和说明
+    """
+    import json
+
+    # 从 Redis 读取运行时覆盖
+    overrides = {}
+    if redis:
+        raw = await redis.get("config:overrides")
+        if raw:
+            try:
+                overrides = json.loads(raw)  # type: ignore[arg-type]
+            except (json.JSONDecodeError, TypeError):
+                pass
+
+    result = []
+    for key, typ in _RUNTIME_CONFIG_KEYS.items():
+        default_val = getattr(settings, key, None)
+        current_val = overrides.get(key, default_val)
+        result.append({
+            "key": key,
+            "label": _CONFIG_LABELS.get(key, key),
+            "type": typ.__name__,
+            "default": default_val,
+            "current": current_val,
+            "overridden": key in overrides,
+        })
+
+    return {"data": result, "total": len(result)}
+
+
+@app.put("/api/v1/admin/config")
+async def update_runtime_config(updates: dict = Body(...)):
+    """更新运行时配置（写入 Redis 覆盖值，无需重启）
+
+    仅允许更新白名单中的配置项。
+    更新后立即生效（后续读取会优先使用 Redis 覆盖值）。
+
+    Args:
+        updates: {key: value} 配置更新字典
+
+    Returns:
+        更新结果
+    """
+    import json
+
+    if not redis:
+        raise HTTPException(500, "Redis not available for config override")
+
+    # 读取现有覆盖
+    raw = await redis.get("config:overrides")
+    overrides = {}
+    if raw:
+        try:
+            overrides = json.loads(raw)  # type: ignore[arg-type]
+        except (json.JSONDecodeError, TypeError):
+            pass
+
+    # 应用更新（仅白名单中的键）
+    updated = []
+    for key, value in updates.items():
+        if key not in _RUNTIME_CONFIG_KEYS:
+            continue
+        typ = _RUNTIME_CONFIG_KEYS[key]
+        try:
+            if typ is bool:
+                value = bool(value) if not isinstance(value, str) else value.lower() in ("true", "1", "yes")
+            elif typ is int:
+                value = int(value)
+            elif typ is float:
+                value = float(value)
+            else:
+                value = str(value)
+            overrides[key] = value
+            updated.append({"key": key, "value": value, "label": _CONFIG_LABELS.get(key, key)})
+        except (ValueError, TypeError) as e:
+            raise HTTPException(400, f"Invalid value for '{key}': {e}")
+
+    # 写回 Redis
+    await redis.set("config:overrides", json.dumps(overrides))
+
+    # 同时更新 settings 对象（内存中立即生效）
+    for item in updated:
+        setattr(settings, item["key"], item["value"])
+
+    return {
+        "success": True,
+        "updated": len(updated),
+        "data": updated,
+    }
+
+
+@app.delete("/api/v1/admin/config/{key}")
+async def reset_config_item(key: str):
+    """重置单个配置项为默认值（删除 Redis 覆盖）
+
+    Args:
+        key: 配置项键名
+    """
+    import json
+
+    if not redis:
+        raise HTTPException(500, "Redis not available")
+
+    if key not in _RUNTIME_CONFIG_KEYS:
+        raise HTTPException(400, f"Unknown config key: {key}")
+
+    raw = await redis.get("config:overrides")
+    if raw:
+        try:
+            overrides = json.loads(raw)  # type: ignore[arg-type]
+        except (json.JSONDecodeError, TypeError):
+            overrides = {}
+
+        if key in overrides:
+            del overrides[key]
+            await redis.set("config:overrides", json.dumps(overrides))
+
+    # 恢复默认值到 settings 对象
+    default_val = getattr(Settings(), key, None)  # type: ignore[call-arg]
+    setattr(settings, key, default_val)
+
+    return {"success": True, "key": key, "reset_to": default_val}
+
+
+# === 通知中心 API ===
+
+def _notif_key(user_id: str) -> str:
+    """Redis 通知列表键"""
+    return f"notifications:{user_id}"
+
+
+async def _create_notification(
+    user_id: str,
+    notif_type: str,
+    title: str,
+    content: str,
+) -> dict:
+    """创建通知并写入 Redis（内部函数，可被其他模块调用）"""
+    import json
+    from uuid6 import uuid7
+
+    if redis is None:
+        raise RuntimeError("Redis not initialized")
+
+    notif = {
+        "id": str(uuid7()),
+        "type": notif_type,
+        "title": title,
+        "content": content,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "read": False,
+    }
+    await redis.lpush(_notif_key(user_id), json.dumps(notif))
+    # 保留最近 200 条
+    await redis.ltrim(_notif_key(user_id), 0, 199)
+    return notif
+
+
+@app.get("/api/v1/notifications")
+async def list_notifications(
+    limit: int = 50,
+    unread_only: bool = False,
+    user: dict = Depends(get_current_user),
+):
+    """获取通知列表
+
+    Args:
+        limit: 返回数量（最大 200）
+        unread_only: 仅返回未读通知
+
+    Returns:
+        通知列表（按时间倒序，最新的在前）
+    """
+    import json
+
+    user_id = user["user_id"]
+    limit = min(max(limit, 1), 200)
+    if redis is None:
+        raise HTTPException(500, "Redis not available")
+    raw_list = await redis.lrange(_notif_key(user_id), 0, limit - 1)
+
+    notifications = []
+    for raw in raw_list:
+        try:
+            notif = json.loads(raw)  # type: ignore[arg-type]
+            if unread_only and notif.get("read"):
+                continue
+            notifications.append(notif)
+        except (json.JSONDecodeError, TypeError):
+            continue
+
+    unread_count = sum(1 for n in notifications if not n.get("read"))
+    return {
+        "data": notifications,
+        "total": len(notifications),
+        "unread": unread_count,
+    }
+
+
+@app.post("/api/v1/notifications")
+async def create_notification(
+    payload: dict = Body(...),
+    user: dict = Depends(get_current_user),
+):
+    """手动创建通知（前端"模拟通知"按钮调用）
+
+    Body:
+        type: 通知类型 (share/system/character/qq)
+        title: 标题
+        content: 内容
+    """
+    user_id = user["user_id"]
+    notif_type = payload.get("type", "system")
+    title = payload.get("title", "通知")
+    content = payload.get("content", "")
+
+    notif = await _create_notification(user_id, notif_type, title, content)
+    return {"data": notif}
+
+
+@app.put("/api/v1/notifications/{notif_id}/read")
+async def mark_notification_read(
+    notif_id: str,
+    user: dict = Depends(get_current_user),
+):
+    """标记单条通知为已读"""
+    import json
+
+    user_id = user["user_id"]
+    if redis is None:
+        raise HTTPException(500, "Redis not available")
+    raw_list = await redis.lrange(_notif_key(user_id), 0, -1)
+    for i, raw in enumerate(raw_list):
+        try:
+            notif = json.loads(raw)  # type: ignore[arg-type]
+            if notif.get("id") == notif_id:
+                notif["read"] = True
+                await redis.lset(_notif_key(user_id), i, json.dumps(notif))
+                return {"success": True, "id": notif_id}
+        except (json.JSONDecodeError, TypeError):
+            continue
+
+    raise HTTPException(404, f"Notification {notif_id} not found")
+
+
+@app.put("/api/v1/notifications/read-all")
+async def mark_all_notifications_read(
+    user: dict = Depends(get_current_user),
+):
+    """标记所有通知为已读"""
+    import json
+
+    user_id = user["user_id"]
+    if redis is None:
+        raise HTTPException(500, "Redis not available")
+    raw_list = await redis.lrange(_notif_key(user_id), 0, -1)
+    updated = 0
+    for i, raw in enumerate(raw_list):
+        try:
+            notif = json.loads(raw)  # type: ignore[arg-type]
+            if not notif.get("read"):
+                notif["read"] = True
+                await redis.lset(_notif_key(user_id), i, json.dumps(notif))
+                updated += 1
+        except (json.JSONDecodeError, TypeError):
+            continue
+
+    return {"success": True, "updated": updated}
+
+
+@app.delete("/api/v1/notifications/{notif_id}")
+async def delete_notification(
+    notif_id: str,
+    user: dict = Depends(get_current_user),
+):
+    """删除单条通知"""
+    import json
+
+    user_id = user["user_id"]
+    if redis is None:
+        raise HTTPException(500, "Redis not available")
+    raw_list = await redis.lrange(_notif_key(user_id), 0, -1)
+    for raw in raw_list:
+        try:
+            notif = json.loads(raw)  # type: ignore[arg-type]
+            if notif.get("id") == notif_id:
+                # LREM 按 value 删除（需要精确匹配原始 JSON 字符串）
+                await redis.lrem(_notif_key(user_id), 1, raw)  # type: ignore[arg-type]
+                return {"success": True, "id": notif_id}
+        except (json.JSONDecodeError, TypeError):
+            continue
+
+    raise HTTPException(404, f"Notification {notif_id} not found")
+
+
+@app.delete("/api/v1/notifications")
+async def clear_all_notifications(
+    user: dict = Depends(get_current_user),
+):
+    """清除所有通知"""
+    user_id = user["user_id"]
+    if redis is None:
+        raise HTTPException(500, "Redis not available")
+    await redis.delete(_notif_key(user_id))
+    return {"success": True}
