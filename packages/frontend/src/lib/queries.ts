@@ -3,8 +3,7 @@ import { api } from "./api";
 
 export const queryKeys = {
   health: ["health"] as const,
-  characters: (params?: { active_only?: boolean }) =>
-    ["characters", params] as const,
+  characters: (params?: { active_only?: boolean }) => ["characters", params] as const,
   character: (id: string) => ["character", id] as const,
   world: ["world"] as const,
   actions: ["actions"] as const,
@@ -134,6 +133,15 @@ export function useRelations(characterId: string) {
   });
 }
 
+export function useNearbyCharacters(characterId: string) {
+  return useQuery({
+    queryKey: ["nearbyCharacters", characterId],
+    queryFn: () => api.getNearbyCharacters(characterId),
+    enabled: !!characterId,
+    refetchInterval: 10000, // 10 秒刷新一次，实时感知场景变化
+  });
+}
+
 export function useStateHistory(characterId: string, limit = 50) {
   return useQuery({
     queryKey: ["stateHistory", characterId, limit],
@@ -233,13 +241,8 @@ export function useInvokeMcpTool() {
 export function useToggleMcpServer() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({
-      serverName,
-      enabled,
-    }: {
-      serverName: string;
-      enabled: boolean;
-    }) => api.toggleMcpServer(serverName, enabled),
+    mutationFn: ({ serverName, enabled }: { serverName: string; enabled: boolean }) =>
+      api.toggleMcpServer(serverName, enabled),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["mcpServers"] });
       qc.invalidateQueries({ queryKey: ["mcpTools"] });
@@ -261,6 +264,16 @@ export function useImportCharacterBatch() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (yaml: string) => api.importCharacterBatch(yaml),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["characters"] });
+    },
+  });
+}
+
+export function useDeleteCharacter() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (characterId: string) => api.deleteCharacter(characterId),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["characters"] });
     },
@@ -337,15 +350,8 @@ export function useNotifications(limit = 50, refetchInterval = 10000) {
 export function useCreateNotification() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({
-      type,
-      title,
-      content,
-    }: {
-      type: string;
-      title: string;
-      content: string;
-    }) => api.createNotification(type, title, content),
+    mutationFn: ({ type, title, content }: { type: string; title: string; content: string }) =>
+      api.createNotification(type, title, content),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["notifications"] });
     },
@@ -394,10 +400,7 @@ export function useClearAllNotifications() {
 
 // ===== 日记系统 =====
 
-export function useDiaries(
-  characterId: string,
-  params?: { period?: string; limit?: number },
-) {
+export function useDiaries(characterId: string, params?: { period?: string; limit?: number }) {
   return useQuery({
     queryKey: ["diaries", characterId, params],
     queryFn: () => api.getDiaries(characterId, params),

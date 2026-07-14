@@ -15,7 +15,7 @@ jobs:
         working-directory: packages/backend
     services:
       postgres:
-        image: pgvector/pgvector:pg17
+        image: pgvector/pgvector:pg18
         env:
           POSTGRES_USER: aitown
           POSTGRES_PASSWORD: aitown_dev
@@ -52,7 +52,7 @@ jobs:
       - name: Set up Python
         run: uv python install 3.13
       - name: Install dependencies
-        run: uv sync --frozen
+        run: uv sync --frozen --extra dev
       - name: Lint with ruff
         run: uv run ruff check src/ tests/
       - name: Format check with ruff
@@ -78,13 +78,13 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: packages/frontend/pnpm-lock.yaml
+          cache-dependency-path: '**/pnpm-lock.yaml'
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Lint with oxlint
         run: pnpm run lint
       - name: Type check
-        run: pnpm run type-check
+        run: pnpm run typecheck
       - name: Build
         run: pnpm run build
 
