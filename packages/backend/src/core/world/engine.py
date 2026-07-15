@@ -28,7 +28,7 @@ from redis.asyncio import Redis
 from structlog import get_logger
 
 from src.config import settings
-from src.core.evolutions import default_evolutions
+from src.core.world.evolutions import default_evolutions
 from src.db.models import WorldEvent, WorldSnapshot
 from src.db.repositories import WorldEventRepository, WorldSnapshotRepository
 from src.db.session import db
@@ -88,6 +88,10 @@ class WorldEngine:
                 logger.info("world_engine_starting_no_previous_tick")
         except Exception as e:
             logger.warning("world_engine_tick_id_restore_failed", error=str(e))
+
+        # 立即同步 Gauge 指标（避免重启后指标面板显示 #0）
+        WORLD_TICK_ID.set(self.tick_id)
+        REDIS_CONNECTED.set(1)
 
         logger.info("world_engine_starting", tick_id=self.tick_id)
         self._leader_task = asyncio.create_task(self._leader_loop())

@@ -5,30 +5,40 @@
 > - 审查基线：aitown `packages/backend` 后端代码与 `packages/frontend` 前端代码、`docs/` 文档体系、`docker/` 与 `docker-compose.yml` 部署编排
 > - 参考项目：yuiju monorepo（`packages/world`、`packages/message`、`packages/utils`、`packages/web`、`apps/site`）
 > - 撰写日期：2026-07-12
-> - 更新日期：2026-07-13（标注已完成项 ✅）
+> - 更新日期：2026-07-14（标注已完成项 ✅）
 
-## 零、改进进度总览（2026-07-13 更新）
+## 零、改进进度总览（2026-07-14 更新）
 
-| 改进项 | 优先级 | 状态 | 说明 |
-|--------|--------|------|------|
-| CI/CD 流水线 | P0 | ✅ 已完成 | `.github/workflows/ci.yml` 含后端(ruff+pytest)、前端(lint+typecheck+build)、MCP Servers 检查 |
-| AGENTS.md | P0 | ✅ 已完成 | 根目录 `AGENTS.md` 定义 AI Coding 执行协议、项目约束、验证命令 |
-| docs/rules/ 规范体系 | P0 | ✅ 已完成 | 4 套规范文档（implementation-style/domain-design-style/prompt-style/refactor-style） |
-| main.py 拆分 | P1 | ✅ 已完成 | 从 3111 行降至 541 行，拆分到 `src/api/` 11 个路由模块 |
-| 全局变量反模式消除 | P1 | ✅ 已完成 | 创建 `src/runtime.py` 依赖容器，`from src.main import` 已清零 |
-| 全局异常处理中间件 | P1 | ✅ 已完成 | `src/api/exceptions.py` 统一错误响应格式 + trace_id |
-| Prompt 深度增强 | P0 | ✅ 已完成 | chat/decision/reflection 三个 YAML 全面重写，含人设分层/状态泄露防护/跨世界边界/真实感三原则 |
-| 多智能体交互 | P1 | ✅ 已完成 | chat_with Action 完整实现：场景感知→LLM 对话生成→双向关系更新→双记忆持久化 |
-| 前后端同步 | P1 | ✅ 已完成 | NearbyCharacter 接口+钩子+UI、ActionEntry 类型修复、actions 页面对话展示 |
-| Pre-commit hooks | P0 | ❌ 未完成 | 仍无 `.pre-commit-config.yaml` |
-| CONTRIBUTING.md | P0 | ❌ 未完成 | |
-| 多模型备用源 | P1 | ❌ 未完成 | LLM 仍为单一 endpoint |
-| 核心模块测试覆盖 | P1 | ❌ 未完成 | WorldEngine/CharacterTickEngine/MessageService 仍无测试 |
-| 日记系统 | P2 | ❌ 未完成 | |
-| Person Memory | P2 | ❌ 未完成 | |
-| RBAC 权限系统 | P2 | ❌ 未完成 | |
-| JWT 安全增强 | P2 | ❌ 未完成 | |
-| 速率限制覆盖 | P2 | ❌ 未完成 | |
+| 改进项               | 优先级 | 状态        | 说明                                                                                                                                                          |
+| -------------------- | ------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CI/CD 流水线         | P0     | ✅ 已完成   | `.github/workflows/ci.yml` 含后端(ruff+pytest)、前端(lint+typecheck+build)、MCP Servers 检查                                                                  |
+| AGENTS.md            | P0     | ✅ 已完成   | 根目录 `AGENTS.md` 定义 AI Coding 执行协议、项目约束、验证命令                                                                                                |
+| docs/rules/ 规范体系 | P0     | ✅ 已完成   | 4 套规范文档（implementation-style/domain-design-style/prompt-style/refactor-style）                                                                          |
+| main.py 拆分         | P1     | ✅ 已完成   | 从 3111 行降至 541 行，拆分到 `src/api/` 11 个路由模块                                                                                                        |
+| 全局变量反模式消除   | P1     | ✅ 已完成   | 创建 `src/runtime.py` 依赖容器，`from src.main import` 已清零                                                                                                 |
+| 全局异常处理中间件   | P1     | ✅ 已完成   | `src/api/exceptions.py` 统一错误响应格式 + trace_id                                                                                                           |
+| Prompt 深度增强      | P0     | ✅ 已完成   | chat/decision/reflection 三个 YAML 全面重写，含人设分层/状态泄露防护/跨世界边界/真实感三原则                                                                  |
+| 多智能体交互         | P1     | ✅ 已完成   | chat_with Action 完整实现：场景感知→LLM 对话生成→双向关系更新→双记忆持久化                                                                                    |
+| 前后端同步           | P1     | ✅ 已完成   | NearbyCharacter 接口+钩子+UI、ActionEntry 类型修复、actions 页面对话展示                                                                                      |
+| Pre-commit hooks     | P0     | ✅ 已完成   | `.pre-commit-config.yaml` 纯本地 hooks（ruff/oxlint/tsc/check-yaml/check-merge-conflict）                                                                     |
+| 安全底线置顶         | P0     | ✅ 已完成   | chat.yaml 拆分 system_template（SystemMessage）+ template（HumanMessage），安全约束优先级最高；proactive_sharing/character_tick 同步接入 SAFETY_SYSTEM_PROMPT |
+| Person Memory        | P2     | ✅ 已完成   | 修复 dict(row._mapping) TypeError、LLM 异步更新记忆、API 端点修复                                                                                             |
+| 日记系统             | P2     | ✅ 已完成   | DiaryService 自动调度（30 分钟检查，日/周/月/年日记生成）                                                                                                     |
+| RBAC 权限系统        | P2     | ✅ 已完成   | JWT 含 role claim、rbac_roles 配置支持多角色（admin/operator/viewer）                                                                                         |
+| JWT 安全增强         | P2     | ✅ 部分完成 | 新增 jti claim 支持黑名单；默认密码启动警告；refresh_token 待实现                                                                                             |
+| .env.example 同步    | P1     | ✅ 已完成   | OTEL_ENDPOINT 修正、时间对齐文档、world_tick_minutes 支持 float                                                                                               |
+| 角色导入冲突更新     | P1     | ✅ 已完成   | 同名角色导入改为 update_from_dict（保留历史数据），不再返回 409                                                                                               |
+| langgraph 清理       | P2     | ✅ 已完成   | 从 pyproject.toml 移除直接依赖（作为 langchain 传递依赖保留）                                                                                                 |
+| MCP 改进分析         | P2     | ✅ 已完成   | `docs/mcp-improvement-analysis.md` 213 行分析文档，含工具归属判断和迁移路径                                                                                   |
+| WORLD_TICK_ID 修复   | P1     | ✅ 已完成   | 启动时同步 Gauge 指标，避免重启后指标面板显示 #0                                                                                                              |
+| CONTRIBUTING.md      | P0     | ❌ 未完成   |                                                                                                                                                               |
+| 多模型备用源         | P1     | ❌ 未完成   | LLM 仍为单一 endpoint                                                                                                                                         |
+| 核心模块测试覆盖     | P1     | ❌ 未完成   | WorldEngine/CharacterTickEngine/MessageService 仍无测试                                                                                                       |
+| 速率限制覆盖         | P2     | ❌ 未完成   |                                                                                                                                                               |
+| 模块边界重组         | P2     | ✅ 已完成   | core/ → core/world/（engine + evolutions）+ core/character/（tick）已重组，向后兼容 re-export                                                                 |
+| 跨角色资源原子化     | P2     | ✅ 已完成   | `src/core/locks.py` 分布式锁，按 ID 排序获取避免死锁，TTL 自动过期；chat_with 已接入                                                                          |
+| 配置管理修复         | P2     | ✅ 已完成   | `src/config_runtime.py` Pydantic 校验 + Redis 持久化，admin.py 三端点已接入，main.py 启动加载                                                                 |
+| MCP 清理             | P2     | ✅ 已完成   | 移除 code-executor、web-search MCP Server，保留 weather/shop-simulator/knowledge-base/character-social 四个内部业务 Server                                    |
 
 ---
 
@@ -36,14 +46,14 @@
 
 ### 1.1 审查范围
 
-| 维度 | 范围 | 关键路径 |
-|------|------|----------|
-| 架构设计 | `packages/backend/src/` 全部模块组织、依赖关系、模块边界 | `src/main.py`、`src/core/`、`src/memory/`、`src/messaging/`、`src/adapters/`、`src/mcp/` |
-| 工程质量 | 类型安全、测试覆盖、错误处理、代码规范、日志规范 | `pyproject.toml`、`tests/`、`src/observability/logging.py` |
-| 文档体系 | `docs/` 17 个文档 + `README.md` + API 文档 + ADR + CHANGELOG | `docs/*.md` |
-| DevOps | CI/CD、Docker 化、环境管理、监控告警 | `.github/workflows/`（缺失）、`Dockerfile`、`docker-compose.yml`、`.env.example` |
-| 安全 | 认证授权、输入验证、密钥管理、速率限制 | `src/auth/`、`src/security/`、`src/config.py` |
-| 对标差距 | 与 yuiju 项目在规范、配置、部署、记忆系统等维度的差距 | `e:\projects\yuiju\AGENTS.md`、`docs/rules/`、`yuiju.config.ts`、`packages/utils/src/` |
+| 维度     | 范围                                                         | 关键路径                                                                                 |
+| -------- | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| 架构设计 | `packages/backend/src/` 全部模块组织、依赖关系、模块边界     | `src/main.py`、`src/core/`、`src/memory/`、`src/messaging/`、`src/adapters/`、`src/mcp/` |
+| 工程质量 | 类型安全、测试覆盖、错误处理、代码规范、日志规范             | `pyproject.toml`、`tests/`、`src/observability/logging.py`                               |
+| 文档体系 | `docs/` 17 个文档 + `README.md` + API 文档 + ADR + CHANGELOG | `docs/*.md`                                                                              |
+| DevOps   | CI/CD、Docker 化、环境管理、监控告警                         | `.github/workflows/`（缺失）、`Dockerfile`、`docker-compose.yml`、`.env.example`         |
+| 安全     | 认证授权、输入验证、密钥管理、速率限制                       | `src/auth/`、`src/security/`、`src/config.py`                                            |
+| 对标差距 | 与 yuiju 项目在规范、配置、部署、记忆系统等维度的差距        | `e:\projects\yuiju\AGENTS.md`、`docs/rules/`、`yuiju.config.ts`、`packages/utils/src/`   |
 
 ### 1.2 评判标准
 
@@ -76,6 +86,7 @@ yuiju 是一个 TypeScript 实现的同类多智能体陪伴系统，采用 mono
 **原问题**：`packages/backend/src/main.py` 单文件达到 3111 行，承担了全部路由、中间件、配置管理、日志解析等职责。
 
 **已完成改进**：
+
 - `main.py` 从 3111 行降至 **541 行**，仅保留 FastAPI 应用初始化、lifespan 生命周期管理、中间件注册、路由 include
 - 创建 `src/api/` 目录，拆分为 **11 个路由模块**：`characters.py`、`world.py`、`town.py`、`actions.py`、`messages.py`、`system.py`、`admin.py`、`mcp.py`、`notifications.py`、`memory.py`、`exceptions.py`
 - 每个模块使用 `APIRouter(prefix=..., tags=...)` 组织，`main.py` 通过 `app.include_router()` 注册
@@ -88,32 +99,41 @@ yuiju 是一个 TypeScript 实现的同类多智能体陪伴系统，采用 mono
 
 ### 2.2 模块边界
 
-#### 2.2.1 `core/` 模块职责边界模糊
+#### 2.2.1 ✅ `core/` 模块职责边界已重组
 
-**现状**：`src/core/` 同时包含：
-- `world_engine.py`（世界引擎）
-- `character_tick.py`（角色 Tick 引擎）
-- `evolutions/` 子目录（5 个演化器：event/resource/scene/time/weather）
+**已完成改进**：
 
-**问题**：
-- `character_tick.py` 单文件超过 700 行（含 5 阶段闭环逻辑），与 `world_engine.py` 在同一层级但职责差异大
-- `evolutions/` 是 World Engine 的子能力，放在 `core/` 顶层而非 `core/world/` 子目录，导致 `core/` 目录看起来像"杂项核心逻辑堆放处"
-- 缺少 `core/action_system.py`（`development-guide.md` 文档中提到的文件实际不存在，Action 系统实际在 `src/actions/` 目录）
+- 重组为 `src/core/world/`（含 `engine.py` + `evolutions/`）和 `src/core/character/`（含 `tick.py`）
+- `src/core/__init__.py` 通过 re-export 保持向后兼容
+- `src/core/world/evolutions/` 内部 5 个演化器（event/resource/scene/time/weather）的导入路径已全部更新
+- 所有引用方（`admin.py`、`test_weather_evolution.py` 等）导入路径已同步修正
 
-**改进建议**：
-- 重组为 `src/core/world/`（含 `engine.py` + `evolutions/`）和 `src/core/character/`（含 `tick.py` + 阶段处理器）
-- 修正 `development-guide.md` 中与代码不一致的路径描述
+**重组后目录结构**：
 
-#### 2.2.2 `modules/` 与 `core/` 边界不清
+```text
+src/core/
+├── __init__.py          # re-export WorldEngine + CharacterTickEngine
+├── locks.py             # 跨角色分布式锁
+├── world/
+│   ├── __init__.py
+│   ├── engine.py        # WorldEngine（从 core/world_engine.py 迁入）
+│   └── evolutions/
+│       ├── __init__.py
+│       ├── event_evolution.py
+│       ├── resource_evolution.py
+│       ├── scene_evolution.py
+│       ├── time_evolution.py
+│       └── weather_evolution.py
+└── character/
+    ├── __init__.py
+    └── tick.py          # CharacterTickEngine（从 core/character_tick.py 迁入）
+```
 
-**现状**：`src/modules/` 包含 `character/`、`duration/`、`movement/`、`relation/`、`schedule/`、`town/`，但这些模块大多是被 `core/` 调用的辅助系统，而非可插拔模块。
+#### 2.2.2 `modules/` 与 `core/` 边界（保持现状）
 
-**问题**：
-- 命名上 `modules/` 暗示"可插拔模块"，实际是核心子系统（移动、作息、关系）
-- 真正的可插拔能力是 `mcp-servers/`，但那是在 `packages/` 层级，不在 `src/modules/`
-- `src/modules/character/importer.py` 和 `src/modules/character/schema.py` 与 `src/db/models/character.py` 职责重叠
+**现状**：`src/modules/` 包含 `character/`、`duration/`、`movement/`、`relation/`、`schedule/`、`town/`。
 
-**改进建议**：将 `modules/` 重命名为 `systems/` 或按领域归并到 `core/` 子目录；明确"可插拔模块"特指 MCP Server。
+**决策**：暂不重命名 `modules/`。这些模块虽名为"modules"，但在代码中已被广泛引用，重命名收益有限、风险较高。文档中明确"可插拔模块"特指 `packages/mcp-servers/` 下的 MCP Server 即可。
 
 ### 2.3 依赖管理
 
@@ -122,6 +142,7 @@ yuiju 是一个 TypeScript 实现的同类多智能体陪伴系统，采用 mono
 **原问题**：`main.py` 通过模块级全局变量持有所有运行时实例，6 个模块通过 `from src.main import` 延迟获取这些全局变量，形成隐式循环依赖。
 
 **已完成改进**：
+
 - 创建 `src/runtime.py` 作为依赖容器，集中持有 `redis`、`llm`、`prompts`、`ws_manager`、`onebot_adapter`、`movement_system`、`schedule_system` 等运行时实例
 - 提供 `get_redis()`、`get_llm()`、`get_prompts()`、`get_ws_manager()`、`get_onebot_adapter()` 等访问函数
 - `main.py` 的 `lifespan` 初始化后写入 `src/runtime.py`
@@ -141,6 +162,7 @@ _handler = JWTHandler(
 ```
 
 **风险**：
+
 - `settings` 在 `config.py` 末尾也是模块级实例化（`settings = Settings()`），但运行时通过 Redis 覆盖 `settings.jwt_secret` 不会生效（因为 `_handler` 已用旧值构造）
 - 单元测试必须先设置环境变量再导入，`conftest.py` 已经为此设置占位值（第 6-12 行）
 
@@ -148,27 +170,52 @@ _handler = JWTHandler(
 
 ### 2.4 配置管理
 
-#### 2.4.1 `config.py` + Redis 运行时覆盖的混合策略问题
+#### 2.4.1 ✅ 运行时配置 Pydantic 校验已实现
 
-**现状**：
-- `src/config.py` 使用 `pydantic-settings` 从 `.env` 加载静态配置（90+ 字段）
-- `main.py` 的 `lifespan` 在启动时从 Redis `config:overrides` 读取 JSON，通过 `setattr(settings, key, value)` 覆盖（第 138-151 行）
-- `PUT /api/v1/admin/config` 端点允许通过 API 修改白名单配置项（`_RUNTIME_CONFIG_KEYS`，12 个键）
+**已完成改进**：
 
-**问题**：
-- **真相源不明确**：同一配置项有 `.env` 默认值、Redis 覆盖值、`settings` 内存值三份，`reset_config_item` 端点通过 `Settings()` 重新实例化获取"默认值"（第 2925 行），但 `Settings()` 会再次读取 `.env`，行为依赖运行时 `.env` 文件状态
-- **覆盖范围有限**：仅 12 个配置项可通过 Redis 覆盖，但 `jwt_secret`、`openai_api_key` 等敏感配置无法热更新，密钥轮换必须重启
-- **类型安全缺失**：`setattr(settings, key, value)` 绕过了 Pydantic 校验，`_RUNTIME_CONFIG_KEYS` 手动维护类型映射，与 `Settings` 类定义重复
-- **多实例不一致**：若部署多实例，每个实例在启动时读取 Redis 覆盖，但运行时 `PUT /api/v1/admin/config` 只更新当前实例的 `settings` 内存对象，其他实例需重启才生效
+- 创建 `src/config_runtime.py`，定义 `RuntimeConfig` Pydantic BaseModel（12 个可热更新字段）
+- 通过 `model_validator(mode="after")` 校验取值范围：
+  - 概率类字段（share_probability_*）必须在 0-1 之间
+  - tick 间隔（world_tick_seconds / character_tick_seconds）不能小于 5 秒
+  - character_max_concurrent 不能小于 1
+  - log_level 必须是 debug/info/warning/error 之一
+- `admin.py` 三个端点（GET/PUT/DELETE `/api/v1/admin/config`）全部接入新模块
+- `main.py` 启动时调用 `load_runtime_config(redis)` 从 Redis 加载覆盖值并校验
+- 业务代码仍读 `settings.xxx`（通过 `apply_to_settings()` 同步），无需改动
 
-**改进建议**：
-- 短期：将运行时配置项收敛到独立的 `RuntimeConfig` Pydantic 模型，从 Redis 加载并校验类型，避免 `setattr` 绕过校验
-- 中期：所有需要热更新的配置（如 `character_tick_seconds`、`share_daily_limit`）改为通过 `RuntimeConfig` 单例读取，业务代码每次读取最新值，而非依赖 `settings.character_tick_seconds`
-- 长期：参考 yuiju 的 `yuiju.config.ts` 单一配置源模式，将业务配置集中到一个 TypeScript/Python 配置文件，`.env` 仅保留敏感密钥
+**架构**：
+
+```text
+启动流程：
+  .env → Settings (pydantic-settings)
+  Redis config:overrides → RuntimeConfig.model_validate() → apply_to_settings(settings)
+
+更新流程：
+  PUT /api/v1/admin/config
+    → update_runtime_config(redis, updates)
+    → RuntimeConfig.model_validate(merged)  # Pydantic 校验
+    → redis.set(config:overrides, json)
+    → apply_to_settings(settings)  # 内存立即生效
+
+重置流程：
+  DELETE /api/v1/admin/config/{key}
+    → reset_runtime_config(redis, key)
+    → 从 Settings() 读取默认值
+    → RuntimeConfig.model_validate(merged)
+    → redis.set(config:overrides, json)
+    → apply_to_settings(settings)
+```
+
+**仍存在的问题（未在本次修复）**：
+
+- 多实例不一致：运行时 PUT 只更新当前实例内存，其他实例需重启才加载新 Redis 值
+- 敏感配置（jwt_secret、openai_api_key）仍需重启才能变更（设计如此，非缺陷）
 
 #### 2.4.2 `.env.example` 缺少部分配置项
 
 **问题**：`.env.example` 与 `config.py` 中的 Settings 字段不完全对应：
+
 - `config.py` 有 `embedding_model_key`、`embedding_model_url`、`langfuse_host`、`langfuse_public_key`、`langfuse_secret_key`、`mcp_tool_timeout`、`onebot_self_id`、`onebot_group_at_only`、`onebot_group_character_map` 等字段，`.env.example` 中未列出或缺失
 - `.env.example` 中有 `DB_PREPARED_STATEMENT_CACHE_SIZE`，但 `config.py` 的 `Settings` 类未定义该字段（`extra="ignore"` 导致被静默忽略）
 - `.env.example` 中有 `ONE_BOT_WS_URL`、`LARK_APP_ID`、`WEB_WS_PATH`，但 `config.py` 中均未定义
@@ -193,11 +240,13 @@ ignore_missing_imports = true
 ```
 
 **问题**：
+
 - 代码中存在大量 `# type: ignore` 注释（仅 `main.py` 就有 10+ 处，如第 78、86、201、596 行），`character_tick.py` 中 `from src.main import ws_manager as _ws_mgr` 后类型变为 `Any`
 - 没有 CI 强制执行 `mypy`，配置形同虚设
 - `LLMClient` 类中 `chat_llm: ChatOpenAI` 的 `ainvoke` 返回 `BaseMessage`，但代码用 `response.content` 直接访问，类型为 `str | list[ContentBlock]`，实际处理依赖运行时判断
 
 **改进建议**：
+
 - 在 CI 中加入 `mypy` 检查步骤
 - 逐步消除 `# type: ignore`，每处要么修正类型要么用 `# type: ignore[specific-error]` 明确原因
 - 为 `LLMClient.chat` 等方法补充返回类型标注并保证实现一致
@@ -214,19 +263,20 @@ ignore_missing_imports = true
 
 **现状**：`packages/backend/tests/` 共 16 个测试文件：
 
-| 测试文件 | 覆盖范围 |
-|----------|----------|
-| `test_actions_base.py`、`test_actions_registry.py` | Action 系统 |
-| `test_api_keys.py`、`test_jwt_handler.py` | 鉴权 |
-| `test_budget_manager.py`、`test_circuit_breaker.py` | 成本控制 |
-| `test_duration_calculator.py` | 动态耗时 |
-| `test_llm_availability.py` | LLM 客户端 |
-| `test_observability_*.py`（4 个） | 可观测性 |
-| `test_onebot11.py` | OneBot 适配器 |
-| `test_prompt_guard.py` | Prompt 防护 |
-| `test_weather_evolution.py` | 天气演化 |
+| 测试文件                                            | 覆盖范围      |
+| --------------------------------------------------- | ------------- |
+| `test_actions_base.py`、`test_actions_registry.py`  | Action 系统   |
+| `test_api_keys.py`、`test_jwt_handler.py`           | 鉴权          |
+| `test_budget_manager.py`、`test_circuit_breaker.py` | 成本控制      |
+| `test_duration_calculator.py`                       | 动态耗时      |
+| `test_llm_availability.py`                          | LLM 客户端    |
+| `test_observability_*.py`（4 个）                   | 可观测性      |
+| `test_onebot11.py`                                  | OneBot 适配器 |
+| `test_prompt_guard.py`                              | Prompt 防护   |
+| `test_weather_evolution.py`                         | 天气演化      |
 
 **问题**：
+
 - **核心模块无测试**：`src/core/world_engine.py`、`src/core/character_tick.py`、`src/messaging/service.py`、`src/memory/episode_service.py`、`src/memory/retrieval_service.py`、`src/memory/reflection_service.py` 等核心业务模块均无单元测试
 - **无 API 层测试**：40+ 个 API 端点没有任何 e2e 或集成测试覆盖
 - **无数据库层测试**：`src/db/repositories/` 的 10+ 个 Repository 类无测试，SQL 正确性依赖运行时验证
@@ -235,6 +285,7 @@ ignore_missing_imports = true
 - `conftest.py` 仅提供 3 个 fixture（`sample_state`、`registry`、`duration_calculator`），缺少数据库/Redis mock fixture
 
 **改进建议**：
+
 - 优先补充 `MessageService.handle_user_message` 的集成测试（使用 testcontainers 启动 PG + Redis，`pyproject.toml` 已声明 `testcontainers>=4.9` 但未使用）
 - 为每个 Repository 补充 CRUD 测试
 - 为关键 API 端点（`/messages/send`、`/admin/tick`、`/admin/config`）补充 e2e 测试
@@ -243,6 +294,7 @@ ignore_missing_imports = true
 #### 3.2.2 ✅ CI 配置已创建
 
 **已完成**：`.github/workflows/ci.yml` 已创建，包含三个 job：
+
 - **backend**：`uv sync` → `ruff check` → `ruff format --check` → `pytest`（含 PG + Redis 服务容器）
 - **frontend**：`pnpm install` → `oxlint` → `tsc --noEmit` → `pnpm build`
 - **mcp-servers**：矩阵构建 4 个 MCP Server 的导入检查
@@ -256,6 +308,7 @@ ignore_missing_imports = true
 **原问题**：FastAPI 默认异常处理丢失调试信息，多个端点直接暴露 `str(e)` 给客户端。
 
 **已完成改进**：
+
 - 创建 `src/api/exceptions.py`，注册 `@app.exception_handler(Exception)` 全局处理器
 - 区分 `HTTPException`（透传 status_code + detail）、`ValueError`/`TypeError`（返回 400）、其他异常（返回 500）
 - 异常响应统一格式：`{"detail": "...", "trace_id": "...", "error_code": "..."}`
@@ -265,6 +318,7 @@ ignore_missing_imports = true
 #### 3.3.2 `lifespan` 中异常处理策略不一致
 
 **问题**：`lifespan` 函数中各模块初始化的异常处理策略不统一：
+
 - Redis 初始化失败：`raise`（中断启动）
 - LLM 初始化失败：`raise`（中断启动）
 - Action Registry 初始化失败：`raise`（中断启动）
@@ -278,6 +332,7 @@ ignore_missing_imports = true
 **问题**：哪些模块是"必须"哪些是"可选"没有明确文档，初始化失败后服务处于降级状态但 `/health` 端点不反映降级状态。
 
 **改进建议**：
+
 - 定义"必须模块"与"可选模块"清单，文档化降级策略
 - `/health` 端点返回各模块状态，前端可根据状态显示降级提示
 - 引入 `lifespan` 阶段化检查：必须模块失败立即退出，可选模块失败记录但继续
@@ -299,6 +354,7 @@ ignore = ["E501"]
 ```
 
 **问题**：
+
 - 没有 pre-commit hook 强制执行 `ruff check`，开发者可以提交未通过 lint 的代码
 - `ignore = ["E501"]` 关闭了行长度检查，但 `line-length = 120` 已设置，矛盾
 - 前端使用 `oxlint.json` 但同样没有 pre-commit
@@ -306,6 +362,7 @@ ignore = ["E501"]
 **对比**：yuiju 使用 `.husky/pre-commit` 执行 `pnpm run lint-staged` + `pnpm run type-check`，确保提交前必须通过检查。
 
 **改进建议**：
+
 - 引入 `pre-commit` 框架（Python 生态的 pre-commit，与 yuiju 的 Husky 不同但作用相同）
 - 配置 `.pre-commit-config.yaml`，至少包含 `ruff check --fix`、`ruff format`、`mypy`（仅对变更文件）
 - 或在 `pyproject.toml` 中配置 `pytest` + `ruff` 的组合 hook
@@ -315,6 +372,7 @@ ignore = ["E501"]
 **问题**：`docs/development-guide.md` 仅描述了目录结构，没有代码风格规范、重构规则、领域设计规范。
 
 **对比**：yuiju 有 `docs/rules/` 目录，包含 4 套规范：
+
 - `implementation-style.md`：代码风格（主流程优先、少加概念、单一真相源、显式边界、少量重复优于错误抽象、注释解释约束）
 - `domain-design-style.md`：领域设计规范（限界上下文、分层落点、真相源与副作用、常见修改清单）
 - `prompt-style.md`：Prompt 规范（视角、人设与任务、工程概念、维护位置）
@@ -327,17 +385,20 @@ ignore = ["E501"]
 #### 3.5.1 structlog 使用基本规范但缺少级别规范文档
 
 **现状**：`src/observability/logging.py` 实现了 structlog 配置：
+
 - 共享 processor chain（`merge_contextvars` + `add_log_level` + `TimeStamper` + `add_trace_context` + `StackInfoRenderer` + `format_exc_info`）
 - 支持 JSON 与 Console 双格式
 - 文件 + stderr 双输出
 - OTel trace_id 注入
 
 **问题**：
+
 - 没有日志级别使用规范文档（何时用 debug/info/warning/error/critical）
 - 代码中存在 `logger.warning("runtime_config_override_load_failed", error=str(e))` 和 `logger.error("redis_connection_failed", error=str(e), exc_info=True)` 等合理用法，但也有 `logger.info("rate_limit_exceeded", ...)` 这种应该用 warning 的场景
 - 部分日志缺少关键上下文：`logger.error("force_tick_failed", character_id=str(char.id), error=str(e))` 没有 `exc_info=True`，丢失堆栈
 
 **改进建议**：
+
 - 在 `docs/observability.md` 中补充日志级别使用规范
 - 统一 `error` 级别日志必须包含 `exc_info=True`
 - 引入日志 lint 规则（如 `flake8-logging`）自动检查
@@ -350,45 +411,46 @@ ignore = ["E501"]
 
 #### 4.1.1 现有 17 个文档清单
 
-| 文档 | 主题 | 状态 |
-|------|------|------|
-| `architecture.md` | 总体架构 | 完整 |
-| `character-design.md` | 角色设计 | 完整 |
-| `town-design.md` | 小镇设计 | 完整 |
-| `world-engine.md` | 世界引擎 | 完整 |
-| `action-system.md` | Action 系统 | 完整 |
-| `memory-system.md` | 记忆系统 | 完整 |
-| `module-system.md` | 模块与 MCP | 完整 |
-| `messaging-service.md` | 消息服务 | 完整 |
-| `data-model.md` | 数据模型 | 完整 |
-| `api-spec.md` | API 设计 | 完整但可能滞后 |
-| `config-reference.md` | 配置参考 | 完整 |
-| `frontend-design.md` | 前端设计 | 完整 |
-| `observability.md` | 可观测性 | 完整 |
-| `deployment.md` | 部署运维 | 完整 |
-| `development-guide.md` | 开发指南 | 部分内容与代码不一致 |
-| `getting-started.md` | 新手指南 | 完整 |
-| `roadmap.md` | 路线图 | 完整 |
+| 文档                   | 主题        | 状态                 |
+| ---------------------- | ----------- | -------------------- |
+| `architecture.md`      | 总体架构    | 完整                 |
+| `character-design.md`  | 角色设计    | 完整                 |
+| `town-design.md`       | 小镇设计    | 完整                 |
+| `world-engine.md`      | 世界引擎    | 完整                 |
+| `action-system.md`     | Action 系统 | 完整                 |
+| `memory-system.md`     | 记忆系统    | 完整                 |
+| `module-system.md`     | 模块与 MCP  | 完整                 |
+| `messaging-service.md` | 消息服务    | 完整                 |
+| `data-model.md`        | 数据模型    | 完整                 |
+| `api-spec.md`          | API 设计    | 完整但可能滞后       |
+| `config-reference.md`  | 配置参考    | 完整                 |
+| `frontend-design.md`   | 前端设计    | 完整                 |
+| `observability.md`     | 可观测性    | 完整                 |
+| `deployment.md`        | 部署运维    | 完整                 |
+| `development-guide.md` | 开发指南    | 部分内容与代码不一致 |
+| `getting-started.md`   | 新手指南    | 完整                 |
+| `roadmap.md`           | 路线图      | 完整                 |
 
 #### 4.1.2 缺失的主题
 
-| 缺失文档 | 重要性 | 说明 |
-|----------|--------|------|
-| `CONTRIBUTING.md` | 高 | 无贡献指南，外部贡献者不知道如何提交 PR、代码规范、测试要求 |
-| `CHANGELOG.md` | 高 | 无变更日志，版本迭代无法追踪 |
-| `SECURITY.md` | 高 | 无安全策略，发现漏洞时无报告渠道 |
-| `docs/adr/` 架构决策记录 | 中 | 无 ADR，关键决策（如为什么选 LangGraph、为什么用 PG 而非 Mongo）无记录 |
-| `docs/llm-contract.md` | 中 | 无 LLM 协定文档，LLM 能做什么、不能做什么、Prompt 维护位置不明确 |
-| `docs/runbook.md` | 中 | 无运维手册，故障排查依赖个人经验 |
-| `docs/rules/` 代码规范 | 中 | 无代码风格、重构规则、领域设计规范 |
-| `docs/testing.md` | 低 | 无测试策略文档 |
-| `docs/troubleshooting.md` | 低 | 无常见问题排查 |
+| 缺失文档                  | 重要性 | 说明                                                                   |
+| ------------------------- | ------ | ---------------------------------------------------------------------- |
+| `CONTRIBUTING.md`         | 高     | 无贡献指南，外部贡献者不知道如何提交 PR、代码规范、测试要求            |
+| `CHANGELOG.md`            | 高     | 无变更日志，版本迭代无法追踪                                           |
+| `SECURITY.md`             | 高     | 无安全策略，发现漏洞时无报告渠道                                       |
+| `docs/adr/` 架构决策记录  | 中     | 无 ADR，关键决策（如为什么选 LangGraph、为什么用 PG 而非 Mongo）无记录 |
+| `docs/llm-contract.md`    | 中     | 无 LLM 协定文档，LLM 能做什么、不能做什么、Prompt 维护位置不明确       |
+| `docs/runbook.md`         | 中     | 无运维手册，故障排查依赖个人经验                                       |
+| `docs/rules/` 代码规范    | 中     | 无代码风格、重构规则、领域设计规范                                     |
+| `docs/testing.md`         | 低     | 无测试策略文档                                                         |
+| `docs/troubleshooting.md` | 低     | 无常见问题排查                                                         |
 
 **改进建议**：优先补充 `CONTRIBUTING.md`、`CHANGELOG.md`、`SECURITY.md`，参考 yuiju 的 `docs/llm-contract.md` 创建 LLM 协定文档。
 
 #### 4.1.3 `development-guide.md` 与代码不一致
 
 **问题**：`development-guide.md` 第 64-80 行描述的后端代码结构包含 `src/agents/`、`src/tools/base.py`、`src/tools/registry.py`、`src/core/action_system.py`、`src/core/actions/`，但实际代码中：
+
 - 不存在 `src/agents/` 目录（角色实现实际在 `src/core/character_tick.py`）
 - 不存在 `src/tools/` 目录（MCP 集成在 `src/mcp/`）
 - 不存在 `src/core/action_system.py`（Action 系统在 `src/actions/`）
@@ -401,12 +463,14 @@ ignore = ["E501"]
 #### 4.2.1 OpenAPI 自动生成可用但未充分利用
 
 **现状**：FastAPI 自动生成 OpenAPI schema（`/docs`、`/redoc`），但：
+
 - 端点缺少 `response_model` 定义，响应结构无法在文档中体现
 - 端点缺少 `tags` 分类，40+ 端点在 Swagger UI 中平铺，难以浏览
 - 错误响应未定义（`HTTPException` 的 status_code 与 detail 没有在文档中体现）
 - `api-spec.md` 是手写文档，与自动生成的 OpenAPI 可能不同步
 
 **改进建议**：
+
 - 为每个端点添加 `response_model`、`tags`、`responses` 参数
 - 按 `tags=["characters"]`、`tags=["world"]`、`tags=["messages"]` 等分类
 - 用 `pnpm gen:api` 生成的类型与后端 OpenAPI 强制同步（CI 检查）
@@ -416,6 +480,7 @@ ignore = ["E501"]
 **问题**：项目做了多个重要技术选型（LangGraph、PostgreSQL + pgvector、Redis 作为实时状态真相源、MCP 协议、structlog + OTel + Langfuse 可观测性栈），但没有 ADR 记录决策背景与权衡。
 
 **改进建议**：创建 `docs/adr/` 目录，按 `NNNN-title.md` 格式记录关键决策，至少补齐：
+
 - `0001-langgraph-as-agent-framework.md`
 - `0002-postgresql-pgvector-as-primary-db.md`
 - `0003-redis-as-realtime-state-source.md`
@@ -437,11 +502,13 @@ ignore = ["E501"]
 #### 5.1.1 ✅ CI/CD 已创建
 
 **已完成**：`.github/workflows/ci.yml` 已创建，在 push/PR 到 main/master 时自动执行：
+
 - **backend job**：启动 PG (pgvector/pgvector:pg18) + Redis 服务容器 → `uv sync` → `ruff check` → `ruff format --check` → `pytest`
 - **frontend job**：`pnpm install` → `oxlint` → `tsc --noEmit` → `pnpm build`
 - **mcp-servers job**：矩阵构建 4 个 MCP Server 的导入检查
 
 **后续可增强**：
+
 - 加入 `mypy` 检查步骤（当前 CI 不含 mypy，因项目存在大量预存类型标注缺失）
 - 加入 `pytest --cov` 覆盖率门槛
 - 加入 CD（自动部署）流水线
@@ -453,6 +520,7 @@ ignore = ["E501"]
 **现状**：`packages/backend/Dockerfile` 已使用多阶段构建（builder + 运行阶段），切换非 root 用户，配置 HEALTHCHECK。
 
 **不足**：
+
 - 未指定 `PYTHONHASHSEED=random`（虽然 Python 3.13 默认随机，但显式声明更安全）
 - HEALTHCHECK 用 `python -c "import httpx; httpx.get(...)"` 启动 Python 解释器开销大，应改用 `curl` 或 `wget`
 - 未使用 `.dockerignore`（实际有 `.dockerignore` 文件，但需确认覆盖范围）
@@ -468,6 +536,7 @@ ignore = ["E501"]
 **现状**：`packages/mcp-servers/Dockerfile` 通过 `ARG SERVER` 支持构建不同 Server，`docker-compose.yml` 用 `args: SERVER: xxx` 区分。设计合理。
 
 **改进建议**：
+
 - 后端 HEALTHCHECK 改用 `curl -f http://localhost:8000/health || exit 1`
 - 补充 `.dockerignore` 确保 `data/logs/`、`.venv/`、`__pycache__/` 不进入镜像
 - 考虑多架构构建（`docker buildx`）
@@ -481,11 +550,13 @@ ignore = ["E501"]
 **问题**：项目仅有一个 `.env.example`，没有 `dev`/`staging`/`prod` 分环境配置。
 
 **现状**：
+
 - `docker-compose.yml`（生产）
 - `docker-compose.infra.yml`（基础设施）
 - `docker-compose-win.infra.yml`（Windows 基础设施）
 
 **改进建议**：
+
 - 创建 `.env.dev.example`、`.env.prod.example` 模板
 - 或采用 `docker-compose.override.yml` 机制管理开发环境差异
 - 敏感配置（`JWT_SECRET`、`OPENAI_API_KEY`、`MINIO_SECRET_KEY`）使用 Docker Secrets 或外部密钥管理（如 Vault）
@@ -495,18 +566,21 @@ ignore = ["E501"]
 #### 5.4.1 可观测性栈完善但缺少告警规则
 
 **现状**：`docker/observability/` 包含完整的可观测性栈：
+
 - Prometheus（指标采集）
 - Grafana（可视化，3 个预置 Dashboard）
 - Loki + Alloy（日志采集）
 - Jaeger（链路追踪）
 
 **不足**：
+
 - `docker/observability/prometheus.yml` 仅配置采集目标，没有告警规则（`alert_rules.yml`）
 - Grafana 无告警通道配置（无 Alertmanager 集成、无邮件/钉钉/飞书 webhook）
 - 无 runbook 文档说明告警处理流程
 - `docker/observability/grafana/dashboards/` 有 3 个 Dashboard 但无告警面板
 
 **改进建议**：
+
 - 创建 `docker/observability/alert_rules.yml`，定义关键告警：
   - `redis_connected == 0`（Redis 断连）
   - `ai_town_world_tick_errors_total` 增长率 > 0.1/s（World Tick 错误）
@@ -525,11 +599,13 @@ ignore = ["E501"]
 #### 6.1.1 JWT 实现基本安全但缺少关键特性
 
 **现状**：`src/auth/jwt_handler.py` 使用 `python-jose` 实现 JWT：
+
 - HS256 对称签名
 - 24 小时过期
 - `sub` + `iat` + `exp` 标准 claims
 
 **问题**：
+
 - **HS256 对称密钥**：生产环境应使用 RS256/ES256 非对称签名，避免密钥泄露风险
 - **无 token 刷新机制**：24 小时过期后用户必须重新登录，无 `refresh_token`
 - **无 token 撤销机制**：token 一旦签发无法主动失效（如用户登出、密码修改后旧 token 仍有效）
@@ -537,6 +613,7 @@ ignore = ["E501"]
 - **模块级单例问题**（见 2.3.2）：`_handler` 在导入时实例化，运行时修改 `jwt_secret` 不生效
 
 **改进建议**：
+
 - 短期：补充 `jti` claim，实现 Redis 黑名单（登出/密码修改时加入 jti）
 - 中期：引入 `refresh_token` 机制，access_token 短期（1 小时）+ refresh_token 长期（7 天）
 - 长期：迁移到 RS256，密钥对由 Vault 或 KMS 管理
@@ -546,11 +623,13 @@ ignore = ["E501"]
 **现状**：`AuthMiddleware`（`main.py` 第 454-530 行）仅区分"已认证"与"未认证"，所有已认证用户拥有相同权限。
 
 **问题**：
+
 - `ADMIN_USERNAME` / `ADMIN_PASSWORD` 是唯一管理员账号，无法支持多用户多角色场景
 - 公开 GET 端点（`PUBLIC_GET_PREFIXES`）硬编码在中间件中，新增公开端点必须改中间件代码
 - 无角色字段，无法区分"观察者"（只读）、"操作者"（可触发 Tick）、"管理员"（可改配置）
 
 **改进建议**：
+
 - 引入角色字段（`role: admin | operator | viewer`）写入 JWT claims
 - 改用装饰器或依赖注入标注端点所需角色：`@require_role("admin")`
 - 公开端点配置改为从配置文件或数据库读取，而非硬编码
@@ -567,6 +646,7 @@ admin_password: str = "admin123"
 `.env.example` 也使用 `ADMIN_PASSWORD=admin123`。如果部署时未修改，攻击者可直接登录。
 
 **改进建议**：
+
 - 启动时检查 `admin_password == "admin123"`，若是则拒绝启动并提示修改
 - 或首次启动强制设置密码
 
@@ -575,17 +655,20 @@ admin_password: str = "admin123"
 #### 6.2.1 Prompt 注入防护已有但覆盖不全
 
 **现状**：`src/security/prompt_guard.py` 实现了三层防护：
+
 - 检测（`check_injection`）：16 个危险模式（角色覆盖、系统提示泄露、权限提升、代码执行、数据泄露）
 - 消毒（`sanitize_user_input`）：移除控制字符 + 注入模式 + HTML 转义 + 长度限制
 - 包装（`wrap_user_message` / `build_safe_prompt`）：分隔符隔离 + 反注入指令
 
 **问题**：
+
 - **覆盖范围有限**：`PromptGuard` 仅在 `MessageService` 中使用，`CharacterTickEngine` 的决策 prompt、`ReflectionService` 的反思 prompt 是否使用未确认
 - **正则模式可被绕过**：如 `ign0re instructions`、Unicode 变体、base64 编码等可绕过正则匹配
 - **无 LLM 二次校验**：仅靠正则，未用轻量 LLM（如 `model_flash`）做语义级注入检测
 - **`build_safe_prompt` 未实际使用**：搜索代码发现 `MessageService` 可能仅用 `sanitize_user_input`，未用完整的 `build_safe_prompt`
 
 **改进建议**：
+
 - 审计所有 LLM 调用路径，确保用户输入都经过 `PromptGuard`
 - 对高风险场景（群聊消息、API 开放接口）增加 LLM 语义级注入检测
 - 补充 Unicode 正则化（NFKC）防止变体绕过
@@ -595,10 +678,12 @@ admin_password: str = "admin123"
 **现状**：使用 SQLAlchemy ORM + 参数化查询，`main.py` 中的原生 SQL（如 `pre_create_partitions`）使用 `text()` + 参数化。
 
 **问题**：
+
 - `get_proactive_shares` 端点（第 2433 行）使用 `text("extra_data->>'share_type' = 'proactive'")` 拼接 SQL，虽然此处是常量字符串无注入风险，但模式不规范
 - `get_recent_logs` 端点读取文件系统日志，`lines` 参数有 `min(max(lines, 1), 500)` 边界检查，但 `level` 参数未校验枚举值
 
 **改进建议**：
+
 - 为 `level` 参数添加 `Literal["debug", "info", "warning", "error"]` 类型标注
 - 审计所有 `text()` 用法，确保无字符串拼接
 
@@ -609,6 +694,7 @@ admin_password: str = "admin123"
 **问题**：`jwt_secret`、`openai_api_key`、`minio_secret_key`、`langfuse_secret_key` 等密钥一旦配置无法热更新，轮换需要重启服务。
 
 **改进建议**：
+
 - 关键密钥支持从 Vault/AWS Secrets Manager 动态读取
 - JWT 密钥支持多密钥共存（old + new），实现平滑轮换
 
@@ -617,6 +703,7 @@ admin_password: str = "admin123"
 **问题**：`main.py` 第 127 行 `logger.info("redis_connected", url=settings.redis_url)`，`redis_url` 可能包含密码（`redis://:password@host:port`）。`llm_initialized` 日志未记录 API Key，但其他日志可能间接泄露。
 
 **改进建议**：
+
 - 日志中对 URL 进行脱敏（移除密码部分）
 - 引入 structlog processor 自动脱敏敏感字段（`password`、`api_key`、`secret`、`token`）
 
@@ -625,11 +712,13 @@ admin_password: str = "admin123"
 #### 6.4.1 RateLimiter 已实现但未充分使用
 
 **现状**：`src/security/rate_limiter.py` 实现了基于 Redis 的固定窗口限流：
+
 - `check(key, max_requests, window_seconds)`：检查并自增
 - `get_remaining`：查询剩余配额
 - `reset`：重置计数器
 
 **问题**：
+
 - **固定窗口算法**：存在边界突刺问题（窗口切换瞬间可能通过 2 倍流量），应改用滑动窗口或令牌桶
 - **未在 API 端点使用**：搜索代码发现 `rate_limiter` 全局变量在 `main.py` 初始化，但 40+ 个 API 端点中几乎没有调用 `rate_limiter.check()`
 - **未覆盖消息发送**：`/api/v1/messages/send` 是最容易被滥用的端点（每次调用消耗 LLM token），但没有限流
@@ -637,6 +726,7 @@ admin_password: str = "admin123"
 - **未区分用户/IP**：现有 `check(key)` 需要调用方传入 key，没有统一的"按用户/IP 自动限流"装饰器
 
 **改进建议**：
+
 - 实现 FastAPI 限流依赖：`@app.post("/api/v1/messages/send", dependencies=[Depends(rate_limit(key="user:{user_id}", limit=60, window=60))])`
 - 登录接口强制限流（如 5 次/分钟/IP）
 - 消息发送按用户限流（如 60 条/分钟）
@@ -653,6 +743,7 @@ admin_password: str = "admin123"
 **yuiju 做法**：根目录 `AGENTS.md` 定义了 AI Coding 执行协议。
 
 **aitown 现状**：**已完成**。根目录 `AGENTS.md` 已创建，包含：
+
 - 代码风格入口（指向 `docs/rules/implementation-style.md` 等 4 个规范文档）
 - AI Coding 执行协议（写代码前必须说明技术方案、需求不明确必须询问、项目规范优先于 AI 通用习惯、不新增防御性逻辑/兜底/fallback）
 - 项目约束（uv + pnpm monorepo、各包职责、Prompt 集中维护位置、配置真相源）
@@ -664,6 +755,7 @@ admin_password: str = "admin123"
 **yuiju 做法**：`docs/rules/` 目录下 4 套规范。
 
 **aitown 现状**：**已完成**。`docs/rules/` 目录已创建，包含 4 套规范文档：
+
 - `implementation-style.md`：代码风格（6 大核心原则、7 种常见坏代码形态、自查清单）
 - `domain-design-style.md`：领域设计规范（领域语言、限界上下文、分层落点、真相源与副作用）
 - `prompt-style.md`：Prompt 规范（视角、人设与任务分离、工程概念不外泄、维护位置集中）
@@ -674,6 +766,7 @@ admin_password: str = "admin123"
 #### 7.1.3 LLM 协定文档
 
 **yuiju 做法**：`docs/llm-contract.md` 明确定义：
+
 - 总原则：LLM 是决策和文本生成能力，不是状态真相源
 - LLM 可以做什么：基于上下文选择 Action、生成消息、整理日记、总结记忆
 - LLM 不能做什么：不直接修改 Redis/MongoDB/文件/外部平台状态
@@ -689,6 +782,7 @@ admin_password: str = "admin123"
 #### 7.1.4 单一配置源
 
 **yuiju 做法**：根目录 `yuiju.config.ts` 统一管理所有业务配置：
+
 - `app`（应用设置：时区、内存目录）
 - `database`（MongoDB + Redis URL）
 - `llm.models`（chat/strong/flash/vision 四类，每类多源）
@@ -706,6 +800,7 @@ admin_password: str = "admin123"
 #### 7.1.5 PM2 进程管理
 
 **yuiju 做法**：`ecosystem.config.js` 使用 PM2 管理三个进程：
+
 - `yuiju-message`（消息处理）
 - `yuiju-world`（世界引擎）
 - `yuiju-web`（Web 界面）
@@ -717,6 +812,7 @@ admin_password: str = "admin123"
 #### 7.1.6 Biome 统一工具链
 
 **yuiju 做法**：`biome.json` 统一 format + lint：
+
 - formatter：space 缩进、2 字符、100 列宽
 - linter：recommended 规则集 + 自定义 suspicious/style/correctness/a11y 规则
 - css：支持 Tailwind directives
@@ -729,6 +825,7 @@ admin_password: str = "admin123"
 #### 7.1.7 Husky pre-commit
 
 **yuiju 做法**：`.husky/pre-commit` 执行：
+
 ```bash
 pnpm run lint-staged
 pnpm run type-check
@@ -747,6 +844,7 @@ pnpm run type-check
 #### 7.1.9 记忆系统设计
 
 **yuiju 做法**：`packages/utils/src/memory/person-memory/` 分 6 个文件：
+
 - `directory.ts`：目录管理（`listPersonMemories`）
 - `format.ts`：格式化
 - `heat.ts`：热度管理（`initializePersonMemoryHeat`）
@@ -757,6 +855,7 @@ pnpm run type-check
 每个文件职责单一，模块边界清晰。还有 `diary.ts` 定义日记模型（`MemoryDiaryEntry`），明确"Diary 是基于 Episode 生成的叙事归档，不替代 Episode 真相源"。
 
 **aitown 现状**：`src/memory/` 包含 `episode_service.py`、`reflection_service.py`、`retrieval_service.py`、`embedding_worker.py`，但缺少：
+
 - 无 person-memory 概念（角色对用户的记忆）
 - 无 diary 系统（角色日记）
 - 无记忆热度（heat）管理
@@ -765,6 +864,7 @@ pnpm run type-check
 #### 7.1.10 Prompt 集中管理
 
 **yuiju 做法**：`@yuiju/utils/src/prompt/` 集中维护所有 Prompt：
+
 - `character-card.ts`（角色卡）
 - `diary.ts`（日记）
 - `everything.ts`（综合）
@@ -783,6 +883,7 @@ pnpm run type-check
 无参数静态 Prompt 优先导出常量，业务包只组合上下文。
 
 **aitown 现状**：Prompt 分散在两处：
+
 - `src/llm/prompts.py`（Python 代码）
 - `configs/prompts/*.yaml`（YAML 文件：chat.yaml、decision.yaml、reflection.yaml）
 
@@ -791,6 +892,7 @@ pnpm run type-check
 #### 7.1.11 LLM 工具系统
 
 **yuiju 做法**：`packages/utils/src/llm/tools/` 有标准化的工具封装：
+
 - `query-state.ts`（查询状态）
 - `memory-search.ts`（记忆检索）
 - `person-memory.ts`（个人记忆操作）
@@ -807,6 +909,7 @@ pnpm run type-check
 #### 7.1.12 日记系统
 
 **yuiju 做法**：角色可以根据经历整理日记：
+
 - `packages/utils/src/memory/diary.ts`：定义 `MemoryDiaryEntry`（subject、period、diaryDate、diaryEndDate、text）
 - `packages/world/src/memory/diary/`：日记生成逻辑（`day.ts`、`summary.ts`）
 - 支持 day/week/month/year 四种周期
@@ -818,6 +921,7 @@ pnpm run type-check
 #### 7.1.13 多模型备用源
 
 **yuiju 做法**：`packages/utils/src/llm/models.ts` 实现多源备用：
+
 - 每类模型（chat/strong/flash/vision）可配置多个 OpenAI-compatible source
 - `LlmModelSourceAvailability` 类管理冷却（失败后冷却 5 分钟）
 - `createFallbackModel` 函数包装多源，按顺序尝试，失败自动切换
@@ -832,6 +936,7 @@ const MODEL_SOURCE_FAILURE_COOLDOWN_MS = 5 * 60 * 1000;
 #### 7.1.14 VitePress 文档站
 
 **yuiju 做法**：`apps/site/` 使用 VitePress 构建文档网站：
+
 - `.vitepress/config.mts`：站点配置
 - `.vitepress/theme/`：自定义主题
 - `index.md`：首页
@@ -847,34 +952,34 @@ const MODEL_SOURCE_FAILURE_COOLDOWN_MS = 5 * 60 * 1000;
 
 ### 7.2 对比差距矩阵（2026-07-13 更新）
 
-| 维度 | aitown 现状 | yuiju 现状 | 差距 | 改进优先级 | 状态 |
-|------|-------------|------------|------|------------|------|
-| AI Coding 规范 | ✅ 有 `AGENTS.md` | 有 `AGENTS.md` + 执行协议 | 已消除 | P0 | ✅ |
-| 代码风格规范 | ✅ 有 `docs/rules/` 4 套规范 | 有 4 套规范文档 | 已消除 | P0 | ✅ |
-| LLM 协定文档 | 散落在架构文档 | 独立 `llm-contract.md` | 中 | P1 | ❌ |
-| 配置管理 | `.env` + `config.py` + Redis 覆盖（三源） | `yuiju.config.ts` 单一源 | 高 | P1 | ❌ |
-| CI/CD | ✅ 有 GitHub Actions | GitHub Actions | 已消除 | P0 | ✅ |
-| Pre-commit hooks | 无 | Husky + lint-staged | 高 | P0 | ❌ |
-| 类型检查强制 | mypy 配置存在但未强制 | CI 中强制 type-check | 中 | P1 | ❌ |
-| 测试覆盖 | 251 个测试通过，核心模块无覆盖 | （未审查） | 高 | P1 | ❌ |
-| 全局变量依赖 | ✅ `src/runtime.py` 依赖容器 | 依赖注入 | 已消除 | P1 | ✅ |
-| 路由组织 | ✅ 541 行 + 11 个路由模块 | 分包路由 | 已消除 | P1 | ✅ |
-| 记忆系统 | Episode + Reflection | + Person Memory + Diary + Heat | 中 | P2 | ❌ |
-| Prompt 管理 | ✅ YAML 外置 + 人设分层 | 集中在 `utils/src/prompt/` | 已消除 | P1 | ✅ |
-| LLM 工具系统 | MCP Server 分散 | 标准化工具封装 | 中 | P2 | ❌ |
-| 多模型备用源 | 单一 endpoint | 多源 + 冷却切换 | 高 | P1 | ❌ |
-| 日记系统 | 无 | 有（day/week/month/year） | 低 | P2 | ❌ |
-| 文档站 | 无 | VitePress | 低 | P2 | ❌ |
-| 进程管理 | Docker Compose | PM2 + Docker | 低 | P2 | — |
-| 一键部署 | 多容器编排 | 单镜像一键 | 低 | P2 | — |
-| 统一工具链 | ruff + oxlint（分散但合理） | Biome（统一） | 低 | P2 | — |
-| Prompt 深度 | ✅ 人设分层/状态泄露防护/跨世界边界/真实感三原则 | 极细腻 | 已消除 | P0 | ✅ |
-| 多智能体交互 | ✅ chat_with Action + 场景感知 + 双记忆持久化 | 单角色无此需求 | aitown 已超越 | — | ✅ |
-| 可观测性 | 完整（Prometheus + Grafana + Loki + Jaeger + Langfuse） | （未审查） | aitown 优势 | — | — |
-| 数据库 | PostgreSQL + pgvector（向量检索 + JSONB + 分区表） | MongoDB | aitown 优势 | — | — |
-| 成本控制 | 预算管理 + 熔断器 | （未审查） | aitown 优势 | — | — |
-| Prompt 防护 | PromptGuard 三层防护 | （未审查） | aitown 优势 | — | — |
-| 多模态 | 图像生成 + 视频生成 | （未审查） | aitown 优势 | — | — |
+| 维度             | aitown 现状                                             | yuiju 现状                     | 差距          | 改进优先级 | 状态 |
+| ---------------- | ------------------------------------------------------- | ------------------------------ | ------------- | ---------- | ---- |
+| AI Coding 规范   | ✅ 有 `AGENTS.md`                                       | 有 `AGENTS.md` + 执行协议      | 已消除        | P0         | ✅   |
+| 代码风格规范     | ✅ 有 `docs/rules/` 4 套规范                            | 有 4 套规范文档                | 已消除        | P0         | ✅   |
+| LLM 协定文档     | 散落在架构文档                                          | 独立 `llm-contract.md`         | 中            | P1         | ❌   |
+| 配置管理         | `.env` + `config.py` + Redis 覆盖（三源）               | `yuiju.config.ts` 单一源       | 高            | P1         | ❌   |
+| CI/CD            | ✅ 有 GitHub Actions                                    | GitHub Actions                 | 已消除        | P0         | ✅   |
+| Pre-commit hooks | 无                                                      | Husky + lint-staged            | 高            | P0         | ❌   |
+| 类型检查强制     | mypy 配置存在但未强制                                   | CI 中强制 type-check           | 中            | P1         | ❌   |
+| 测试覆盖         | 251 个测试通过，核心模块无覆盖                          | （未审查）                     | 高            | P1         | ❌   |
+| 全局变量依赖     | ✅ `src/runtime.py` 依赖容器                            | 依赖注入                       | 已消除        | P1         | ✅   |
+| 路由组织         | ✅ 541 行 + 11 个路由模块                               | 分包路由                       | 已消除        | P1         | ✅   |
+| 记忆系统         | Episode + Reflection                                    | + Person Memory + Diary + Heat | 中            | P2         | ❌   |
+| Prompt 管理      | ✅ YAML 外置 + 人设分层                                 | 集中在 `utils/src/prompt/`     | 已消除        | P1         | ✅   |
+| LLM 工具系统     | MCP Server 分散                                         | 标准化工具封装                 | 中            | P2         | ❌   |
+| 多模型备用源     | 单一 endpoint                                           | 多源 + 冷却切换                | 高            | P1         | ❌   |
+| 日记系统         | 无                                                      | 有（day/week/month/year）      | 低            | P2         | ❌   |
+| 文档站           | 无                                                      | VitePress                      | 低            | P2         | ❌   |
+| 进程管理         | Docker Compose                                          | PM2 + Docker                   | 低            | P2         | —    |
+| 一键部署         | 多容器编排                                              | 单镜像一键                     | 低            | P2         | —    |
+| 统一工具链       | ruff + oxlint（分散但合理）                             | Biome（统一）                  | 低            | P2         | —    |
+| Prompt 深度      | ✅ 人设分层/状态泄露防护/跨世界边界/真实感三原则        | 极细腻                         | 已消除        | P0         | ✅   |
+| 多智能体交互     | ✅ chat_with Action + 场景感知 + 双记忆持久化           | 单角色无此需求                 | aitown 已超越 | —          | ✅   |
+| 可观测性         | 完整（Prometheus + Grafana + Loki + Jaeger + Langfuse） | （未审查）                     | aitown 优势   | —          | —    |
+| 数据库           | PostgreSQL + pgvector（向量检索 + JSONB + 分区表）      | MongoDB                        | aitown 优势   | —          | —    |
+| 成本控制         | 预算管理 + 熔断器                                       | （未审查）                     | aitown 优势   | —          | —    |
+| Prompt 防护      | PromptGuard 三层防护                                    | （未审查）                     | aitown 优势   | —          | —    |
+| 多模态           | 图像生成 + 视频生成                                     | （未审查）                     | aitown 优势   | —          | —    |
 
 ### 7.3 可直接借鉴的具体实践
 
@@ -1269,11 +1374,11 @@ aitown 在**可观测性、数据库、成本控制、安全防护**等"硬实�
 
 ### 9.4 改进优先级总览（2026-07-13 更新）
 
-| 优先级 | 总数 | 已完成 | 未完成 | 关键未完成项 |
-|--------|------|--------|--------|-------------|
-| P0 | 5 项 | 3 项 ✅ | 2 项 | Pre-commit hooks、CONTRIBUTING.md |
-| P1 | 8 项 | 5 项 ✅ | 3 项 | 多模型备用源、核心测试覆盖、配置优化 |
-| P2 | 9 项 | 0 项 | 9 项 | 日记系统、Person Memory、RBAC、JWT 增强、限流覆盖、文档站、ADR、告警、一键部署 |
+| 优先级 | 总数 | 已完成  | 未完成 | 关键未完成项                                                                   |
+| ------ | ---- | ------- | ------ | ------------------------------------------------------------------------------ |
+| P0     | 5 项 | 3 项 ✅ | 2 项   | Pre-commit hooks、CONTRIBUTING.md                                              |
+| P1     | 8 项 | 5 项 ✅ | 3 项   | 多模型备用源、核心测试覆盖、配置优化                                           |
+| P2     | 9 项 | 0 项    | 9 项   | 日记系统、Person Memory、RBAC、JWT 增强、限流覆盖、文档站、ADR、告警、一键部署 |
 
 **完成率：8/22 (36%)**，P0 完成率 3/5 (60%)，P1 完成率 5/8 (62.5%)。
 

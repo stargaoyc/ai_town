@@ -53,13 +53,13 @@
 
 这意味着：
 
-| 传统聊天机器人 | AI Town 的角色 |
-|---|---|
-| 你问一句，它答一句 | 你不找它，它也在生活 |
+| 传统聊天机器人         | AI Town 的角色                       |
+| ---------------------- | ------------------------------------ |
+| 你问一句，它答一句     | 你不找它，它也在生活                 |
 | 每次对话都是"临时人设" | 角色有持续的记忆，记得你昨天说过的话 |
-| 没有自己的需求 | 角色有体力、饥饿、情绪、社交需求 |
-| 不会主动找你 | 角色会主动分享日常 |
-| 状态less | 状态ful，行为长期一致且会演化 |
+| 没有自己的需求         | 角色有体力、饥饿、情绪、社交需求     |
+| 不会主动找你           | 角色会主动分享日常                   |
+| 状态less               | 状态ful，行为长期一致且会演化        |
 
 ### 1.3 与传统聊天机器人的区别
 
@@ -74,6 +74,7 @@
 **区别 3：记忆 + 反思 + 规划**
 
 传统机器人最多塞一个"system prompt + 最近 N 条历史"。AI Town 角色有三层认知：
+
 - **记忆流**：记得经历过的每件事（用 pgvector 做向量检索）
 - **反思**：定期从记忆中归纳高层认知（"小春最近似乎有点累"）
 - **规划**：有自己的长期计划（"完成一首钢琴曲"）
@@ -84,27 +85,27 @@ LLM **不是**状态真相源——它只负责"决策"（在候选 Action 中�
 
 ### 1.4 项目能做什么（功能清单）
 
-| 功能模块 | 说明 |
-|---|---|
-| **多角色共居** | 支持 10–50 个 AI 角色同时在小镇生活 |
-| **世界持续运行** | World Tick 每 30 秒推进一次世界状态（时间、天气、场景） |
-| **角色自主行为** | Character Tick 让角色定期"思考"下一步做什么 |
-| **记忆系统** | 角色记住每件事，用 pgvector 做语义检索 |
-| **反思系统** | 角色定期从记忆中归纳高层认知 |
-| **规划系统** | 角色有长期/短期计划，行为围绕计划展开 |
-| **Action 系统** | 结构化的行为决策（移动、生活、工作、社交） |
-| **小镇场景** | 家、学校、咖啡店、书店、图书馆、公园、神社…… |
-| **移动系统** | 角色在场景间移动，有路径规划和耗时 |
-| **作息系统** | 角色有早鸟/夜猫子类型，不同时段活跃度不同 |
-| **动态耗时** | 天气、拥挤度、体力都会影响行为耗时 |
-| **关系图谱** | 角色之间有关系（朋友/恋人/同学），互动会改变关系强度 |
-| **主动分享** | 角色会主动找你聊天分享日常（早安、新发现等） |
-| **多端触达** | Web Dashboard、QQ（OneBot）、飞书（Lark） |
-| **群聊智能回复** | 在 QQ 群里智能判断是否回复（不是只 @ 才回） |
-| **MCP 工具调用** | 代码执行、网页搜索、天气查询、商店模拟、知识库、社交系统 |
-| **可观测性** | OpenTelemetry + Langfuse + Prometheus + Grafana + Jaeger + Loki |
-| **成本控制** | LLM 日预算 + 熔断器 + 速率限制 |
-| **角色卡导入** | YAML 格式角色卡，支持批量导入 |
+| 功能模块         | 说明                                                            |
+| ---------------- | --------------------------------------------------------------- |
+| **多角色共居**   | 支持 10–50 个 AI 角色同时在小镇生活                             |
+| **世界持续运行** | World Tick 每 30 秒推进一次世界状态（时间、天气、场景）         |
+| **角色自主行为** | Character Tick 让角色定期"思考"下一步做什么                     |
+| **记忆系统**     | 角色记住每件事，用 pgvector 做语义检索                          |
+| **反思系统**     | 角色定期从记忆中归纳高层认知                                    |
+| **规划系统**     | 角色有长期/短期计划，行为围绕计划展开                           |
+| **Action 系统**  | 结构化的行为决策（移动、生活、工作、社交）                      |
+| **小镇场景**     | 家、学校、咖啡店、书店、图书馆、公园、神社……                    |
+| **移动系统**     | 角色在场景间移动，有路径规划和耗时                              |
+| **作息系统**     | 角色有早鸟/夜猫子类型，不同时段活跃度不同                       |
+| **动态耗时**     | 天气、拥挤度、体力都会影响行为耗时                              |
+| **关系图谱**     | 角色之间有关系（朋友/恋人/同学），互动会改变关系强度            |
+| **主动分享**     | 角色会主动找你聊天分享日常（早安、新发现等）                    |
+| **多端触达**     | Web Dashboard、QQ（OneBot）、飞书（Lark）                       |
+| **群聊智能回复** | 在 QQ 群里智能判断是否回复（不是只 @ 才回）                     |
+| **本地工具调用** | 商店模拟、知识库、社交系统、世界查询、自省（进程内 async 函数） |
+| **可观测性**     | OpenTelemetry + Langfuse + Prometheus + Grafana + Jaeger + Loki |
+| **成本控制**     | LLM 日预算 + 熔断器 + 速率限制                                  |
+| **角色卡导入**   | YAML 格式角色卡，支持批量导入                                   |
 
 ---
 
@@ -129,10 +130,13 @@ LLM **不是**状态真相源——它只负责"决策"（在候选 Action 中�
 **关键点**：World Tick 是**单实例运行**的——通过 Redis 分布式锁选主（`world:tick:leader` 锁，TTL 30 秒），只有持锁的实例才会推进世界，避免多实例并发导致时间跳秒。
 
 **查看方式**：
+
 ```bash
 curl http://localhost:8000/api/v1/world
 ```
+
 返回示例：
+
 ```json
 {
   "tick_id": 128,
@@ -177,6 +181,7 @@ Character Tick 是角色的"大脑循环"。每 30 秒（`CHARACTER_TICK_SECONDS
 ```
 
 **关键点**：
+
 - **并发控制**：用 `asyncio.Semaphore` 限制并发 Tick 数（`CHARACTER_MAX_CONCURRENT=10`）
 - **分布式锁**：每个角色有 `char:tick:lock:{character_id}` 锁，避免同一角色被并发 Tick
 - **限流退避**：遇到 LLM 429 错误会自动退避（间隔翻倍，最大 10 倍）
@@ -189,15 +194,15 @@ Character Tick 是角色的"大脑循环"。每 30 秒（`CHARACTER_TICK_SECONDS
 
 每条记忆是一条 `MemoryEpisode` 记录，存在 PostgreSQL 的 `memory_episodes` 表中。每条记忆包含：
 
-| 字段 | 说明 |
-|---|---|
-| `id` | UUID v7 主键（时间有序） |
-| `character_id` | 所属角色 |
-| `content` | 记忆内容（自然语言，如"和小春在咖啡店吃了午饭"） |
-| `embedding` | 向量（1536 维，用 text-embedding-3-small 生成） |
-| `importance` | 重要性分数（1–10，影响检索权重） |
-| `timestamp` | 发生时间 |
-| `is_reflected` | 是否已被反思吸收 |
+| 字段           | 说明                                             |
+| -------------- | ------------------------------------------------ |
+| `id`           | UUID v7 主键（时间有序）                         |
+| `character_id` | 所属角色                                         |
+| `content`      | 记忆内容（自然语言，如"和小春在咖啡店吃了午饭"） |
+| `embedding`    | 向量（1536 维，用 text-embedding-3-small 生成）  |
+| `importance`   | 重要性分数（1–10，影响检索权重）                 |
+| `timestamp`    | 发生时间                                         |
+| `is_reflected` | 是否已被反思吸收                                 |
 
 **检索机制**：当角色需要决策时，会把当前情境编码成向量，用 pgvector 的 HNSW 索引做 Top-K 检索，找到最相关的几条记忆。检索不是纯向量相似度，而是混合排序：
 
@@ -228,15 +233,15 @@ final_score = 向量相似度 × 0.6 + 重要性 × 0.05 + 时间衰减 × (-0.0
 
 每个角色可以有多个 Plan，存在 `plans` 表中。计划字段：
 
-| 字段 | 说明 |
-|---|---|
-| `type` | `long_term` / `short_term` |
-| `title` | 计划标题（如"完成一首钢琴曲"） |
-| `description` | 详细描述 |
-| `status` | `active` / `completed` / `paused` / `cancelled` |
-| `priority` | 1–5，影响决策权重 |
-| `progress` | 0–100 |
-| `deadline` | 截止时间 |
+| 字段          | 说明                                            |
+| ------------- | ----------------------------------------------- |
+| `type`        | `long_term` / `short_term`                      |
+| `title`       | 计划标题（如"完成一首钢琴曲"）                  |
+| `description` | 详细描述                                        |
+| `status`      | `active` / `completed` / `paused` / `cancelled` |
+| `priority`    | 1–5，影响决策权重                               |
+| `progress`    | 0–100                                           |
+| `deadline`    | 截止时间                                        |
 
 **与 Action 的关系**：在 Character Tick 的 LLM 决策阶段，候选 Action 会连同当前活跃计划一起喂给 LLM，LLM 会优先选择能推进计划的 Action。
 
@@ -269,11 +274,13 @@ class Action:
 ```
 
 **候选过滤**（`ActionRegistry.get_candidates`）做三件事：
+
 1. 检查 precondition（如"睡觉"只能在 home 场景）
 2. 检查场景匹配（如"弹钢琴"只能在 shrine）
 3. 检查资源（如"买东西"需要 money 足够）
 
 项目内置的 Action 分类：
+
 - **MOVE**：移动（`move_to_scene`）
 - **LIFE**：生活（sleep、eat、relax、play_piano、read_book……）
 - **WORK**：工作（study、work_parttime）
@@ -294,6 +301,7 @@ class Action:
 4. 定时日常分享（早安/晚安/吃饭）
 
 **防刷屏机制**：
+
 - 同一角色对同一用户的分享冷却：1 小时（`SHARE_COOLDOWN_SECONDS=3600`）
 - 单角色每日最大分享次数：5 次（`DAILY_SHARE_LIMIT=5`）
 
@@ -311,9 +319,11 @@ class Action:
 - **`true`（仅 @ 回复模式）**：只有被 @ 时才回复。适合活跃度高的群，省 token。
 
 **群-角色映射**：通过 `ONEBOT_GROUP_CHARACTER_MAP` 配置，可以让不同的群绑定不同的角色：
+
 ```json
-{"123456789": "uuid-of-character-a", "987654321": "uuid-of-character-b"}
+{ "123456789": "uuid-of-character-a", "987654321": "uuid-of-character-b" }
 ```
+
 未配置的群使用 `ONEBOT_DEFAULT_CHARACTER_ID` 指定的默认角色。
 
 ---
@@ -325,6 +335,7 @@ class Action:
 #### 3.1.1 Python 3.13+ 安装
 
 **Windows**：
+
 1. 访问 https://www.python.org/downloads/windows/
 2. 下载 "Windows installer (64-bit)" 的 3.13+ 版本
 3. 安装时**务必勾选** "Add Python to PATH"
@@ -336,6 +347,7 @@ python --version
 ```
 
 **Linux (Ubuntu/Debian)**：
+
 ```bash
 sudo apt update
 sudo apt install -y software-properties-common
@@ -345,6 +357,7 @@ python3.13 --version
 ```
 
 **macOS (Homebrew)**：
+
 ```bash
 brew install python@3.13
 python3.13 --version
@@ -355,18 +368,21 @@ python3.13 --version
 `uv` 是一个用 Rust 写的 Python 包管理器，比 pip/poetry 快 10–100 倍，本项目用它管理后端依赖。
 
 **所有平台通用安装命令**：
+
 ```powershell
 # Windows PowerShell / macOS / Linux 通用
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
 ```
 
 或：
+
 ```bash
 # macOS / Linux
 curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
 验证：
+
 ```powershell
 uv --version
 # 输出应为：uv 0.x.x
@@ -375,22 +391,26 @@ uv --version
 #### 3.1.3 Node.js 22+ 安装
 
 **Windows**：
+
 1. 访问 https://nodejs.org/en/download/
 2. 下载 LTS 版本（22.x+）的 Windows Installer
 3. 安装时勾选 "Add to PATH"
 
 **Linux (Ubuntu)**：
+
 ```bash
 curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
 sudo apt install -y nodejs
 ```
 
 **macOS**：
+
 ```bash
 brew install node@22
 ```
 
 验证：
+
 ```powershell
 node --version
 # 输出应为：v22.x.x
@@ -421,12 +441,14 @@ docker compose -f docker-compose.infra.yml up -d postgres
 这会启动一个 PostgreSQL 18 容器，已安装 pgvector + pg_trgm，端口 5432，用户名 `ai_town`，密码 `password`，数据库名 `ai_town`。
 
 **Windows 手动安装（不推荐，扩展编译麻烦）**：
+
 1. 访问 https://www.postgresql.org/download/windows/
 2. 下载 18.x 版本安装包
 3. 安装时记住密码
 
 **Linux (Ubuntu)**：
-```bash
+
+````bash
 # 添加 PostgreSQL 官方源
 sudo sh -c 'echo "deb https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
 curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/postgresql.gpg
@@ -437,11 +459,12 @@ sudo apt install -y postgresql-18 postgresql-server-dev-18
 ```bash
 brew install postgresql@18
 brew install pgvector
-```
+````
 
 #### 3.1.6 Redis 安装
 
 **推荐方式：Docker**
+
 ```powershell
 docker run -d --name aitown-redis -p 6379:6379 redis:8.0-alpine
 ```
@@ -449,18 +472,21 @@ docker run -d --name aitown-redis -p 6379:6379 redis:8.0-alpine
 **Windows 原生**：Redis 官方不支持 Windows，但可以用 Memurai 或 WSL2。
 
 **Linux**：
+
 ```bash
 sudo apt install -y redis-server
 sudo systemctl start redis-server
 ```
 
 **macOS**：
+
 ```bash
 brew install redis
 brew services start redis
 ```
 
 验证：
+
 ```powershell
 redis-cli ping
 # 输出应为：PONG
@@ -475,6 +501,7 @@ redis-cli ping
 **macOS**：`brew install git`
 
 验证：
+
 ```powershell
 git --version
 ```
@@ -485,6 +512,7 @@ git --version
 **Linux**：安装 Docker Engine + Docker Compose。
 
 验证：
+
 ```powershell
 docker --version
 docker compose version
@@ -665,13 +693,6 @@ aitown/
 │   │   │   └── stores/          # Zustand 状态
 │   │   ├── package.json
 │   │   └── vite.config.ts
-│   ├── mcp-servers/             # MCP Server 集合（工具调用）
-│   │   ├── code-executor/       # Python 代码沙箱执行
-│   │   ├── web-search/          # 网页搜索（Tavily）
-│   │   ├── weather/             # 天气查询（OpenWeatherMap）
-│   │   ├── shop-simulator/      # 商店模拟（小镇经济）
-│   │   ├── knowledge-base/      # 小镇设定库
-│   │   └── character-social/    # 角色社交（送礼/约会）
 │   └── shared/                  # 前后端共享（types / openapi）
 ├── configs/                     # 配置文件
 │   ├── characters/              # 角色卡 YAML（kanade/koharu/rin/yuina）
@@ -708,6 +729,7 @@ uv sync
 ```
 
 **这条命令做了什么**：
+
 1. 检测 `pyproject.toml` 中的 Python 版本要求（`>=3.13`）
 2. 如果系统没有 3.13，uv 会自动下载对应版本的 Python
 3. 创建一个虚拟环境（`.venv/` 目录）
@@ -720,16 +742,21 @@ uv sync
 #### 4.1.3 常见错误处理
 
 **错误 1：Python 版本不匹配**
+
 ```
 error: Requested Python version (>=3.13) not found
 ```
+
 解决：uv 会自动下载，如果网络问题，可以手动安装 Python 3.13 后重试。
 
 **错误 2：网络超时**
+
 ```
 error: Failed to download package
 ```
+
 解决：配置国内镜像源。在 `pyproject.toml` 同级目录创建 `uv.toml`：
+
 ```toml
 [[index]]
 url = "https://pypi.tuna.tsinghua.edu.cn/simple"
@@ -753,6 +780,7 @@ Copy-Item ../../.env.example .env
 打开 `.env` 文件，按以下说明修改：
 
 **数据库连接**：
+
 ```env
 # 格式：postgresql+asyncpg://用户名:密码@主机:端口/数据库名
 DATABASE_URL=postgresql+asyncpg://ai_town:password@localhost:5432/ai_town
@@ -763,6 +791,7 @@ DB_MAX_OVERFLOW=10
 如果你用 Docker 启动的 PG，用户名是 `ai_town`，密码是 `password`，端口 `5432`，数据库名 `ai_town`，直接用上面的配置即可。
 
 **Redis 连接**：
+
 ```env
 # 格式：redis://主机:端口/数据库号
 REDIS_URL=redis://localhost:6379/0
@@ -795,6 +824,7 @@ OPENAI_BASE_URL=http://localhost:11434/v1
 ```
 
 **模型配置**（按你的提供商修改）：
+
 ```env
 MODEL_CHAT=gpt-4o-mini        # 日常对话模型（便宜）
 MODEL_STRONG=gpt-4o           # 复杂决策模型（Character Tick 用）
@@ -802,12 +832,14 @@ MODEL_FLASH=gpt-3.5-turbo     # 快速任务模型（分类、判断）
 ```
 
 **Embedding 配置**：
+
 ```env
 EMBEDDING_DIM=1536
 EMBEDDING_MODEL=text-embedding-3-small
 ```
 
 > ⚠️ **重要**：`EMBEDDING_DIM` 必须和你的 embedding 模型一致！
+>
 > - OpenAI text-embedding-3-small → 1536
 > - OpenAI text-embedding-3-large → 3072
 > - BGE-m3 → 1024
@@ -831,6 +863,7 @@ ADMIN_PASSWORD=admin123
 ```
 
 生成一个安全的 JWT_SECRET：
+
 ```powershell
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
@@ -864,14 +897,14 @@ alembic upgrade head
 
 迁移脚本位于 `alembic/versions/` 目录，按版本号顺序执行：
 
-| 版本 | 内容 |
-|---|---|
-| `0001_init` | 创建扩展（vector/pg_trgm）+ 核心表（characters/character_states/action_records 分区表/memory_episodes 含向量/HNSW 索引/plans/reflections/world_events/world_snapshots） |
-| `0002_optimize` | 性能优化索引 |
-| `0003_messages` | 消息表（conversations/messages） |
-| `0004_phase3_refinements` | Phase 3 字段调整 |
-| `0005_embedding_dim_2048` | 调整 embedding 维度 |
-| `0006_world_event_key` | world_events 主键调整 |
+| 版本                      | 内容                                                                                                                                                                    |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0001_init`               | 创建扩展（vector/pg_trgm）+ 核心表（characters/character_states/action_records 分区表/memory_episodes 含向量/HNSW 索引/plans/reflections/world_events/world_snapshots） |
+| `0002_optimize`           | 性能优化索引                                                                                                                                                            |
+| `0003_messages`           | 消息表（conversations/messages）                                                                                                                                        |
+| `0004_phase3_refinements` | Phase 3 字段调整                                                                                                                                                        |
+| `0005_embedding_dim_2048` | 调整 embedding 维度                                                                                                                                                     |
+| `0006_world_event_key`    | world_events 主键调整                                                                                                                                                   |
 
 **核心表说明**：
 
@@ -905,27 +938,35 @@ alembic downgrade base
 #### 4.3.4 常见迁移错误处理
 
 **错误 1：扩展不存在**
+
 ```
 sqlalchemy.exc.ProgrammingError: function uuidv7() does not exist
 ```
+
 解决：按 3.2 节安装 pg_uuidv7 扩展。
 
 **错误 2：连接失败**
+
 ```
 sqlalchemy.exc.OperationalError: connection refused
 ```
+
 解决：检查 PostgreSQL 是否启动、`DATABASE_URL` 是否正确。
 
 **错误 3：权限不足**
+
 ```
 permission denied for relation characters
 ```
+
 解决：`GRANT ALL ON ALL TABLES IN SCHEMA public TO ai_town;`
 
 **错误 4：向量维度不匹配**
+
 ```
 vector dimension does not match
 ```
+
 解决：确保 `.env` 中的 `EMBEDDING_DIM` 与迁移脚本一致（默认 1536）。如需修改维度，执行 `alembic downgrade base` 后修改 `EMBEDDING_DIM` 再 `alembic upgrade head`。
 
 ### 4.4 启动后端
@@ -938,6 +979,7 @@ uvicorn src.main:app --reload --port 8000
 ```
 
 **参数说明**：
+
 - `src.main:app`：FastAPI 应用实例的位置（`src/main.py` 文件中的 `app` 变量）
 - `--reload`：代码修改后自动重启（开发模式）
 - `--port 8000`：监听 8000 端口
@@ -967,6 +1009,7 @@ uvicorn src.main:app --reload --port 8000
 ```
 
 **关键日志解读**：
+
 - `redis_connected`：Redis 连接成功
 - `llm_initialized`：LLM 客户端初始化成功
 - `action_registry_initialized`：Action 注册完成（count 表示注册了多少个 Action）
@@ -983,6 +1026,7 @@ curl http://localhost:8000/health
 ```
 
 返回：
+
 ```json
 {
   "status": "ok",
@@ -993,11 +1037,13 @@ curl http://localhost:8000/health
 ```
 
 访问 Swagger UI 查看所有 API：
+
 ```
 http://localhost:8000/docs
 ```
 
 访问管理状态接口（需先登录获取 token）：
+
 ```powershell
 # 登录
 curl -X POST http://localhost:8000/api/v1/auth/login `
@@ -1014,28 +1060,37 @@ curl http://localhost:8000/api/v1/admin/status `
 #### 4.4.4 常见启动错误处理
 
 **错误 1：Redis 连接失败**
+
 ```
 redis_connection_failed: Error 111 connecting to localhost:6379
 ```
+
 解决：启动 Redis（`docker compose -f docker-compose.infra.yml up -d redis`）。
 
 **错误 2：数据库连接失败**
+
 ```
 sqlalchemy.exc.OperationalError: connection refused
 ```
+
 解决：启动 PostgreSQL，检查 `.env` 中的 `DATABASE_URL`。
 
 **错误 3：LLM 初始化失败**
+
 ```
 llm_initialization_failed: AuthenticationError
 ```
+
 解决：检查 `OPENAI_API_KEY` 是否正确、`OPENAI_BASE_URL` 是否可达。
 
 **错误 4：端口被占用**
+
 ```
 [Errno 48] address already in use
 ```
+
 解决：换端口 `uvicorn src.main:app --reload --port 8001`，或杀掉占用进程：
+
 ```powershell
 # Windows
 netstat -ano | findstr :8000
@@ -1047,9 +1102,11 @@ kill -9 <PID>
 ```
 
 **错误 5：scene_config_not_found 警告**
+
 ```
 scene_config_not_found: path=e:\projects\aitown\configs\scenes.yaml
 ```
+
 这是警告不是错误，小镇场景配置文件未找到。检查 `configs/scenes.yaml` 和 `configs/world-map.yaml` 是否存在。
 
 ---
@@ -1064,6 +1121,7 @@ pnpm install
 ```
 
 **这条命令做了什么**：
+
 1. 读取 `package.json` 中的依赖列表
 2. 通过 pnpm 的硬链接机制（`pnpm-store`）安装依赖，节省磁盘空间
 3. 生成 `node_modules/` 和 `pnpm-lock.yaml`
@@ -1077,6 +1135,7 @@ pnpm dev
 ```
 
 启动后控制台输出：
+
 ```
   VITE v8.1.x  ready in 320 ms
 
@@ -1092,17 +1151,18 @@ pnpm dev
 
 前端基于 React 19 + TanStack Router，提供以下页面：
 
-| 路由 | 功能 |
-|---|---|
-| `/` | 首页（项目介绍与快速入口） |
-| `/login` | 登录页（用 admin/admin123 登录） |
-| `/characters` | 角色列表（查看所有角色） |
+| 路由              | 功能                                  |
+| ----------------- | ------------------------------------- |
+| `/`               | 首页（项目介绍与快速入口）            |
+| `/login`          | 登录页（用 admin/admin123 登录）      |
+| `/characters`     | 角色列表（查看所有角色）              |
 | `/characters/:id` | 角色详情 + 聊天界面（与角色实时对话） |
-| `/world` | 世界状态（当前时间、天气、Tick 数） |
-| `/map` | 小镇地图（查看角色分布与场景） |
-| `/admin` | 管理后台（强制 Tick、模块状态等） |
+| `/world`          | 世界状态（当前时间、天气、Tick 数）   |
+| `/map`            | 小镇地图（查看角色分布与场景）        |
+| `/admin`          | 管理后台（强制 Tick、模块状态等）     |
 
 **首次使用流程**：
+
 1. 访问 `/login`，用 admin/admin123 登录
 2. 访问 `/characters` 查看角色列表（如果还没有角色，参考第七章创建）
 3. 点击某个角色进入 `/characters/:id`，开始聊天
@@ -1142,6 +1202,7 @@ pnpm dev
 ```
 
 **关键点**：
+
 - `url` 必须是 `ws://localhost:8000/ws/onebot/v12`（后端的 WebSocket 端点）
 - 后端作为 WebSocket 服务端，NapCat 主动连接后端（反向连接）
 
@@ -1174,7 +1235,7 @@ ONEBOT_GROUP_CHARACTER_MAP={"987654321": "0190a3b8-7e1f-7xxx-xxxx-xxxxxxxxxxxx"}
 启动后端后，当 NapCat 连接成功时，控制台会输出：
 
 ```json
-{"event":"onebot_client_connected","logger":"src.adapters.onebot","level":"info"}
+{ "event": "onebot_client_connected", "logger": "src.adapters.onebot", "level": "info" }
 ```
 
 如果看到这个日志，说明 QQ 机器人已经成功连接到后端。
@@ -1189,6 +1250,7 @@ ONEBOT_GROUP_CHARACTER_MAP={"987654321": "0190a3b8-7e1f-7xxx-xxxx-xxxxxxxxxxxx"}
    - 通过 OneBot 的 `send_private_msg` 发送回去
 
 后端日志会显示：
+
 ```json
 {"event":"onebot_message_received","message_type":"private","user_id":"你的QQ","logger":"src.adapters.onebot","level":"info"}
 {"event":"message_handled","character_id":"...","logger":"src.messaging.service","level":"info"}
@@ -1203,6 +1265,7 @@ ONEBOT_GROUP_CHARACTER_MAP={"987654321": "0190a3b8-7e1f-7xxx-xxxx-xxxxxxxxxxxx"}
 3. 机器人回复会以多条消息形式发送（长回复按段落拆分，模拟真人打字）
 
 **群-角色路由**：
+
 - 如果群号在 `ONEBOT_GROUP_CHARACTER_MAP` 中，使用映射的角色
 - 否则使用 `ONEBOT_DEFAULT_CHARACTER_ID` 指定的默认角色
 
@@ -1235,7 +1298,7 @@ personality:
 traits:
   hobby: [弹钢琴, 写日记, 观星]
   favorite_color: moonlight_silver
-  schedule: early_bird          # 作息类型：early_bird / night_owl
+  schedule: early_bird # 作息类型：early_bird / night_owl
   favorite_food: [和果子, 抹茶]
   dislikes: [噪音, 撒谎]
   mbti: INFJ
@@ -1254,20 +1317,20 @@ voice_preset: gentle_girl
 
 # 初始状态
 initial_state:
-  location: shrine           # 初始场景（必须是 scenes.yaml 中定义的）
-  stamina: 75                # 体力 0-100
-  satiety: 55                # 饱腹度 0-100
-  mood: calm                 # 情绪：happy/calm/sad/angry/excited/tired
-  money: 300                 # 金钱
-  phone_battery: 50          # 手机电量 0-100
-  social_energy: 50          # 社交能量 0-100
+  location: shrine # 初始场景（必须是 scenes.yaml 中定义的）
+  stamina: 75 # 体力 0-100
+  satiety: 55 # 饱腹度 0-100
+  mood: calm # 情绪：happy/calm/sad/angry/excited/tired
+  money: 300 # 金钱
+  phone_battery: 50 # 手机电量 0-100
+  social_energy: 50 # 社交能量 0-100
 
 # 初始计划
 initial_plans:
-  - type: long_term          # 长期计划
+  - type: long_term # 长期计划
     title: 完成一首钢琴曲
-    priority: 4              # 1-5
-  - type: short_term         # 短期计划
+    priority: 4 # 1-5
+  - type: short_term # 短期计划
     title: 在祭典上演奏
     priority: 5
 ```
@@ -1289,6 +1352,7 @@ Invoke-RestMethod -Uri "http://localhost:8000/api/v1/admin/characters/import" `
 ```
 
 返回：
+
 ```json
 {
   "message": "角色导入成功",
@@ -1319,14 +1383,15 @@ Invoke-RestMethod -Uri "http://localhost:8000/api/v1/admin/characters/import-bat
 ```
 
 返回：
+
 ```json
 {
   "message": "批量导入完成: 4 个角色",
   "characters": [
-    {"id": "...", "name": "奏"},
-    {"id": "...", "name": "小春"},
-    {"id": "...", "name": "凛"},
-    {"id": "...", "name": "结衣奈"}
+    { "id": "...", "name": "奏" },
+    { "id": "...", "name": "小春" },
+    { "id": "...", "name": "凛" },
+    { "id": "...", "name": "结衣奈" }
   ],
   "total": 4
 }
@@ -1337,27 +1402,30 @@ Invoke-RestMethod -Uri "http://localhost:8000/api/v1/admin/characters/import-bat
 角色状态分两层：
 
 **PostgreSQL `character_states` 表**（持久态镜像）：
-| 字段 | 类型 | 默认值 | 说明 |
-|---|---|---|---|
-| `character_id` | UUID | — | 角色 ID（外键） |
-| `location` | String | "home" | 当前场景 ID |
-| `stamina` | Int | 80 | 体力（0-100） |
-| `satiety` | Int | 60 | 饱腹度（0-100） |
-| `mood` | String | "calm" | 情绪状态 |
-| `money` | Int | 500 | 金钱 |
-| `phone_battery` | Int | 75 | 手机电量（0-100） |
-| `social_energy` | Int | 60 | 社交能量（0-100） |
-| `inventory` | JSONB | {} | 背包物品 |
-| `current_action` | JSONB | null | 当前正在执行的动作 |
-| `updated_at` | TIMESTAMPTZ | now() | 最后更新时间 |
+
+| 字段             | 类型        | 默认值 | 说明               |
+| ---------------- | ----------- | ------ | ------------------ |
+| `character_id`   | UUID        | —      | 角色 ID（外键）    |
+| `location`       | String      | "home" | 当前场景 ID        |
+| `stamina`        | Int         | 80     | 体力（0-100）      |
+| `satiety`        | Int         | 60     | 饱腹度（0-100）    |
+| `mood`           | String      | "calm" | 情绪状态           |
+| `money`          | Int         | 500    | 金钱               |
+| `phone_battery`  | Int         | 75     | 手机电量（0-100）  |
+| `social_energy`  | Int         | 60     | 社交能量（0-100）  |
+| `inventory`      | JSONB       | {}     | 背包物品           |
+| `current_action` | JSONB       | null   | 当前正在执行的动作 |
+| `updated_at`     | TIMESTAMPTZ | now()  | 最后更新时间       |
 
 **Redis `char:{character_id}:state` 哈希表**（实时态，主）：
+
 - 字段同上，但以 Redis 哈希表形式存储
 - Character Tick 优先读写 Redis，PG 是镜像备份
 
 **情绪枚举**：`happy` / `calm` / `sad` / `angry` / `excited` / `tired` / `anxious`
 
 **场景 ID 参考**（来自 `configs/scenes.yaml`）：
+
 - `home` 家
 - `school` 学校
 - `cafe` 咖啡店
@@ -1381,6 +1449,7 @@ curl "http://localhost:8000/api/v1/characters?active_only=true" `
 ```
 
 返回：
+
 ```json
 {
   "data": [
@@ -1404,6 +1473,7 @@ curl http://localhost:8000/api/v1/characters/0190a3b8-... `
 ```
 
 返回：
+
 ```json
 {
   "character": {
@@ -1443,6 +1513,7 @@ curl http://localhost:8000/api/v1/world `
 ```
 
 返回：
+
 ```json
 {
   "tick_id": 128,
@@ -1462,6 +1533,7 @@ curl http://localhost:8000/api/v1/world `
 - **完整快照**：每 1000 个 Tick 写一次完整快照到 `world_snapshots` 表（冷启动恢复用）
 
 **手动触发 World Tick**（调试用）：
+
 ```powershell
 curl -X POST http://localhost:8000/api/v1/admin/world/tick `
   -H "Authorization: Bearer $token"
@@ -1484,13 +1556,14 @@ curl -X POST "http://localhost:8000/api/v1/messages/send?character_id=0190a3b8-.
 ```
 
 返回：
+
 ```json
 {
   "data": {
     "conversation_id": "0190a3b9-...",
     "message_id": "0190a3ba-...",
     "content": "你好~今天天气真好，我刚才在神社弹了一首曲子，心情很平静。",
-    "tokens": {"prompt": 320, "completion": 45, "total": 365},
+    "tokens": { "prompt": 320, "completion": 45, "total": 365 },
     "cost": 0.0003,
     "error": null
   }
@@ -1502,15 +1575,18 @@ curl -X POST "http://localhost:8000/api/v1/messages/send?character_id=0190a3b8-.
 前端使用 WebSocket 与角色实时对话，端点：`ws://localhost:8000/ws/chat/{character_id}`
 
 JavaScript 示例：
+
 ```javascript
 const ws = new WebSocket("ws://localhost:8000/ws/chat/0190a3b8-...");
 
 ws.onopen = () => {
-  ws.send(JSON.stringify({
-    type: "message",
-    content: "你今天做了什么？",
-    user_id: "user1"
-  }));
+  ws.send(
+    JSON.stringify({
+      type: "message",
+      content: "你今天做了什么？",
+      user_id: "user1",
+    }),
+  );
 };
 
 ws.onmessage = (event) => {
@@ -1544,6 +1620,7 @@ curl "http://localhost:8000/api/v1/characters/0190a3b8-.../actions?limit=10" `
 ```
 
 返回：
+
 ```json
 {
   "data": [
@@ -1551,7 +1628,7 @@ curl "http://localhost:8000/api/v1/characters/0190a3b8-.../actions?limit=10" `
       "id": "0190a3bb-...",
       "action_id": "play_piano",
       "action_name": "弹钢琴",
-      "params": {"piece": "月光奏鸣曲"},
+      "params": { "piece": "月光奏鸣曲" },
       "reason": "清晨适合练琴，而且今天心情很好",
       "result": "弹奏了一段月光奏鸣曲，心情变得平静",
       "duration_minutes": 30,
@@ -1572,6 +1649,7 @@ curl "http://localhost:8000/api/v1/memories/0190a3b8-...?limit=5" `
 ```
 
 返回：
+
 ```json
 {
   "data": [
@@ -1614,6 +1692,7 @@ docker compose -f docker-compose.infra.yml up -d prometheus loki jaeger alloy gr
 ```
 
 这会启动：
+
 - **Prometheus**（端口 9090）：指标采集
 - **Loki**（端口 3100）：日志聚合
 - **Jaeger**（端口 16686）：链路追踪
@@ -1631,21 +1710,22 @@ docker compose -f docker-compose.infra.yml up -d prometheus loki jaeger alloy gr
 
 #### 9.1.3 关键指标说明
 
-| 指标 | 说明 |
-|---|---|
-| `world_tick_total` | World Tick 累计次数 |
-| `world_tick_id` | 当前 Tick ID |
-| `world_tick_duration_seconds` | World Tick 耗时 |
-| `world_tick_errors_total` | World Tick 错误次数 |
-| `active_characters` | 活跃角色数 |
+| 指标                          | 说明                              |
+| ----------------------------- | --------------------------------- |
+| `world_tick_total`            | World Tick 累计次数               |
+| `world_tick_id`               | 当前 Tick ID                      |
+| `world_tick_duration_seconds` | World Tick 耗时                   |
+| `world_tick_errors_total`     | World Tick 错误次数               |
+| `active_characters`           | 活跃角色数                        |
 | `character_tick_errors_total` | Character Tick 错误次数（按角色） |
-| `redis_connected` | Redis 连接状态（1=连接，0=断开） |
+| `redis_connected`             | Redis 连接状态（1=连接，0=断开）  |
 
 ### 9.2 日志查看
 
 #### 9.2.1 日志格式
 
 后端使用 `structlog` 输出 JSON 格式日志，便于聚合查询。每条日志包含：
+
 - `event`：事件名（如 `world_tick_complete`）
 - `level`：日志级别
 - `logger`：模块名
@@ -1653,18 +1733,18 @@ docker compose -f docker-compose.infra.yml up -d prometheus loki jaeger alloy gr
 
 #### 9.2.2 关键日志事件
 
-| 事件 | 说明 |
-|---|---|
-| `world_engine_starting` | 世界引擎启动 |
-| `world_tick_complete` | World Tick 完成 |
-| `character_tick_batch_start` | 角色 Tick 批次开始 |
-| `character_tick_failed` | 角色 Tick 失败 |
+| 事件                          | 说明               |
+| ----------------------------- | ------------------ |
+| `world_engine_starting`       | 世界引擎启动       |
+| `world_tick_complete`         | World Tick 完成    |
+| `character_tick_batch_start`  | 角色 Tick 批次开始 |
+| `character_tick_failed`       | 角色 Tick 失败     |
 | `character_tick_rate_limited` | 角色 Tick 遇到限流 |
-| `action_executed` | Action 执行完成 |
-| `memory_episode_created` | 记忆创建 |
-| `reflection_generated` | 反思生成 |
-| `onebot_message_received` | 收到 QQ 消息 |
-| `llm_call_complete` | LLM 调用完成 |
+| `action_executed`             | Action 执行完成    |
+| `memory_episode_created`      | 记忆创建           |
+| `reflection_generated`        | 反思生成           |
+| `onebot_message_received`     | 收到 QQ 消息       |
+| `llm_call_complete`           | LLM 调用完成       |
 
 #### 9.2.3 在 Grafana 中查询日志
 
@@ -1681,6 +1761,7 @@ docker compose -f docker-compose.infra.yml up -d prometheus loki jaeger alloy gr
 ### Q1：后端启动失败怎么办？
 
 **排查步骤**：
+
 1. 检查 Redis 是否启动：`redis-cli ping`
 2. 检查 PostgreSQL 是否启动：`psql -U ai_town -d ai_town -c "SELECT 1"`
 3. 检查 `.env` 文件是否存在且配置正确
@@ -1690,11 +1771,13 @@ docker compose -f docker-compose.infra.yml up -d prometheus loki jaeger alloy gr
 ### Q2：数据库连接失败？
 
 **常见原因**：
+
 - PostgreSQL 未启动
 - `DATABASE_URL` 中的用户名/密码/端口/数据库名错误
 - PostgreSQL 不允许本地连接（检查 `pg_hba.conf`）
 
 **验证命令**：
+
 ```powershell
 # 用和 .env 相同的连接串测试
 psql "postgresql://ai_town:password@localhost:5432/ai_town" -c "SELECT version();"
@@ -1703,12 +1786,14 @@ psql "postgresql://ai_town:password@localhost:5432/ai_town" -c "SELECT version()
 ### Q3：LLM API 调用失败？
 
 **常见原因**：
+
 - `OPENAI_API_KEY` 错误或过期
 - `OPENAI_BASE_URL` 不可达
 - 余额不足
 - 模型名错误（如把 `gpt-4o-mini` 写成了 `gpt-4o_min`）
 
 **验证命令**：
+
 ```powershell
 curl https://api.openai.com/v1/models `
   -H "Authorization: Bearer sk-你的key"
@@ -1717,6 +1802,7 @@ curl https://api.openai.com/v1/models `
 ### Q4：QQ 机器人不回复？
 
 **排查步骤**：
+
 1. 检查后端日志是否有 `onebot_client_connected`（NapCat 是否连上）
 2. 检查 `ONEBOT_DEFAULT_CHARACTER_ID` 是否配置了有效的角色 UUID
 3. 检查角色是否 `is_active=true`
@@ -1726,6 +1812,7 @@ curl https://api.openai.com/v1/models `
 ### Q5：World Tick 不执行？
 
 **排查步骤**：
+
 1. 检查 `/api/v1/admin/status` 中 `world_engine.running` 是否为 true
 2. 检查 `world_engine.is_leader` 是否为 true（多实例时只有一个 leader）
 3. 查看日志中是否有 `world_engine_starting` 和 `world_tick_complete`
@@ -1734,11 +1821,13 @@ curl https://api.openai.com/v1/models `
 ### Q6：Character Tick 报错？
 
 **常见错误**：
+
 - `character_tick_rate_limited`：LLM 限流，系统会自动退避，无需处理
 - `character_tick_failed`：查看日志中的 `error` 字段
 - `character_engine_not_available`：`CharacterTickEngine` 模块未加载，检查导入错误
 
 **调试技巧**：
+
 ```powershell
 # 强制对单个角色触发 Tick，查看详细错误
 curl -X POST "http://localhost:8000/api/v1/admin/tick?character_id=你的角色UUID" `
@@ -1764,11 +1853,13 @@ uvicorn src.main:app --reload --port 8001
 ### Q8：依赖安装失败？
 
 **uv sync 失败**：
+
 - 网络问题：配置国内镜像源（见 4.1.3）
 - Python 版本：确保 Python 3.13+，uv 会自动下载
 - 编译失败：Windows 安装 VS Build Tools，Linux 安装 `python3.13-dev`
 
 **pnpm install 失败**：
+
 - 网络问题：`pnpm config set registry https://registry.npmmirror.com`
 - Node 版本：确保 Node 22+
 
@@ -1786,7 +1877,7 @@ uvicorn src.main:app --reload --port 8001
 4. **[world-engine.md](world-engine.md)**：世界引擎（World Tick、Character Tick、演化列表、作息、动态耗时）
 5. **[action-system.md](action-system.md)**：Action 系统（定义、决策、参数化、主动分享、LLM 边界）
 6. **[memory-system.md](memory-system.md)**：记忆系统（三层记忆、pgvector、反思、规划）
-7. **[module-system.md](module-system.md)**：模块管理器与 MCP
+7. **[module-system.md](module-system.md)**：模块管理器与本地工具系统
 8. **[messaging-service.md](messaging-service.md)**：消息服务（多平台接入、主动推送）
 9. **[data-model.md](data-model.md)**：数据模型（全部 DDL、ER 图、索引策略）
 10. **[api-spec.md](api-spec.md)**：API 设计（REST、WebSocket、请求/响应示例）
@@ -1845,15 +1936,33 @@ Evolution 是 World Tick 中的"世界演化规则"。要添加新的演化（�
 3. 实现 `evolve(state) -> dict` 方法，返回需要变更的状态字段
 4. 在 `evolutions/__init__.py` 的 `default_evolutions()` 中注册
 
-### 11.5 如何开发 MCP 插件
+### 11.5 如何开发本地工具
 
-MCP（Model Context Protocol）是角色调用外部工具的标准化协议。开发一个新的 MCP Server：
+工具已内联到后端进程（`src/tools/`），以进程内 async 函数形式提供，无需独立 Server。开发一个新的本地工具：
 
-1. 在 `packages/mcp-servers/` 下创建新目录，如 `my-tool/`
-2. 创建 `pyproject.toml` 和 `server.py`
-3. 参考现有的 `code-executor/server.py` 实现 MCP 协议
-4. 在 `.env` 中添加 `MCP_MY_TOOL_SERVER=http://localhost:8007`
-5. 重启后端，通过 `GET /api/v1/mcp/servers` 验证
+1. 在 `packages/backend/src/tools/` 下选择或新建命名空间文件，如 `my_tool.py`
+2. 定义 async 函数与工具元数据，注册到 `TOOL_REGISTRY`：
+
+   ```python
+   # src/tools/my_tool.py
+   from src.tools.registry import TOOL_REGISTRY
+
+   async def my_action(arg: str) -> dict:
+       return {"success": True, "result": f"processed {arg}"}
+
+   TOOL_REGISTRY["my_tool.my_action"] = {
+       "func": my_action,
+       "description": "示例工具",
+       "llm_params": {"arg": "输入字符串"},
+       "injected_params": {},
+       "state_mutating": False,
+   }
+   ```
+
+3. （可选）在 `src/api/mcp.py` 的 `_NAMESPACES` 中登记新命名空间，使其出现在管理 API
+4. 重启后端，通过 `GET /api/v1/mcp/tools` 验证
+
+详见 [开发指南 - 新增本地工具](development-guide.md#62-新增本地工具) 与 [模块与本地工具系统设计](module-system.md)。
 
 ### 11.6 如何贡献代码
 
@@ -1864,6 +1973,7 @@ MCP（Model Context Protocol）是角色调用外部工具的标准化协议。�
 5. 提交 Pull Request
 
 代码规范：
+
 - Python：`ruff check .` + `mypy src/`
 - 前端：`pnpm lint` + `pnpm typecheck`
 
@@ -1881,23 +1991,25 @@ MCP（Model Context Protocol）是角色调用外部工具的标准化协议。�
 
 **VS Code / Trae 必装插件**：
 
-| 插件 | 说明 |
-|---|---|
-| Python | Python 语言支持 |
-| Pylance | Python 类型检查与智能提示 |
-| Ruff | Python lint（项目使用） |
-| SQLAlchemy | SQLAlchemy 语法支持 |
-| PostgreSQL | PG 查询工具 |
-| Redis | Redis 客户端 |
-| YAML | YAML 文件支持 |
-| Tailwind CSS IntelliSense | 前端 Tailwind 提示 |
-| React Developer Tools | React 调试 |
-| ESLint | 前端 lint |
+| 插件                      | 说明                      |
+| ------------------------- | ------------------------- |
+| Python                    | Python 语言支持           |
+| Pylance                   | Python 类型检查与智能提示 |
+| Ruff                      | Python lint（项目使用）   |
+| SQLAlchemy                | SQLAlchemy 语法支持       |
+| PostgreSQL                | PG 查询工具               |
+| Redis                     | Redis 客户端              |
+| YAML                      | YAML 文件支持             |
+| Tailwind CSS IntelliSense | 前端 Tailwind 提示        |
+| React Developer Tools     | React 调试                |
+| ESLint                    | 前端 lint                 |
 
 ### 12.3 调试技巧
 
 **后端调试**：
+
 - 在 VS Code 中创建 `launch.json`：
+
 ```json
 {
   "version": "0.2.0",
@@ -1914,13 +2026,16 @@ MCP（Model Context Protocol）是角色调用外部工具的标准化协议。�
   ]
 }
 ```
+
 - 在代码中打 breakpoint，按 F5 启动调试
 
 **前端调试**：
+
 - React Developer Tools 浏览器扩展
 - TanStack Router Devtools（开发模式自动启用）
 
 **数据库调试**：
+
 - 直接在 VS Code 的 PostgreSQL 插件中执行 SQL
 - 查看角色状态：`SELECT * FROM characters JOIN character_states ON characters.id = character_states.character_id;`
 - 查看记忆：`SELECT id, content, importance, timestamp FROM memory_episodes WHERE character_id = '...' ORDER BY timestamp DESC LIMIT 10;`
@@ -1952,6 +2067,7 @@ MCP（Model Context Protocol）是角色调用外部工具的标准化协议。�
 恭喜你读完了整份新手指南！
 
 现在你已经掌握了：
+
 - AI Town 是什么、能做什么
 - 核心概念（World Tick、Character Tick、记忆、反思、规划、Action、主动分享、群聊智能回复）
 - 如何在本地完整启动项目（后端 + 前端 + 数据库 + Redis）
@@ -1961,6 +2077,7 @@ MCP（Model Context Protocol）是角色调用外部工具的标准化协议。�
 - 如何进阶学习
 
 **下一步建议**：
+
 1. 先把项目跑起来，导入 4 个预置角色
 2. 观察角色在小镇里的行为（看 `/world` 和 `/characters/:id/actions`）
 3. 和角色聊几句天，感受它的"记忆"能力

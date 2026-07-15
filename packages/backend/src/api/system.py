@@ -12,7 +12,7 @@ import secrets
 from fastapi import APIRouter, Depends, HTTPException
 from structlog import get_logger
 
-from src.api.mcp import _MCP_SERVERS_CONFIG
+from src.api.mcp import _NAMESPACES as _TOOL_NAMESPACES
 from src.auth import create_token
 from src.config import settings
 from src.runtime import (
@@ -53,8 +53,17 @@ async def health():
     partition_scheduler = get_partition_scheduler()
     onebot_adapter = get_onebot_adapter()
 
+    # 实际检查 Redis 连接是否存活（而非仅检查对象是否存在）
+    redis_alive = False
+    if redis:
+        try:
+            await redis.ping()
+            redis_alive = True
+        except Exception:
+            redis_alive = False
+
     must_modules = {
-        "redis": redis is not None,
+        "redis": redis_alive,
         "world_engine": world_engine is not None,
         "llm": llm is not None,
         "action_registry": registry is not None,
@@ -70,6 +79,7 @@ async def health():
     return {
         "status": "ok" if all_must_ok else "degraded",
         "world_tick": world_engine.tick_id if world_engine else 0,
+        "redis": "connected" if redis_alive else "disconnected",
         "must_modules": must_modules,
         "optional_modules": optional_modules,
         "current_world_time": _get_current_world_time(),
@@ -200,13 +210,13 @@ async def list_modules():
         },
     ]
 
-    # 计算 MCP Server 模块状态
-    for cfg in _MCP_SERVERS_CONFIG:
+    # 计算工具命名空间模块状态（原 MCP Server，已内联到后端进程）
+    for cfg in _TOOL_NAMESPACES:
         modules.append(
             {
-                "name": cfg["name"],
-                "type": "mcp",
-                "status": "configured",
+                "name": f"tools.{cfg['name']}",
+                "type": "tools",
+                "status": "running",
                 "description": cfg["description"],
             }
         )
