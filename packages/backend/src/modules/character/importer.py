@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import structlog
 import yaml
@@ -185,21 +186,23 @@ class CharacterImporter:
         logger.info("角色更新完成: %s (%s)", existing.name, existing.id)
         return existing
 
-    async def _cache_state_to_redis(self, character_id, state: CharacterState) -> None:
+    async def _cache_state_to_redis(self, character_id: UUID, state: CharacterState) -> None:
         """将角色状态缓存到 Redis
 
         Redis 结构：
             char:{id}:state -> Hash, 字段对应 CharacterState
         """
         key = f"char:{character_id}:state"
+        from src.core.state_codec import encode_state_value
+
         mapping = {
-            "location": state.location or "home",
-            "stamina": str(state.stamina),
-            "satiety": str(state.satiety),
-            "mood": state.mood or "calm",
-            "money": str(state.money),
-            "phone_battery": str(state.phone_battery),
-            "social_energy": str(state.social_energy),
+            "location": encode_state_value(state.location or "home"),
+            "stamina": encode_state_value(state.stamina),
+            "satiety": encode_state_value(state.satiety),
+            "mood": encode_state_value(state.mood or "calm"),
+            "money": encode_state_value(state.money),
+            "phone_battery": encode_state_value(state.phone_battery),
+            "social_energy": encode_state_value(state.social_energy),
         }
         await self.redis.hset(key, mapping=mapping)  # type: ignore[arg-type]
         logger.debug("Redis 状态缓存已更新: %s", key)

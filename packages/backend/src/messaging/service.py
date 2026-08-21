@@ -19,13 +19,13 @@ from __future__ import annotations
 import re
 import time
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from structlog import get_logger
 
-from src.cost_control.budget_manager import get_budget_manager
-from src.cost_control.circuit_breaker import get_circuit_breaker
-from src.db.models import Character, Conversation, Message
+from src.db.models import Character, CharacterState, Conversation, Message
 from src.db.repositories import (
     CharacterRepository,
     ConversationRepository,
@@ -34,6 +34,9 @@ from src.db.repositories import (
 )
 from src.llm import LLMClient, PromptTemplates
 from src.security.prompt_guard import PromptGuard
+
+if TYPE_CHECKING:
+    from redis.asyncio import Redis
 
 logger = get_logger(__name__)
 
@@ -102,10 +105,10 @@ class MessageService:
 
     def __init__(
         self,
-        session,
+        session: AsyncSession,
         llm: LLMClient,
         prompts: PromptTemplates,
-        redis=None,
+        redis: Redis | None = None,
     ):
         """
         Args:
@@ -266,7 +269,7 @@ class MessageService:
         user_id: str,
         platform: str,
         content: str,
-    ) -> dict:
+    ) -> dict[str, Any]:
         """处理用户消息的完整流程
 
         流程：
@@ -458,9 +461,9 @@ class MessageService:
         self,
         conversation: Conversation,
         character: Character,
-        state,
+        state: CharacterState,
         history: list[Message],
-    ) -> dict:
+    ) -> dict[str, Any]:
         """构造 LLM 上下文字段（供 chat.yaml 模板渲染使用）
 
         返回包含所有 chat 模板占位符的字典：
@@ -496,13 +499,13 @@ class MessageService:
                 if world_state:
                     import json
 
-                    world_time_raw = world_state.get("world_time", "")
+                    world_time_raw = str(world_state.get("world_time", ""))
                     try:
                         parsed = json.loads(world_time_raw)
                         world_time = parsed if isinstance(parsed, str) else world_time_raw
                     except (json.JSONDecodeError, TypeError):
                         world_time = world_time_raw
-                    weather = world_state.get("weather", "sunny")
+                    weather = str(world_state.get("weather", "sunny"))
             except Exception:
                 pass  # Redis 读取失败不影响对话
 
@@ -521,7 +524,7 @@ class MessageService:
     async def _generate_reply(
         self,
         character: Character,
-        context: dict,
+        context: dict[str, Any],
         history: list[Message],
         user_message: str,
     ) -> tuple[str, int, float, str | None]:
@@ -560,18 +563,6 @@ class MessageService:
                 user_message=safe_user_message,
             )
 
-            # 成本控制：调用前检查预算 + 熔断器
-            budget_mgr = get_budget_manager()
-            breaker = get_circuit_breaker()
-            if breaker and not await breaker.can_execute():
-                logger.warning("circuit_breaker_open", character_id=str(character.id))
-                return DEFAULT_ERROR_REPLY, 0, 0.0, "circuit_open"
-            if budget_mgr:
-                budget_status = await budget_mgr.check_budget()
-                if budget_status["exceeded"]:
-                    logger.warning("budget_exceeded", character_id=str(character.id))
-                    return DEFAULT_ERROR_REPLY, 0, 0.0, "budget_exceeded"
-
             response = await self.llm.chat(prompt, model="chat", system_prompt=system_prompt)
 
             # chat.yaml 要求 LLM 输出 JSON：{"response", "emotion", "action"}
@@ -586,19 +577,9 @@ class MessageService:
             )
             estimated_cost = estimated_tokens * 0.000001  # 假设 $1/M tokens
 
-            # 成本控制：调用后记录 usage + 熔断器记录成功
-            if budget_mgr:
-                await budget_mgr.record_usage(estimated_tokens, estimated_cost)
-            if breaker:
-                await breaker.record_success()
-
             return reply_text, estimated_tokens, estimated_cost, None
 
         except Exception as e:
-            # 熔断器记录失败
-            breaker = get_circuit_breaker()
-            if breaker:
-                await breaker.record_failure()
             logger.error(
                 "llm_reply_failed",
                 character_id=str(character.id),

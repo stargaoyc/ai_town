@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -43,7 +44,7 @@ class WebSocketManager:
     def __new__(cls) -> WebSocketManager:
         if cls._instance is None:
             cls._instance = super().__new__(cls)
-            cls._instance._initialized = False  # type: ignore[attr-defined]
+            cls._instance._initialized = False
         return cls._instance
 
     def __init__(self) -> None:
@@ -117,7 +118,7 @@ class WebSocketManager:
         self,
         user_id: str,
         character_id: str,
-        message: dict,
+        message: dict[str, Any],
     ) -> bool:
         """向指定 (user_id, character_id) 推送 JSON 消息
 
@@ -149,7 +150,7 @@ class WebSocketManager:
             await self.disconnect(user_id, character_id)
             return False
 
-    async def broadcast(self, character_id: str, message: dict) -> int:
+    async def broadcast(self, character_id: str, message: dict[str, Any]) -> int:
         """向某角色的所有在线用户广播消息（用于角色主动消息）
 
         Args:
@@ -243,7 +244,7 @@ def _parse_incoming(raw: str) -> str | None:
     return text
 
 
-def _safe_error(message: str) -> dict:
+def _safe_error(message: str) -> dict[str, Any]:
     """构造标准错误消息"""
     return {"type": "error", "message": message}
 
@@ -266,7 +267,8 @@ async def ws_chat_endpoint(
     character_id: str,
     user_id: str | None = None,
     platform: str = "web",
-):
+    token: str | None = None,
+) -> None:
     """Web 客户端 WebSocket 聊天端点
 
     路径参数：
@@ -275,6 +277,7 @@ async def ws_chat_endpoint(
     查询参数：
     - user_id: 必填，用户标识
     - platform: 默认 "web"
+    - token: JWT（也可通过 Authorization: Bearer 头传递）
 
     协议：
     - 入站：纯文本 或 {"type":"message","content":"..."}
@@ -291,6 +294,32 @@ async def ws_chat_endpoint(
         return
 
     user_id = user_id.strip()
+
+    # === 鉴权：握手阶段校验 JWT，sub 必须与 user_id 一致 ===
+    # 防止任何人用任意 user_id 冒充用户连接并读取其对话历史
+    if not token:
+        auth_header = websocket.headers.get("authorization", "")
+        if auth_header.startswith("Bearer "):
+            token = auth_header[7:]
+    if not token:
+        await websocket.accept()
+        await websocket.send_json(_safe_error("authentication required"))
+        await websocket.close(code=1008, reason="missing token")
+        return
+    try:
+        from src.auth import decode_token
+
+        payload = decode_token(token)
+    except Exception:
+        await websocket.accept()
+        await websocket.send_json(_safe_error("invalid token"))
+        await websocket.close(code=1008, reason="invalid token")
+        return
+    if payload.get("sub") != user_id:
+        await websocket.accept()
+        await websocket.send_json(_safe_error("token subject mismatch"))
+        await websocket.close(code=1008, reason="token subject mismatch")
+        return
 
     try:
         cid = UUID(character_id)

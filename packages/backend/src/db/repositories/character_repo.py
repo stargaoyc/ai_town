@@ -3,7 +3,7 @@
 Character 为静态档案，CharacterState 为 PG 镜像（Redis 为主）。
 """
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from sqlalchemy import delete, select, update
@@ -28,6 +28,12 @@ class CharacterRepository(BaseRepository[Character]):
     async def get_active_characters(self) -> list[Character]:
         """获取所有参与世界（is_active=True）的角色"""
         stmt = select(Character).where(Character.is_active.is_(True))
+        result = await self.session.execute(stmt)
+        return list(result.scalars())
+
+    async def get_all_states(self) -> list[CharacterState]:
+        """获取所有角色的实时状态（启动回灌用）"""
+        stmt = select(CharacterState)
         result = await self.session.execute(stmt)
         return list(result.scalars())
 
@@ -74,7 +80,7 @@ class CharacterRepository(BaseRepository[Character]):
             return None
         return row[0], row[1]
 
-    async def update_state(self, character_id: UUID, **fields) -> None:
+    async def update_state(self, character_id: UUID, **fields: Any) -> None:
         """更新角色实时状态字段（任意合法列名通过关键字参数传入）"""
         if not fields:
             return
