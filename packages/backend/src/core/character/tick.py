@@ -33,6 +33,7 @@ from src.db.models import ActionRecord, Character, CharacterStateHistory, Memory
 from src.db.repositories import (
     ActionRepository,
     CharacterRepository,
+    DiaryRepository,
     MemoryRepository,
     PlanRepository,
     ReflectionRepository,
@@ -49,7 +50,7 @@ from src.observability.metrics import (
     CHARACTER_TICK_DURATION,
     CHARACTER_TICK_TOTAL,
 )
-from src.runtime import get_movement_system, get_proactive_share_handler
+from src.runtime import get_movement_system, get_proactive_share_handler, get_scene_loader
 from src.tools import ToolRegistry
 
 logger = get_logger(__name__)
@@ -297,7 +298,14 @@ class CharacterTickEngine:
 
         # 检索相关记忆（需要 db session 创建 RetrievalService）
         # embedding 失败时降级为空记忆列表，不阻断 Tick
-        query = f"角色{character.name}当前在{state.get('location')}，最近在做什么"
+        # 检索 query 动态化：拼入时段/情绪/计划标题，提升向量区分度（审查 §五-P1）
+        plan_titles = "、".join(p.title for p in plans[:3]) if plans else "无"
+        hour_now = datetime.now(UTC).hour
+        time_band = "凌晨" if hour_now < 6 else "上午" if hour_now < 12 else "下午" if hour_now < 18 else "晚上"
+        query = (
+            f"{character.name}在{state.get('location')}，{time_band}，"
+            f"情绪{state.get('mood', '平静')}，计划：{plan_titles}，最近的经历与相关往事"
+        )
         memories = []
         try:
             async with db.session() as session:
@@ -311,13 +319,45 @@ class CharacterTickEngine:
                 error=str(e),
             )
 
-        # 加载角色全部关系映射（target_id -> strength），供工具调用注入 current_relation_strength
+        # 检索近期反思（高层认知）注入决策——认知产物必须回流上下文（审查 §五-P0）
+        reflections_text = "暂无高层认知"
+        try:
+            async with db.session() as session:
+                ref_repo = ReflectionRepository(session)
+                refs = await ref_repo.get_by_character(character_id, limit=5)
+                if refs:
+                    reflections_text = "\n".join(f"- {r.content}" for r in refs)
+        except Exception as e:
+            logger.warning(
+                "reflections_load_failed_continue",
+                character_id=str(character_id),
+                error=str(e),
+            )
+
+        # 检索最近一篇日报注入决策——角色带着"今天经历过什么"的叙事做决策（审查 §五-P0）
+        diary_text = "暂无日记"
+        try:
+            async with db.session() as session:
+                diary_repo = DiaryRepository(session)
+                latest_diary = await diary_repo.get_latest(character_id, period="day")
+                if latest_diary and latest_diary.content:
+                    diary_text = latest_diary.content[:300]
+        except Exception as e:
+            logger.warning(
+                "diary_load_failed_continue",
+                character_id=str(character_id),
+                error=str(e),
+            )
+
+        # 加载角色全部出向关系（一次查询，供工具注入与同场景角色感知复用）
         relations_map: dict[str, int] = {}
+        relation_types: dict[str, str] = {}
         try:
             async with db.session() as session:
                 rel_repo = RelationRepository(session)
                 rels = await rel_repo.get_relations(character_id)
                 relations_map = {str(r.target_id): r.strength for r in rels}
+                relation_types = {str(r.target_id): r.relationship_type for r in rels}
         except Exception as e:
             logger.warning(
                 "relations_load_failed_continue",
@@ -340,20 +380,12 @@ class CharacterTickEngine:
 
                 # 查询关系（批量读取，避免 N+1）
 
+                # 关系信息直接复用上方一次性加载的出向关系，避免逐角色查询（N+1）
+
                 for other_char, other_state in others:
-                    # 关系查询使用独立 session（RelationGraph 内部走 repo）
-                    rel_snapshot = None
-                    try:
-                        async with db.session() as rel_session:
-                            graph = RelationGraph(rel_session, self.redis)
-                            rel_snapshot = await graph.get_relation(character_id, other_char.id)
-                    except Exception as rel_err:
-                        logger.debug(
-                            "relation_query_failed_continue",
-                            character_id=str(character_id),
-                            target_id=str(other_char.id),
-                            error=str(rel_err),
-                        )
+                    oid = str(other_char.id)
+                    rel_type = relation_types.get(oid, "stranger")
+                    rel_strength = relations_map.get(oid, 0)
 
                     personality = (other_char.traits or {}).get("personality", [])
                     if isinstance(personality, list):
@@ -363,12 +395,12 @@ class CharacterTickEngine:
 
                     nearby_characters.append(
                         {
-                            "id": str(other_char.id),
+                            "id": oid,
                             "name": other_char.name,
                             "personality": personality_text,
                             "mood": other_state.mood,
-                            "relationship_type": rel_snapshot.relationship_type if rel_snapshot else "stranger",
-                            "strength": rel_snapshot.strength if rel_snapshot else 0,
+                            "relationship_type": rel_type,
+                            "strength": rel_strength,
                             "current_action": (other_state.current_action or {}).get("action_name")
                             if other_state.current_action
                             else None,
@@ -387,6 +419,8 @@ class CharacterTickEngine:
             "state": state,
             "world": world,
             "memories": memories,
+            "reflections": reflections_text,
+            "diary": diary_text,
             "plans": plans,
             "nearby_characters": nearby_characters,
             "relations": relations_map,
@@ -462,6 +496,16 @@ class CharacterTickEngine:
         else:
             nearby_text = "（当前场景没有其他角色）"
 
+        # 构建当前场景描述（容量/开放时段/可做活动），供 LLM 校验行为合理性
+        scenes_text = "（场景信息不可用）"
+        scene_loader = get_scene_loader()
+        if scene_loader is not None:
+            scene = scene_loader.get_scene(str(state.get("location") or ""))
+            if scene is not None:
+                open_hours = f"{scene.open_hours[0]}:00-{scene.open_hours[1]}:00"
+                activities_text = "、".join(scene.activities) if scene.activities else "无"
+                scenes_text = f"{scene.name}（容量{scene.capacity}人，开放{open_hours}，可做：{activities_text}）"
+
         # 渲染决策 Prompt
         prompt = self.prompts.render(
             "decision",
@@ -474,8 +518,10 @@ class CharacterTickEngine:
             mood=state.get("mood", "平静"),
             world_time=world.get("world_time", datetime.now(UTC).isoformat()),
             weather=world.get("weather", "sunny"),
-            scenes="",  # 简化
+            scenes=scenes_text,
             memories=memories_text,
+            reflections=context.get("reflections", "暂无高层认知"),
+            diary=context.get("diary", "暂无日记"),
             plans=plans_text,
             candidates=candidates_text,
             nearby_characters=nearby_text,
@@ -931,6 +977,11 @@ class CharacterTickEngine:
                 )
                 session.add(history)
 
+                # 应用 LLM 计划变更（planChanges 落库，审查 §五-P1 死功能修复）
+                if decision.plan_changes:
+                    plan_repo = PlanRepository(session)
+                    await self._apply_plan_changes(plan_repo, character_id, decision.plan_changes)
+
             # 更新 Redis 实时状态
             await self.redis.hset(
                 f"char:{character_id}:state",
@@ -1161,6 +1212,41 @@ class CharacterTickEngine:
         )
 
         return dialogue
+
+    @staticmethod
+    async def _apply_plan_changes(
+        plan_repo: PlanRepository,
+        character_id: UUID,
+        changes: list[dict[str, Any]],
+    ) -> None:
+        """将 LLM 决策的 planChanges 应用到 plans 表
+
+        LLM 可携带任意 planId，更新必须以 character_id 约束范围防跨角色篡改；
+        单条变更失败仅告警，不回滚整个 Action 事务。
+        """
+        status_map = {"complete": "completed", "abandon": "abandoned", "update": "active"}
+        for change in changes:
+            if not isinstance(change, dict):
+                continue
+            try:
+                plan_id = UUID(str(change.get("planId") or ""))
+            except (ValueError, TypeError):
+                logger.warning("plan_change_invalid_id", plan_id=str(change.get("planId")))
+                continue
+
+            action = str(change.get("action") or "update").lower()
+            updates: dict[str, Any] = {}
+            if action in status_map:
+                updates["status"] = status_map[action]
+            progress = change.get("progress")
+            if isinstance(progress, int) and not isinstance(progress, bool):
+                updates["progress"] = max(0, min(100, progress))
+            if not updates:
+                continue
+
+            applied = await plan_repo.update_plan_scoped(plan_id, character_id, **updates)
+            if not applied:
+                logger.warning("plan_change_target_not_found", plan_id=str(plan_id), character_id=str(character_id))
 
     async def _memorize(self, character_id: UUID, decision: DecisionResult, context: dict[str, Any]) -> None:
         """记忆沉淀
