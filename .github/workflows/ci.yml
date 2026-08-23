@@ -28,7 +28,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
       redis:
-        image: redis:7-alpine
+        image: redis:8-alpine
         ports:
           - 6379:6379
         options: >-
@@ -92,5 +92,7 @@ jobs:
         run: pnpm run lint
       - name: Type check
         run: pnpm run typecheck
+      - name: Unit tests
+        run: pnpm test -- --run
       - name: Build
         run: pnpm run build
