@@ -76,6 +76,7 @@ from src.scheduler.loops import (
     person_memory_compaction_loop,
     person_memory_heat_decay_loop,
     reconciliation_loop,
+    redis_health_loop,
 )
 from src.security.rate_limiter import RateLimiter
 from src.security.startup_checks import check_default_secrets
@@ -340,6 +341,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception as e:
         logger.error("reconciliation_loop_start_failed", error=str(e), exc_info=True)
 
+    # 5.65 启动 Redis 周期探活循环（连接状态 gauge + Streams 队列深度）
+    redis_health_task: asyncio.Task[None] | None = None
+    try:
+        redis_health_task = asyncio.create_task(redis_health_loop())
+        logger.info("redis_health_loop_started")
+    except Exception as e:
+        logger.error("redis_health_loop_start_failed", error=str(e), exc_info=True)
+
     # 5.6 启动时同步活跃角色数指标（避免重启后指标面板显示 0）
     try:
         from src.db.session import db as _db
@@ -472,6 +481,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         except asyncio.CancelledError:
             pass
 
+    # 取消 Redis 探活循环
+    if redis_health_task:
+        redis_health_task.cancel()
+        try:
+            await redis_health_task
+        except asyncio.CancelledError:
+            pass
+
     # 取消 Person Memory 主档压缩循环
     if pm_compact_task:
         pm_compact_task.cancel()
@@ -484,6 +501,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if world_engine:
         await world_engine.stop()
         logger.info("world_engine_stopped")
+
+    # 关闭 LLM HTTP 客户端（close 存在但此前未接入 shutdown，连接靠进程退出回收）
+    llm_client = runtime.get_llm()
+    if llm_client is not None:
+        await llm_client.close()
+        logger.info("llm_client_closed")
+
+    # 释放数据库连接池（进程退出兜底之外的显式回收）
+    await db.engine.dispose()
+    logger.info("db_engine_disposed")
 
     # 关闭 Redis 连接
     if redis:
