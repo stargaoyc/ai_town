@@ -27,13 +27,24 @@ from src.db.repositories import (
 from src.db.session import db
 from src.modules import RelationGraph
 from src.runtime import get_movement_system, get_redis, get_schedule_system
+from src.schemas.characters import (
+    ActionsOut,
+    CharacterDetailOut,
+    CharacterListOut,
+    NearbyOut,
+    PlansOut,
+    ReflectionsOut,
+    RelationsOut,
+    ScheduleOut,
+    StateHistoryOut,
+)
 
 logger = get_logger(__name__)
 
 router = APIRouter(prefix="/api/v1", tags=["characters"])
 
 
-@router.get("/characters")
+@router.get("/characters", response_model=CharacterListOut)
 async def list_characters(limit: int = 20, active_only: bool = False) -> dict[str, Any]:
     """获取角色列表
 
@@ -66,7 +77,7 @@ async def list_characters(limit: int = 20, active_only: bool = False) -> dict[st
     }
 
 
-@router.get("/characters/{character_id}")
+@router.get("/characters/{character_id}", response_model=CharacterDetailOut)
 async def get_character(character_id: str) -> dict[str, Any]:
     """获取角色详情
 
@@ -115,7 +126,7 @@ async def get_character(character_id: str) -> dict[str, Any]:
     }
 
 
-@router.get("/characters/{character_id}/reflections")
+@router.get("/characters/{character_id}/reflections", response_model=ReflectionsOut)
 async def get_reflections(character_id: str, limit: int = 10) -> dict[str, Any]:
     """获取角色反思记录
 
@@ -148,7 +159,7 @@ async def get_reflections(character_id: str, limit: int = 10) -> dict[str, Any]:
     }
 
 
-@router.get("/characters/{character_id}/plans")
+@router.get("/characters/{character_id}/plans", response_model=PlansOut)
 async def get_plans(character_id: str) -> dict[str, Any]:
     """获取角色进行中的计划
 
@@ -187,7 +198,7 @@ async def get_plans(character_id: str) -> dict[str, Any]:
     }
 
 
-@router.get("/characters/{character_id}/actions")
+@router.get("/characters/{character_id}/actions", response_model=ActionsOut)
 async def get_action_history(character_id: str, limit: int = 50) -> dict[str, Any]:
     """获取角色行为历史
 
@@ -282,7 +293,7 @@ async def move_character(character_id: str, to_scene: str, hour: int | None = No
     }
 
 
-@router.get("/characters/{character_id}/schedule")
+@router.get("/characters/{character_id}/schedule", response_model=ScheduleOut)
 async def get_character_schedule(character_id: str, hour: int | None = None) -> dict[str, Any]:
     """获取角色作息状态
 
@@ -332,7 +343,7 @@ async def get_character_schedule(character_id: str, hour: int | None = None) -> 
     }
 
 
-@router.get("/characters/{character_id}/relations")
+@router.get("/characters/{character_id}/relations", response_model=RelationsOut)
 async def get_character_relations(character_id: str) -> dict[str, Any]:
     """获取角色的所有关系"""
     redis = get_redis()
@@ -363,7 +374,7 @@ async def get_character_relations(character_id: str) -> dict[str, Any]:
     }
 
 
-@router.get("/characters/{character_id}/nearby")
+@router.get("/characters/{character_id}/nearby", response_model=NearbyOut)
 async def get_character_nearby(character_id: str) -> dict[str, Any]:
     """获取与该角色同场景的其他角色（多智能体交互可见性）
 
@@ -507,7 +518,7 @@ async def record_interaction(
     }
 
 
-@router.get("/characters/{character_id}/state-history")
+@router.get("/characters/{character_id}/state-history", response_model=StateHistoryOut)
 async def get_character_state_history(character_id: UUID, limit: int = 50) -> dict[str, Any]:
     """获取角色状态历史记录（用于状态图表）
 
