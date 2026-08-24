@@ -13,6 +13,7 @@
 """
 
 import asyncio
+import json
 import time
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -38,6 +39,7 @@ from src.db.repositories import (
     PlanRepository,
     ReflectionRepository,
     RelationRepository,
+    WorldEventRepository,
 )
 from src.db.session import db
 from src.llm import LLMClient, PromptTemplates
@@ -64,6 +66,35 @@ _ACTIVITY_LABELS = {
     "active": "活跃",
     "peak": "高峰",
 }
+
+
+def _schema_example(schema: dict[str, Any]) -> str:
+    """从决策 JSON Schema 生成输出格式示例（单一真相源，审查 P3）
+
+    decision.yaml 不再手写 JSON 骨架——schema 变更时示例自动同步。
+    """
+
+    def example(prop: dict[str, Any]) -> Any:
+        t = prop.get("type")
+        if t == "string":
+            desc = str(prop.get("description", "")).strip()
+            enum = prop.get("enum")
+            return f"<{enum[0]}|...>" if enum else f"<{desc}>" if desc else "<字符串>"
+        if t == "integer":
+            return 0
+        if t == "number":
+            return 0
+        if t == "boolean":
+            return False
+        if t == "array":
+            items = prop.get("items", {})
+            return [example(items)] if items else []
+        if t == "object":
+            return {k: example(v) for k, v in prop.get("properties", {}).items()}
+        return None
+
+    stub = {k: example(v) for k, v in schema.get("properties", {}).items()}
+    return json.dumps(stub, ensure_ascii=False)
 
 
 def _parse_world_hour(raw: str | None) -> int | None:
@@ -398,115 +429,129 @@ class CharacterTickEngine:
             )
 
         # 检索近期反思（高层认知）注入决策——认知产物必须回流上下文（审查 §五-P0）
+        # 反思/日记/传闻/关系/同场景角色均为纯读且相邻，合并为单会话
+        # （审查 §三坏味道 #5：此前每类数据独立开 session，往返开销随角色数放大）
         reflections_text = "暂无高层认知"
-        try:
-            async with db.session() as session:
-                ref_repo = ReflectionRepository(session)
-                refs = await ref_repo.get_by_character(character_id, limit=5)
-                if refs:
-                    reflections_text = "\n".join(f"- {r.content}" for r in refs)
-        except Exception as e:
-            logger.warning(
-                "reflections_load_failed_continue",
-                character_id=str(character_id),
-                error=str(e),
-            )
-
-        # 检索最近一篇日报注入决策——角色带着"今天经历过什么"的叙事做决策（审查 §五-P0）
         diary_text = "暂无日记"
-        try:
-            async with db.session() as session:
-                diary_repo = DiaryRepository(session)
-                latest_diary = await diary_repo.get_latest(character_id, period="day")
-                if latest_diary and latest_diary.content:
-                    diary_text = latest_diary.content[:300]
-        except Exception as e:
-            logger.warning(
-                "diary_load_failed_continue",
-                character_id=str(character_id),
-                error=str(e),
-            )
-
-        # 检索最近听说的传闻（群体动力学 B4：作为社交话题提示注入，
-        # 让角色在 chat_with 中自然提起听来的消息，而非只沉默存档）
         gossips_text = "暂无听说的消息"
-        try:
-            async with db.session() as session:
-                mem_repo = MemoryRepository(session)
-                gossips = await mem_repo.fetch_recent_gossip(character_id, hours=24, limit=2)
-                if gossips:
-                    gossips_text = "\n".join(f"- {g}" for g in gossips)
-        except Exception as e:
-            logger.warning(
-                "gossip_context_load_failed_continue",
-                character_id=str(character_id),
-                error=str(e),
-            )
-
-        # 加载角色全部出向关系（一次查询，供工具注入与同场景角色感知复用）
         relations_map: dict[str, int] = {}
         relation_types: dict[str, str] = {}
-        try:
-            async with db.session() as session:
-                rel_repo = RelationRepository(session)
-                rels = await rel_repo.get_relations(character_id)
-                relations_map = {str(r.target_id): r.strength for r in rels}
-                relation_types = {str(r.target_id): r.relationship_type for r in rels}
-        except Exception as e:
-            logger.warning(
-                "relations_load_failed_continue",
-                character_id=str(character_id),
-                error=str(e),
-            )
-
-        # 感知同场景其他角色（多智能体交互关键）
-        # 提供角色名、性格、当前动作、关系强度，供 LLM 决策是否发起社交
         nearby_characters: list[dict[str, Any]] = []
         current_location = state.get("location")
-        if current_location:
+        async with db.session() as session:
+            # 近期世界动态（事件中断重规划的感知面，审查 §4.3）：
+            # 天气/资源/节日类变化注入决策，提示 LLM 可用 planChanges 顺应调整
+            world_events_text = "暂无近期世界动态"
             try:
-                async with db.session() as session:
-                    char_repo = CharacterRepository(session)
-                    others = await char_repo.get_characters_by_location(
+                current_tick = int(str(world.get("tick_id", "0")) or 0)
+                if current_tick > 0:
+                    notable = await WorldEventRepository(session).get_recent_notable(current_tick)
+                    if notable:
+                        world_events_text = "\n".join(
+                            f"- [Tick {e.tick_id}] {e.event_type}: {str(e.payload)[:120]}" for e in notable
+                        )
+            except Exception as e:
+                await session.rollback()
+                logger.warning(
+                    "world_events_load_failed_continue",
+                    character_id=str(character_id),
+                    error=str(e),
+                )
+
+            try:
+                refs = await ReflectionRepository(session).get_by_character(character_id, limit=5)
+                if refs:
+                    reflections_text = "\n".join(f"- {r.content}" for r in refs)
+            except Exception as e:
+                await session.rollback()
+                logger.warning(
+                    "reflections_load_failed_continue",
+                    character_id=str(character_id),
+                    error=str(e),
+                )
+
+            # 检索最近一篇日报注入决策——角色带着"今天经历过什么"的叙事做决策（审查 §五-P0）
+            try:
+                latest_diary = await DiaryRepository(session).get_latest(character_id, period="day")
+                if latest_diary and latest_diary.content:
+                    diary_text = latest_diary.content[:300]
+            except Exception as e:
+                await session.rollback()
+                logger.warning(
+                    "diary_load_failed_continue",
+                    character_id=str(character_id),
+                    error=str(e),
+                )
+
+            # 检索最近听说的传闻（群体动力学 B4：作为社交话题提示注入，
+            # 让角色在 chat_with 中自然提起听来的消息，而非只沉默存档）
+            try:
+                gossips = await MemoryRepository(session).fetch_recent_gossip(character_id, hours=24, limit=2)
+                if gossips:
+                    gossips_text = "\n".join(f"- {g}" for g in gossips)
+            except Exception as e:
+                await session.rollback()
+                logger.warning(
+                    "gossip_context_load_failed_continue",
+                    character_id=str(character_id),
+                    error=str(e),
+                )
+
+            # 加载角色全部出向关系（一次查询，供工具注入与同场景角色感知复用）
+            try:
+                rels = await RelationRepository(session).get_relations(character_id)
+                relations_map = {str(r.target_id): r.strength for r in rels}
+                relation_types = {str(r.target_id): r.relationship_type for r in rels}
+            except Exception as e:
+                await session.rollback()
+                logger.warning(
+                    "relations_load_failed_continue",
+                    character_id=str(character_id),
+                    error=str(e),
+                )
+
+            # 感知同场景其他角色（多智能体交互关键）
+            # 提供角色名、性格、当前动作、关系强度，供 LLM 决策是否发起社交
+            if current_location:
+                try:
+                    others = await CharacterRepository(session).get_characters_by_location(
                         location=current_location,
                         exclude_id=character_id,
                     )
 
-                # 查询关系（批量读取，避免 N+1）
+                    # 关系信息直接复用上方一次性加载的出向关系，避免逐角色查询（N+1）
+                    for other_char, other_state in others:
+                        oid = str(other_char.id)
+                        rel_type = relation_types.get(oid, "stranger")
+                        rel_strength = relations_map.get(oid, 0)
 
-                # 关系信息直接复用上方一次性加载的出向关系，避免逐角色查询（N+1）
+                        personality = (other_char.traits or {}).get("personality", [])
+                        if isinstance(personality, list):
+                            personality_text = "、".join(personality)
+                        else:
+                            personality_text = str(personality)
 
-                for other_char, other_state in others:
-                    oid = str(other_char.id)
-                    rel_type = relation_types.get(oid, "stranger")
-                    rel_strength = relations_map.get(oid, 0)
-
-                    personality = (other_char.traits or {}).get("personality", [])
-                    if isinstance(personality, list):
-                        personality_text = "、".join(personality)
-                    else:
-                        personality_text = str(personality)
-
-                    nearby_characters.append(
-                        {
-                            "id": oid,
-                            "name": other_char.name,
-                            "personality": personality_text,
-                            "mood": other_state.mood,
-                            "relationship_type": rel_type,
-                            "strength": rel_strength,
-                            "current_action": (other_state.current_action or {}).get("action_name")
-                            if other_state.current_action
-                            else None,
-                        }
+                        nearby_characters.append(
+                            {
+                                "id": oid,
+                                "name": other_char.name,
+                                "personality": personality_text,
+                                "mood": other_state.mood,
+                                "relationship_type": rel_type,
+                                "strength": rel_strength,
+                                "current_action": (other_state.current_action or {}).get("action_name")
+                                if other_state.current_action
+                                else None,
+                            }
+                        )
+                except Exception as e:
+                    await session.rollback()
+                    logger.warning(
+                        "nearby_characters_query_failed_continue",
+                        character_id=str(character_id),
+                        location=current_location,
+                        error=str(e),
                     )
-            except Exception as e:
-                logger.warning(
-                    "nearby_characters_query_failed_continue",
-                    character_id=str(character_id),
-                    location=current_location,
-                    error=str(e),
-                )
 
         # 用户记忆摘要（按热度 top-N）：让陪伴关系影响镇内决策（审查 §4.4 断层）
         # 失败降级为占位文本，不阻断 Tick
@@ -529,6 +574,7 @@ class CharacterTickEngine:
             "reflections": reflections_text,
             "diary": diary_text,
             "recent_gossip": gossips_text,
+            "world_events": world_events_text,
             "plans": plans,
             "nearby_characters": nearby_characters,
             "relations": relations_map,
@@ -620,45 +666,7 @@ class CharacterTickEngine:
                 activities_text = "、".join(scene.activities) if scene.activities else "无"
                 scenes_text = f"{scene.name}（容量{scene.capacity}人，开放{open_hours}，可做：{activities_text}）"
 
-        # 渲染决策 Prompt
-        prompt = self.prompts.render(
-            "decision",
-            name=character.name,
-            personality=", ".join(character.traits.get("personality", [])) or "无",
-            backstory=character.backstory or "无",
-            location=state.get("location", "未知"),
-            energy=state.get("stamina", 50),
-            hunger=state.get("satiety", 50),
-            mood=state.get("mood", "平静"),
-            world_time=world.get("world_time", datetime.now(UTC).isoformat()),
-            weather=world.get("weather", "sunny"),
-            scenes=scenes_text,
-            schedule=schedule_text,
-            memories=memories_text,
-            reflections=context.get("reflections", "暂无高层认知"),
-            diary=context.get("diary", "暂无日记"),
-            gossips=context.get("recent_gossip", "暂无听说的消息"),
-            plans=plans_text,
-            candidates=candidates_text,
-            nearby_characters=nearby_text,
-            person_memory=context.get("known_users", "（暂无认识的用户）"),
-        )
-
-        # 追加工具信息到 Prompt
-        prompt += self.prompts.render("decision_tools", tools_text=tools_text)
-
-        # ReAct 模式：如果有前序工具调用结果，加入 Prompt 让 LLM 基于结果推理
-        if tool_observations:
-            obs_lines = []
-            for i, obs in enumerate(tool_observations, 1):
-                success_tag = "成功" if obs.get("success") else "失败"
-                result_str = str(obs.get("result", ""))[:800]
-                obs_lines.append(
-                    f"{i}. 调用 {obs['tool_name']}({obs.get('tool_args', {})}) [{success_tag}]\n   结果: {result_str}"
-                )
-            prompt += self.prompts.render("decision_react", observations=chr(10).join(obs_lines))
-
-        # 定义决策结果 schema
+        # 定义决策结果 schema（先于 Prompt 渲染：输出格式示例由 schema 派生，单一真相源）
         schema = {
             "type": "object",
             "properties": {
@@ -694,6 +702,46 @@ class CharacterTickEngine:
             },
             "required": ["action", "reason"],
         }
+
+        # 渲染决策 Prompt
+        prompt = self.prompts.render(
+            "decision",
+            name=character.name,
+            personality=", ".join(character.traits.get("personality", [])) or "无",
+            backstory=character.backstory or "无",
+            location=state.get("location", "未知"),
+            energy=state.get("stamina", 50),
+            hunger=state.get("satiety", 50),
+            mood=state.get("mood", "平静"),
+            world_time=world.get("world_time", datetime.now(UTC).isoformat()),
+            weather=world.get("weather", "sunny"),
+            scenes=scenes_text,
+            schedule=schedule_text,
+            memories=memories_text,
+            reflections=context.get("reflections", "暂无高层认知"),
+            diary=context.get("diary", "暂无日记"),
+            gossips=context.get("recent_gossip", "暂无听说的消息"),
+            world_events=context.get("world_events", "暂无近期世界动态"),
+            plans=plans_text,
+            candidates=candidates_text,
+            nearby_characters=nearby_text,
+            person_memory=context.get("known_users", "（暂无认识的用户）"),
+            output_json_example=_schema_example(schema),
+        )
+
+        # 追加工具信息到 Prompt
+        prompt += self.prompts.render("decision_tools", tools_text=tools_text)
+
+        # ReAct 模式：如果有前序工具调用结果，加入 Prompt 让 LLM 基于结果推理
+        if tool_observations:
+            obs_lines = []
+            for i, obs in enumerate(tool_observations, 1):
+                success_tag = "成功" if obs.get("success") else "失败"
+                result_str = str(obs.get("result", ""))[:800]
+                obs_lines.append(
+                    f"{i}. 调用 {obs['tool_name']}({obs.get('tool_args', {})}) [{success_tag}]\n   结果: {result_str}"
+                )
+            prompt += self.prompts.render("decision_react", observations=chr(10).join(obs_lines))
 
         # 调用 LLM
         result = await self.llm.structured_output(prompt, schema, model="chat")

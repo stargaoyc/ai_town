@@ -37,6 +37,9 @@ template: |
   [听说的消息]
   {gossips}
 
+  [近期世界动态]
+  {world_events}
+
   [记得的用户]
   {person_memory}
 
@@ -62,14 +65,18 @@ template: |
   [严格约束]
   - 行为必须符合[世界状态]中的时间和天气（如夜晚不会外出购物，雨天可能待在室内）
   - 行为必须符合角色人设和当前状态（精力低时倾向休息，饥饿时倾向就餐）
+  - [近期世界动态]若与你的计划冲突（如天气突变、场景关闭、资源短缺），顺应变化优先，
+    可用 planChanges 调整受影响的计划——计划服务于生活，而非相反
   - 不得编造[世界状态]中不存在的时间/天气/季节信息
   - 严格以世界状态中的事实为准，过往对话中的信息可能有误，两者冲突时以世界状态为准
   - reason 字段用自然语言简明说明为何选择该动作，不要使用 action_id 等工程概念
 
+  [决策示例]
+  {{"action": "chat_with", "reason": "小林看起来心情不错，正好想找她聊聊昨天书里的事", "params": {{"target_character_id": "0196..."}}, "duration": 20, "planChanges": [], "createPlanChanges": []}}
+  示例仅示意格式与语气：reason 要像真人的内心想法，不要出现 action_id、参数名等工程概念。
+
   [输出格式]
   输出纯 JSON:
-  {{ "action": "<action_id>", "reason": "<理由>", "params": {{...}}, "duration": <分钟>,
-     "planChanges": [{{ "planId": "<已有计划ID>", "action": "update|complete|abandon", "progress": <0-100> }}],
-     "createPlanChanges": [{{ "title": "<新计划标题>", "type": "long_term|short_term|daily", "priority": <1-5>, "deadline": "<ISO时间，可省略>" }}] }}
+  {output_json_example}
   planChanges 用于调整[当前计划]中已列出的计划；createPlanChanges 用于新建计划（最多 3 条，title 必填）。
   无相关变更时两个数组留空即可。
