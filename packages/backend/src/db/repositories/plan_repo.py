@@ -35,17 +35,32 @@ class PlanRepository(BaseRepository[Plan]):
         return plan
 
     async def get_active_plans(self, character_id: UUID) -> list[Plan]:
-        """获取角色进行中（status='active'）的计划"""
+        """获取角色进行中（status='active'）的计划
+
+        排序：优先级降序 -> 截止时间升序（无截止靠后）——
+        越紧急越靠前，注入决策 Prompt 时截断保留的是最要紧的计划。
+        """
         stmt = (
             select(Plan)
             .where(
                 Plan.character_id == character_id,
                 Plan.status == "active",
             )
-            .order_by(Plan.priority.desc())
+            .order_by(Plan.priority.desc(), Plan.deadline.asc().nulls_last())
         )
         result = await self.session.execute(stmt)
         return list(result.scalars())
+
+    async def create_plan(self, character_id: UUID, **fields: Any) -> Plan:
+        """创建角色计划（LLM 新建路径，character_id 服务端绑定防越权）
+
+        调用方负责先经 _normalize_plan_creates 归一化字段。
+        """
+        plan = Plan(character_id=character_id, **fields)
+        self.session.add(plan)
+        await self.session.flush()
+        logger.info("plan_created", character_id=str(character_id), type=fields.get("type"))
+        return plan
 
     async def update_plan(self, plan_id: UUID, **fields: Any) -> None:
         """更新计划字段（status/progress/priority 等）"""
