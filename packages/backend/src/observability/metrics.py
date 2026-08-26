@@ -163,6 +163,13 @@ EMBEDDING_BATCH_DURATION = Histogram(
     "Embedding 批处理耗时",
 )
 
+# === Embedding 实时维度探针===
+EMBEDDING_PROBE_TOTAL = Counter(
+    "ai_town_embedding_probe_total",
+    "Embedding 实时维度探针结果",
+    ["status"],  # status: ok / dimension_mismatch / unavailable
+)
+
 # === Redis Streams 队列深度（积压与死信可观测）===
 REDIS_STREAM_MESSAGES = Gauge(
     "ai_town_redis_stream_messages",
@@ -181,6 +188,14 @@ HTTP_REQUEST_TOTAL = Counter(
     "ai_town_http_request_total",
     "HTTP 请求总次数",
     ["method", "path", "status"],
+)
+
+# === 工具调用指标（单次工具执行有超时保护；以调用量计数，
+# outcome 区分 success/failed/timeout，timeout 用于监控挂死工具）===
+TOOL_CALL_TOTAL = Counter(
+    "ai_town_tool_call_total",
+    "工具调用总次数",
+    ["tool", "outcome"],  # tool: 全名; outcome: success/failed/timeout
 )
 
 # === Alertmanager 告警接收（告警经 webhook 回流后端，不再只进 UI）===

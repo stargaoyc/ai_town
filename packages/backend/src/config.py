@@ -49,6 +49,13 @@ class Settings(BaseSettings):
     # 与迁移 0005 的物理列 halfvec(2048) 对齐；改此值必须同步新迁移重建列与 HNSW 索引
     embedding_dim: int = 2048
 
+    # Embedding 实时维度探针：启动时对 MODEL_EMBEDDING 做一次真实调用，
+    # 校验其输出维度与 EMBEDDING_DIM 一致——静态 DDL 校验管不到「换模型后输出维度漂移」，
+    # 而错配会在向量写入时逐行失败并 5 次熔断、静默不可恢复。
+    # 语义：探针成功但维度错配 → fail-fast；探针调用失败（网络/上游不可达）→ 告警放行
+    # （boot 不硬依赖实时 API）。离线开发或本地无 embedding 服务时置 False 跳过
+    embedding_probe_enabled: bool = True
+
     # 世界历史保留（审查 §11.2：world_events/world_snapshots 此前无清理策略，长期运行持续增长）
     world_events_retention_days: int = 90
     world_snapshots_keep_latest: int = 3
@@ -137,6 +144,30 @@ class Settings(BaseSettings):
     memory_dedup_similarity_threshold: float = 0.95
     memory_dedup_window_hours: int = 24
 
+    # 记忆基础重要度：按 Action 类型定级，作为记忆写入的初始 importance，
+    # 直接参与「importance>=7 永久保留」的 retention 分级，故作为可调参数外置
+    action_base_importance: dict[str, int] = {
+        "wait": 2,
+        "rest": 3,
+        "sleep": 3,
+        "eat": 4,
+        "drink": 4,
+        "move": 4,
+        "go_out": 5,
+        "work": 6,
+        "study": 6,
+        "practice": 6,
+        "social": 5,
+        "chat": 5,
+        "play": 6,
+        "shop": 5,
+        "buy": 5,
+        "explore": 7,
+        "adventure": 8,
+    }
+    # 记忆重要度情绪加成：理由含情绪关键词时在该值基础上提升的分数（0 关闭）
+    action_emotion_importance_boost: int = 2
+
     # Plan 层级体系：当日计划滚动过期（创建超过 TTL 的 active daily 置 expired）
     daily_plan_ttl_hours: int = 24
 
@@ -172,6 +203,11 @@ class Settings(BaseSettings):
     # HNSW 检索参数（SET LOCAL 事务内生效；调大提升召回率、增加延迟）
     hnsw_ef_search: int = 100
 
+    # 混合检索候选池放大倍数：候选 LIMIT = top_k × 该值。混合公式只能
+    # 重排 HNSW 召回的候选——池越小召回上界越低、多样性越差（原 2× 仅 20 条候选）；
+    # 默认 4 在召回广度与检索延迟间取平衡
+    retrieval_candidate_multiplier: int = 4
+
     # Person Memory 两层结构：未压缩事实条目达到阈值后合并进主档
     person_memory_compact_threshold: int = 20
 
@@ -185,6 +221,18 @@ class Settings(BaseSettings):
     character_tick_seconds: int = 30
     character_max_concurrent: int = 10
     character_lock_ttl_seconds: int = 30
+
+    # 独处动作恢复社交能量：休息/睡觉/读书等独处活动列表，
+    # 执行时恢复 social_energy（上限 100），防资源永久为 0
+    solo_recovery_actions: frozenset[str] = frozenset({"relax", "sleep", "read_book"})
+    # 单次独处动作恢复的社交能量值
+    solo_recovery_social_energy_boost: int = 10
+
+    # Tools / ReAct 工具调用
+    # 单次工具执行超时（秒）：0 = 禁用超时。默认 60s 兜底——挂死工具（如外部 API
+    # 无响应）若任其执行会占死角色 Tick 的信号量槽位与分布式锁；工具均为本地
+    # async 函数，正常耗时远低于此值，视频生成已在调用方改为后台任务异步受理
+    tool_timeout_seconds: float = 60.0
 
     # 主动分享配置
     share_cooldown_seconds: int = 1800  # 分享冷却时间（秒），同一角色两次分享的最小间隔
@@ -201,6 +249,10 @@ class Settings(BaseSettings):
     gossip_window_hours: int = 24  # 源记忆与去重回窗（小时）；每好友每窗口最多传播 1 条
     gossip_max_per_tick: int = 1  # 单次 Tick 最多传播条数（控制记忆膨胀速率）
     gossip_relation_min: int = 20  # 好友关系强度门槛（传闻沿既有社交关系流动）
+
+    # 群体动力学·群活动：同场景临时小聚的总参与人数上限（含发起者），
+    # 控制单次群活动记忆写入与关系加固的规模
+    group_activity_participant_max: int = 4
 
     # 角色间多轮对话：每轮双方各生成一句，轮数上限 3（控制单次 chat_with 的 LLM 成本）
     chat_with_max_rounds: int = 2
