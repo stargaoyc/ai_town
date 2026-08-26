@@ -37,6 +37,7 @@ from src.db.repositories import (
     MessageRepository,
 )
 from src.llm import LLMClient, PromptTemplates
+from src.observability.langfuse_tracing import bind_chat_context, clear_chat_context
 from src.observability.tracing import trace_span
 from src.security.prompt_guard import PromptGuard
 
@@ -401,15 +402,22 @@ class MessageService:
             state=state,
             history=history,
             group_context=group_context,
+            user_message=content,
         )
 
         # 5. 调用 LLM 生成回复
-        reply_text, tokens, cost, error = await self._generate_reply(
-            character=character,
-            context=context,
-            history=history,
-            user_message=content,
-        )
+        # 会话上下文仅覆盖主生成段：Langfuse 靠 session_id 把同一会话的
+        # trace 归组，缺失时对话在 UI 中无法按用户回溯
+        bind_chat_context(session_id=str(conversation.id), user_id=user_id)
+        try:
+            reply_text, tokens, cost, error = await self._generate_reply(
+                character=character,
+                context=context,
+                history=history,
+                user_message=content,
+            )
+        finally:
+            clear_chat_context()
 
         # 6. 写入角色回复
         reply_msg = await self.message_repo.add(
@@ -489,6 +497,7 @@ class MessageService:
         state: CharacterState,
         history: list[Message],
         group_context: list[dict[str, str]] | None = None,
+        user_message: str | None = None,
     ) -> dict[str, Any]:
         """构造 LLM 上下文字段（供 chat.yaml 模板渲染使用）
 
@@ -544,7 +553,10 @@ class MessageService:
             from src.memory.person_memory_service import PersonMemoryService
 
             pm_service = PersonMemoryService(session_factory=db.session)
-            person_memory_text = await pm_service.get_relevant_context(character.id, conversation.user_id)
+            # 以当前消息为检索线索召回相关记忆条目
+            person_memory_text = await pm_service.get_relevant_context(
+                character.id, conversation.user_id, query_hint=user_message
+            )
         except Exception as e:
             logger.warning("person_memory_context_load_failed", error=str(e))
 
