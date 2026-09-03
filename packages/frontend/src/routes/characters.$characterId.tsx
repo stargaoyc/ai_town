@@ -63,7 +63,7 @@ function CharacterDetailPage() {
   );
   const { data: nearbyData } = useNearbyCharacters(characterId);
   const sendMessage = useSendMessage();
- // WS 实时通道优先，REST 仅作断连兜底
+  // WS 实时通道优先，REST 仅作断连兜底
   const chat = useChatSocket(characterId);
   const queryClient = useQueryClient();
   const [input, setInput] = useState("");

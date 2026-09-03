@@ -97,7 +97,7 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Lint with oxlint
         run: pnpm run lint
-      - name: Line limit guard
+      - name: Line limit guard 
         run: node scripts/check-loc.mjs
       - name: Type check
         run: pnpm run typecheck

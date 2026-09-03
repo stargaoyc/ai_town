@@ -74,7 +74,7 @@ export function useDashboardSocket() {
       if (disposed) return;
       const proto = window.location.protocol === "https:" ? "wss" : "ws";
       const url = `${proto}://${window.location.host}/ws/dashboard`;
- // token 经 Sec-WebSocket-Protocol 子协议传递（服务端约定
+      // token 经 Sec-WebSocket-Protocol 子协议传递（服务端约定
       // "bearer, <token>"），不再拼进 URL——访问日志/代理不会记录凭据
       ws = new WebSocket(url, ["bearer", token]);
 
