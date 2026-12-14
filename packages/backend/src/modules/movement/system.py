@@ -146,25 +146,22 @@ class MovementSystem:
 
         if not result.success:
             logger.warning(
-                "移动失败: %s %s->%s, 原因: %s",
-                character_id,
-                from_scene,
-                to_scene,
-                result.reason,
+                "character_move_failed",
+                character_id=character_id,
+                from_scene=from_scene,
+                to_scene=to_scene,
+                reason=result.reason,
             )
             return result
 
-        # 同场景无需更新
         if from_scene != to_scene:
-            # 移动记账单一入口：成员名单 + 在场计数缓存同步维护（与 Tick 路径一致）
             await self.scene_loader.record_movement(character_id, from_scene, to_scene)
-
             logger.info(
-                "角色 %s 从 %s 移动到 %s（耗时 %d 分钟）",
-                character_id,
-                from_scene,
-                to_scene,
-                result.total_minutes,
+                "character_moved",
+                character_id=character_id,
+                from_scene=from_scene,
+                to_scene=to_scene,
+                duration_minutes=result.total_minutes,
             )
 
         return result

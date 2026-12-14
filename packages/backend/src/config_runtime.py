@@ -1,15 +1,4 @@
-"""运行时配置 - 从 Redis 加载并校验的可热更新配置
-
-解决的问题：
-- 原方案用 `setattr(settings, key, value)` 绕过 Pydantic 校验
-- 类型映射在 `_RUNTIME_CONFIG_KEYS` 手动维护，与 Settings 类重复
-- 重置时用 `Settings()` 重新实例化，行为依赖 .env 文件状态
-
-改进方案：
-- 用 Pydantic BaseModel 定义所有可热更新配置项，类型自动校验
-- 从 Redis 加载时通过 model_validate 校验，无效值被拒绝
-- 同时写入 settings 对象（向后兼容，业务代码仍读 settings.xxx）
-"""
+"""运行时可热更新配置（Redis 持久化 + Pydantic 校验 + 跨副本事件广播）。"""
 
 from __future__ import annotations
 
@@ -84,12 +73,7 @@ class RuntimeConfig(BaseModel):
         return {k: v for k, v in self.model_dump().items() if v is not None}
 
     def apply_to_settings(self, settings_obj: Settings) -> None:
-        """将覆盖值同步到 settings 对象（向后兼容，业务代码仍读 settings.xxx）
-
-        仅同步显式覆盖的字段；None（未覆盖）保持 settings 自身默认值不动。
-        同步后调用各热更新项的组件侧应用器（P-7）：settings 只是配置载体，
-        日志、预算管理器等已构造的组件需要显式通知才会生效。
-        """
+        """将覆盖值同步到 settings 并通知已构造的运行期组件。"""
         for key, value in self.model_dump().items():
             if value is not None:
                 setattr(settings_obj, key, value)
@@ -97,7 +81,7 @@ class RuntimeConfig(BaseModel):
 
     @staticmethod
     def _apply_component(key: str, value: Any) -> None:
-        """把热更新值应用到已构造的组件（P-7 应用器注册表）"""
+        """将热更新配置应用至已构造组件。"""
         from src.observability.logging import setup_logging
 
         if key == "log_level":
@@ -139,7 +123,7 @@ async def load_runtime_config(redis: Redis) -> RuntimeConfig:
     """
     global _instance
 
-    # 从 Redis 读取覆盖值（C-4：区分首次启动与配置损坏）
+    # 从 Redis 读取覆盖值（区分首次启动与配置损坏）
     overrides: dict[str, Any] = {}
     override_keys: list[str] = []
     has_stored_config = False
@@ -222,12 +206,12 @@ async def update_runtime_config(
     overrides = new_config.to_overrides_dict()
     await redis.set(_CONFIG_OVERRIDES_KEY, json.dumps(overrides))
 
-    # 更新全局单例 + 同步到 settings
+    # 更新全局单例 + 同步到 settings + 广播其余副本刷新
     global _instance
     _instance = new_config
     new_config.apply_to_settings(settings)
+    await _broadcast_config_updated(redis, list(updates.keys()))
 
-    # 仅返回被更新的字段
     result = {k: v for k, v in merged.items() if k in updates}
     logger.info("runtime_config_updated", keys=list(result.keys()))
     return result
@@ -269,10 +253,22 @@ async def reset_runtime_config(
     overrides = new_config.to_overrides_dict()
     await redis.set(_CONFIG_OVERRIDES_KEY, json.dumps(overrides))
 
-    # 更新全局单例 + 恢复 settings 属性为原始默认值
+    # 更新全局单例 + 恢复 settings 属性 + 广播其余副本刷新
     global _instance
     _instance = new_config
     setattr(settings, key, default_val)
+    await _broadcast_config_updated(redis, [key])
 
     logger.info("runtime_config_reset", key=key, value=default_val)
     return default_val
+
+
+async def _broadcast_config_updated(redis: Redis, keys: list[str]) -> None:
+    """向其余 API/Worker 副本广播配置变更事件；发布失败仅记告警不阻断写入。"""
+    from src.runtime import RUNTIME_INSTANCE_ID
+
+    payload = json.dumps({"origin": RUNTIME_INSTANCE_ID, "keys": keys}, ensure_ascii=False)
+    try:
+        await redis.publish("aitown:events:config.updated", payload)
+    except Exception as exc:
+        logger.warning("runtime_config_broadcast_failed", error=str(exc))

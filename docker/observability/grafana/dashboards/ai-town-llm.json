@@ -21,7 +21,7 @@
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
       "targets": [
-        {"expr": "sum(increase(ai_town_llm_cost_total_usd[$__range]))", "legendFormat": "累计成本（区间）", "refId": "A"}
+        {"expr": "sum(increase(ai_town_llm_cost_total_usd_total[$__range]))", "legendFormat": "累计成本（区间）", "refId": "A"}
       ],
       "fieldConfig": {"defaults": {"unit": "currencyUSD"}, "overrides": []}
     },
@@ -29,17 +29,31 @@
       "title": "Token 消耗速率 (tokens/min, by model+type)",
       "type": "timeseries",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 8},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
       "targets": [
         {"expr": "sum(rate(ai_town_llm_tokens_total[1m])) by (model, type) * 60", "legendFormat": "{{model}} {{type}}", "refId": "A"}
       ],
       "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}
     },
     {
+      "title": "Prompt Prefix Cache 命中率 (%)",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+      "targets": [
+        {
+          "expr": "sum(rate(ai_town_llm_prompt_cache_tokens_total{kind=\"cached\"}[5m])) by (model) / clamp_min(sum(rate(ai_town_llm_prompt_cache_tokens_total[5m])) by (model), 1e-6) * 100",
+          "legendFormat": "{{model}} cache hit %",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100}, "overrides": []}
+    },
+    {
       "title": "LLM 调用延迟分布 (by model)",
       "type": "timeseries",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 16},
+      "gridPos": {"h": 8, "w": 16, "x": 0, "y": 16},
       "targets": [
         {"expr": "histogram_quantile(0.50, sum(rate(ai_town_llm_call_duration_seconds_bucket[5m])) by (le, model))", "legendFormat": "{{model}} p50", "refId": "A"},
         {"expr": "histogram_quantile(0.95, sum(rate(ai_town_llm_call_duration_seconds_bucket[5m])) by (le, model))", "legendFormat": "{{model}} p95", "refId": "B"},
@@ -48,11 +62,29 @@
       "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []}
     },
     {
+      "title": "按能力隔离熔断器状态 (0=CLOSED, 1=HALF_OPEN, 2=OPEN)",
+      "type": "stat",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 16},
+      "targets": [
+        {"expr": "max by (capability) (ai_town_circuit_breaker_state)", "legendFormat": "{{capability}}", "refId": "A"}
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {"options": {"0": {"text": "CLOSED", "color": "green"}, "1": {"text": "HALF_OPEN", "color": "yellow"}, "2": {"text": "OPEN", "color": "red"}}, "type": "value"}
+          ],
+          "unit": "none"
+        },
+        "overrides": []
+      }
+    },
+    {
       "title": "LLM 错误率 (%)",
       "type": "stat",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "gridPos": {"h": 4, "w": 6, "x": 0, "y": 24},
-      "targets": [{"expr": "sum(rate(ai_town_llm_call_total{status=\"failed\"}[5m])) / sum(rate(ai_town_llm_call_total[5m])) * 100", "refId": "A"}],
+      "targets": [{"expr": "sum(rate(ai_town_llm_call_total{status=\"failed\"}[5m])) / clamp_min(sum(rate(ai_town_llm_call_total[5m])), 1e-6) * 100", "refId": "A"}],
       "fieldConfig": {"defaults": {"unit": "percent", "thresholds": {"mode": "absolute", "steps": [{"color": "green"}, {"color": "yellow", "value": 5}, {"color": "red", "value": 15}]}}, "overrides": []}
     },
     {
@@ -72,6 +104,6 @@
   "timezone": "browser",
   "title": "AI Town - LLM Monitor",
   "uid": "ai-town-llm",
-  "version": 1,
+  "version": 2,
   "weekStart": ""
 }

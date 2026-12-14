@@ -22,14 +22,27 @@ logger = get_logger(__name__)
 
 
 class ReflectionService:
-    """反思服务（批次主题反思 + 跨期元反思）"""
+    """反思服务（批次主题反思 + 跨期元反思）。"""
 
-    # 阈值全部下沉 settings（config.py reflection_*），支持部署级调参
-    REFLECTION_THRESHOLD = settings.reflection_threshold
-    REFLECTION_POOL_SIZE = settings.reflection_pool_size
-    META_REFLECTION_MIN_TOTAL = settings.meta_reflection_min_total
-    META_REFLECTION_COOLDOWN_DAYS = settings.meta_reflection_cooldown_days
-    META_SOURCE_LIMIT = settings.meta_source_limit
+    @property
+    def REFLECTION_THRESHOLD(self) -> int:
+        return settings.reflection_threshold
+
+    @property
+    def REFLECTION_POOL_SIZE(self) -> int:
+        return settings.reflection_pool_size
+
+    @property
+    def META_REFLECTION_MIN_TOTAL(self) -> int:
+        return settings.meta_reflection_min_total
+
+    @property
+    def META_REFLECTION_COOLDOWN_DAYS(self) -> int:
+        return settings.meta_reflection_cooldown_days
+
+    @property
+    def META_SOURCE_LIMIT(self) -> int:
+        return settings.meta_source_limit
 
     def __init__(
         self,
@@ -46,15 +59,7 @@ class ReflectionService:
         self._redis = redis
 
     async def check_and_reflect_if_major(self, character_id: UUID, importance: int) -> bool:
-        """重大事件即时反思（F1）
-
-        单条记忆重要性达到阈值且冷却期外时，直接触发一次批次反思——
-        弥补「仅数量触发」的滞后：关系破裂/初遇/重大变故不应等攒够 20 条。
-
-        冷却以 Redis key 实现（多实例共享），默认 300s 每角色，防 LLM 风暴。
-        Returns:
-            是否触发了反思
-        """
+        """重大事件即时反思：单条记忆达到阈值且在冷却期外时直接触发批次反思。"""
         if importance < settings.reflection_major_importance or self._redis is None:
             return False
         cooldown_key = f"char:{character_id}:reflect:major"

@@ -77,7 +77,7 @@ async def auth_dependency(request: Request) -> dict[str, Any]:
     # 2. 检查 X-API-Key
     api_key = request.headers.get("X-API-Key")
     if api_key:
-        user_info = _validate_api_key(api_key)
+        user_info = await _validate_api_key_async(api_key)
         if user_info is not None:
             return {
                 "user_id": str(user_info["user_id"]),
@@ -96,25 +96,22 @@ async def auth_dependency(request: Request) -> dict[str, Any]:
 
 
 def _validate_api_key(key: str) -> dict[str, Any] | None:
-    """校验 API Key - 同时检查静态配置与动态生成的 Key
-
-    Args:
-        key: API Key 字符串
-
-    Returns:
-        user info dict（含 user_id 与 role）或 None
-    """
-    # 1. 静态配置的 API Key（settings.api_key）
-    # 使用 compare_digest 防止时序攻击
+    """同步校验 API Key（静态配置 + 本地内存动态 Key）。"""
     if settings.api_key and secrets.compare_digest(key, settings.api_key):
         return {
             "user_id": "static",
             "role": settings.api_key_role,
             "created_at": None,
         }
-
-    # 2. 动态生成的 API Key（APIKeyManager）
     return api_key_manager.validate_key(key)
+
+
+async def _validate_api_key_async(key: str) -> dict[str, Any] | None:
+    """异步校验 API Key（静态配置 + 本地内存 + Redis 多副本共享 Key）。"""
+    local = _validate_api_key(key)
+    if local is not None:
+        return local
+    return await api_key_manager.validate_key_async(key)
 
 
 # auth_dependency 的别名
@@ -210,7 +207,7 @@ class AuthMiddleware:
                 authenticated = True
             except Exception:
                 pass
-        elif api_key_header and _validate_api_key(api_key_header):
+        if not authenticated and api_key_header and await _validate_api_key_async(api_key_header):
             authenticated = True
 
         if not authenticated:

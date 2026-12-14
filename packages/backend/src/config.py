@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     embedding_model_url: str | None = None
     llm_timeout: int = 30
     llm_max_retries: int = 2
+    # 离线零 Key 演示模式：开启后跳过真实上游 API，返回确定性模拟响应与向量
+    llm_mock_enabled: bool = False
 
     media_video_poll_interval: int = 5
     media_video_max_polls: int = 120
@@ -64,6 +66,7 @@ class Settings(BaseSettings):
     person_memory_entry_retention_days: int = 180  # 仅清理已压缩条目
     archive_episode_retention_days: int = 365
     plans_retention_days: int = 90
+    outbox_events_retention_days: int = 7
     retention_delete_batch_size: int = 5000
 
     # Observability
@@ -168,7 +171,7 @@ class Settings(BaseSettings):
     reflection_major_importance: int = 9  # 单条记忆达到该重要性即时触发反思（F1）
     reflection_major_cooldown_seconds: int = 300  # 重大事件反思的每角色冷却（防 LLM 风暴）
 
-    # 结构化相遇（G1）：空闲时概率触发与同场景角色闲聊
+    # 结构化相遇：空闲时按概率触发与同场景角色闲聊
     social_encounter_enabled: bool = True
     social_encounter_probability: float = 0.25  # 每次空闲 Tick 触发闲聊的概率
     social_encounter_cooldown_seconds: int = 600  # 每角色相遇冷却（避免连续闲聊刷屏）
@@ -227,6 +230,8 @@ class Settings(BaseSettings):
     run_background_workers: bool = True
     simulation_shard_index: int = 0
     simulation_shard_total: int = 1
+    # 独立 Worker 进程暴露 Prometheus /metrics 的端口（0 = 禁用）
+    worker_metrics_port: int = 8001
     system1_enabled: bool = True
     action_duration_guard_enabled: bool = True
 
@@ -297,8 +302,7 @@ class Settings(BaseSettings):
     # 单群/单私聊每分钟入站消息上限：洪泛会逐条触发 judge+reply 两次 LLM
     # 调用打爆预算；超限静默丢弃。0=禁用
     onebot_rate_limit_per_minute: int = 20
-    # OneBot 事件流长度上限（ H3：Streams 必须配 maxlen，否则已处理条目与
-    # 死信永久累积；XDEL 只删单条，历史长度仍需上限收敛）
+    # OneBot 事件流长度上限（Streams 近似裁剪，防止历史条目无限累积）
     onebot_stream_maxlen: int = 10_000
     # 同一会话两条出站消息的最小间隔毫秒：降低 QQ 风控触发概率。0=禁用
     onebot_send_min_interval_ms: int = 1000

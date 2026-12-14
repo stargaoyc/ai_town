@@ -10,6 +10,10 @@ main.py 的 lifespan 初始化后通过 set_* 方法写入，其他模块通过 
 """
 
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
+
+# 当前进程唯一实例标识，用于跨进程事件广播的本机自环去重
+RUNTIME_INSTANCE_ID = uuid4().hex
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable

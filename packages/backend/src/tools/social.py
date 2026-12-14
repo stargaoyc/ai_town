@@ -302,8 +302,10 @@ async def give_gift(
         "character_id": character_id,
         "target_id": target_id,
         "item_id": item_id,
+        "item_name": gift.name,
         "relation_strength_delta": relation_strength_delta,
         "inventory_delta": inventory_delta,
+        "recipient_inventory_delta": {item_id: 1},
         "new_relation_strength": new_relation_strength,
         "error": None,
     }
@@ -321,7 +323,7 @@ async def invite_date(
     校验：关系强度 >= 40（friend 以上）、目标场景适合约会
     根据当前情绪和关系强度计算成功率，返回是否成功及好感度增量。
 
-    约会场景白名单：cafe, park, cinema, restaurant, beach
+    约会场景白名单：cafe, park, coast, shrine, shopping_street, plaza
 
     成功率计算：
     - base_success_rate = 0.3 + (relation_strength - 40) * 0.01

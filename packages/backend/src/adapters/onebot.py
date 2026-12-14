@@ -68,17 +68,15 @@ MAX_SEGMENT_LENGTH = 500
 SEGMENT_SEND_INTERVAL = 0.6
 # 回复去重键 TTL（秒）：与原实现一致，防止 OneBot 实现重发同一事件导致重复回复
 _REPLY_DEDUP_TTL_SECONDS = 600
-# 出站帧发送超时（秒，M17）：半开连接的 send_text 会永久阻塞，必须限时后
-# 走跨连接 failover / 驱逐。config.py 本轮禁改，先以模块常量落地。
+# 出站帧发送超时（秒），防止半开连接阻塞发送协程
 _SEND_TIMEOUT_SECONDS = 10.0
 
 # 群共享上下文环容量与过期
 _GROUP_CONTEXT_MAX_MESSAGES = 20
 _GROUP_CONTEXT_TTL_SECONDS = 24 * 3600
-# 入站限流固定窗口宽度（秒）：窗口与 onebot_rate_limit_per_minute 配套
+# 入站限流固定窗口宽度（秒）
 _RATE_LIMIT_WINDOW_SECONDS = 60
-# 心跳新鲜度阈值（秒，M17）：约 2 倍常见 OneBot 心跳间隔（30s）。超过该时长
-# 未收到心跳的连接在选择发送目标时排到新鲜连接之后。
+# 心跳新鲜度阈值（秒）：约 2 倍常见 OneBot 心跳间隔（30s），发送时优先选择新鲜连接
 _HEARTBEAT_FRESH_SECONDS = 60.0
 # 心跳过期扫描间隔（秒）：驱逐检查的轮询周期，约半个常见心跳间隔
 _HEARTBEAT_EVICTION_SCAN_INTERVAL = 15.0
@@ -514,8 +512,7 @@ class OneBotAdapter:
         # 活跃连接集合，用于广播和主动回复
         # 注意：OneBot 实现通常只有 1 个连接，这里保留 set 以支持多实例
         self._connections: set[WebSocket] = set()
-        # 连接附属信息（M14/M17）：键与 _connections 同生命周期，_unregister/_evict
-        # 同步清理。心跳/账号由元事件携带，连接建立初期合法地为空。
+        # 连接附属元数据（心跳时间与账号归属），与 _connections 同步维护
         self._last_heartbeat: dict[WebSocket, float] = {}
         self._conn_self_id: dict[WebSocket, str] = {}
         self._lock = asyncio.Lock()
@@ -566,11 +563,7 @@ class OneBotAdapter:
                 queue = EventQueue(redis_client)
 
                 async def _replay(ev: dict[str, Any]) -> None:
-                    # 每条事件按其 self_id 选同账号连接（M14：多账号部署下若绑
-                    # 任意连接，重放的回复会从错误 QQ 号发出）；无匹配账号时退回
-                    # 任意活跃连接，单账号部署行为不变。
-                    # 无可用连接必须抛错：静默返回会让 recover_drain 把条目
-                    # XDEL 掉而回复未发出。
+                    # 优先选择同账号（self_id）连接，单账号场景退回任意活跃连接
                     ws = await self._ws_for_self_id(ev.get("self_id")) or await self._any_ws()
                     if ws is None:
                         raise RuntimeError("onebot_replay_no_connection")
@@ -751,10 +744,7 @@ class OneBotAdapter:
                     logger.warning("onebot_event_not_dict", event=event)
                     continue
 
-                # M12：send-action 的 retcode 响应不是事件帧。此前落入
-                # unknown_event 分支被吞掉，QQ 层发送失败完全不可观测，
-                # push_share 的 failover 也只能对 ws 级错误生效。
-                # 按 echo 关联单次动作时延与成败计数。
+                # 动作回执帧按 echo 关联单次发送时延与成败计数，不落入未知事件分支
                 action_resp = _parse_action_response(event)
                 if action_resp is not None:
                     self._record_action_response(action_resp)
@@ -952,8 +942,7 @@ class OneBotAdapter:
             logger.info("onebot_empty_message_skipped", user_id=user_id, group_id=group_id)
             return
 
-        # H5：排除机器人自身的消息。回显实现或第二个关键词机器人
-        # 会与本角色互相触发回复形成乒乓死循环（问候层无概率闸门，必然互答）
+        # 忽略机器人自身回显消息，避免与其他机器人形成互答死循环
         if user_id is not None and str(user_id) == self_id:
             logger.debug("onebot_self_message_skipped", self_id=self_id, group_id=group_id)
             return
@@ -1106,9 +1095,7 @@ class OneBotAdapter:
             logger.warning("onebot_empty_reply", user_id=internal_user_id)
             return
 
-        # H4：去重认领放在「回复文本已生成、即将发送」处。群聊智能回复
-        # 与私聊两条路径在此汇合，单点认领同时覆盖两者；若在处理开始就 SETNX，
-        # 进程在生成与发送之间崩溃会把消息永久锁死（重放被去重挡住而回复未发出）。
+        # 在回复生成完成、即将发送前认领去重槽位，缩小崩溃锁死窗口
         if message_id:
             claimed = await self._claim_reply_slot(self_id, character_id, message_id)
             if not claimed:
@@ -1193,11 +1180,7 @@ class OneBotAdapter:
         return allowed
 
     async def _handle_meta_event(self, event: dict[str, Any], onebot_ws: WebSocket) -> None:
-        """处理 OneBot 元事件（心跳 / 生命周期）
-
-        兼容 OneBot v12 (detail_type) 和 OneBot 11 (meta_event_type)。
-        心跳时间戳与 self_id 归属在此记录（M14/M17），供连接选择与新鲜度判定使用。
-        """
+        """处理 OneBot 元事件（心跳 / 生命周期），记录连接心跳时间与账号归属。"""
         detail_type = event.get("detail_type") or event.get("meta_event_type")
 
         # v11/v12 的元事件均携带 self_id：记录连接的账号归属，供按账号路由
@@ -1468,9 +1451,7 @@ class OneBotAdapter:
         chat_key = f"g:{group_id}" if is_group else f"u:{user_id}"
         await self._pace_outbound(chat_key)
 
-        # M13/M17：优先原连接，发送失败（已关闭/超时）降级到其余活跃连接。
-        # 全部候选失败时向上抛出——回复槽位释放、push_share 的多连接轮询与
-        # 错误提示路径都依赖异常感知彻底失败（H4 契约）。
+        # 优先经原连接发送，连接关闭或超时时降级到其余活跃连接；全部失败向上抛出
         await self._send_with_failover(onebot_ws, lambda: action)
         logger.info(
             "onebot_message_sent",
@@ -1518,7 +1499,7 @@ class OneBotAdapter:
         raise last_error
 
     async def _send_json(self, onebot_ws: WebSocket, payload: dict[str, Any]) -> None:
-        """带超时的出站帧发送（M17：半开连接的 send_text 可能无限阻塞）"""
+        """带超时的出站帧发送，避免半开连接永久阻塞。"""
         await asyncio.wait_for(
             onebot_ws.send_text(json.dumps(payload, ensure_ascii=False)),
             timeout=_SEND_TIMEOUT_SECONDS,

@@ -1,7 +1,4 @@
-"""Action 域服务：Action 注册表查询编排（P-2：api/actions.py 内联编排下沉）
-
-将 registry 查询 + 响应序列化从路由层下沉。无 HTTP 概念。
-"""
+"""Action 域服务：封装 ActionRegistry 查询与序列化。"""
 
 from __future__ import annotations
 

@@ -1,18 +1,8 @@
-"""Redis vs PG 状态对账
+"""PG → Redis 单向状态缓存对账与场景占用自愈。
 
-Redis 是实时状态真相源，PG 是镜像。双写路径上的任何一环失败都会造成
-两库分叉（A-2），启动回灌（rehydration.py）只覆盖「Redis 键整体缺失」，
-对运行期静默漂移无能为力。
-
-本模块定期 diff 两库并自动修复：
-1. Redis 键缺失 → 从 PG 回灌（pg_to_redis）
-2. 数值/位置字段漂移 → 版本感知仲裁修复（方向见 run_reconciliation）
-3. 场景占用漂移 → 以 PG location 重算计数修正 visitors
-4. 优先队列：tick 双写失败路径写入 reconcile:prioritize，
-   每轮先处理队列内角色再全量扫描
-
-漂移判定只针对 Tick 链路真正双写的字段；current_action 自起纳入
-对账（dict 比较）——中途崩溃残留的陈旧动作由下轮对账收敛。
+PostgreSQL (`character_states`) 是角色状态的单一事实真相源，Redis (`char:{id}:state`)
+仅承担低延迟热缓存职责。当缓存键缺失或字段漂移时，本模块严格以 PG 权威行单向刷新
+Redis（`pg_to_redis`），绝不反向用陈旧缓存覆写 PostgreSQL。
 """
 
 from __future__ import annotations
@@ -54,13 +44,8 @@ _INT_FIELDS = frozenset({"stamina", "satiety", "money", "phone_battery", "social
 # 复合字段集合（PG JSONB 列；dict 语义比较）
 _JSON_FIELDS = frozenset({"inventory", "current_action"})
 
-# tick 双写失败时的优先修复队列：SADD 幂等，对账每轮先 SPOP 排空
+# 写缓存失败时的优先修复队列：SADD 幂等，每轮对账先排空
 _PRIORITIZE_KEY = "reconcile:prioritize"
-
-# 旁路临界区 TTL 统一取自 locks.SHORT_CRITICAL_SECTION_TTL（单一真相源）
-
-# 基线版本键 TTL（7 天，远长于 600s 对账周期），防止已删角色键残留
-_VER_KEY_TTL = 7 * 24 * 3600
 
 
 async def request_character_repair(redis: Redis, character_id: Any) -> None:
@@ -117,15 +102,16 @@ def _expected_occupancy(rows: list[tuple[Character, CharacterState]]) -> dict[st
 
 
 async def _reconcile_scene_visitors(redis: Redis, rows: list[tuple[Character, CharacterState]]) -> int:
-    """校验并修复 world:scene:visitors 与 PG location 的漂移
-
-    Returns:
-        修复的场景数
-    """
+    """按 PG location 单向校准 `world:scene:visitors`、`current_count` 与 `scene:{id}:characters`。"""
     from src.modules.town.loader import SceneLoader
     from src.observability.metrics import RECONCILE_DRIFT_TOTAL, RECONCILE_REPAIR_TOTAL
 
     expected = _expected_occupancy(rows)
+    expected_members: dict[str, set[str]] = {}
+    for character, pg_state in rows:
+        if pg_state.location:
+            expected_members.setdefault(pg_state.location, set()).add(str(character.id))
+
     raw = await redis.hgetall(SceneLoader.VISITORS_KEY)
     actual: dict[str, int] = {}
     for scene_id, count_raw in raw.items():
@@ -137,51 +123,50 @@ async def _reconcile_scene_visitors(redis: Redis, rows: list[tuple[Character, Ch
 
     drifted = {sid: cnt for sid, cnt in expected.items() if actual.get(sid, 0) != cnt}
     stale = [sid for sid in actual if sid not in expected and actual[sid] != 0]
-    if not drifted and not stale:
+
+    # 额外检查活跃场景的成员 Set 是否与 PG 一致（地图页 characters_present 数据源）
+    member_drifted: set[str] = set()
+    for sid in set(expected_members) | set(actual):
+        chars_key = SceneLoader.SCENE_CHARACTERS_KEY.format(scene_id=sid)
+        raw_members = await redis.smembers(chars_key)
+        actual_set = {m.decode("utf-8") if isinstance(m, bytes | bytearray) else str(m) for m in (raw_members or ())}
+        if actual_set != expected_members.get(sid, set()):
+            member_drifted.add(sid)
+
+    all_dirty = set(drifted) | set(stale) | member_drifted
+    if not all_dirty:
         return 0
 
     pipe = redis.pipeline(transaction=False)
-    for sid in set(drifted) | set(stale):
-        target = drifted.get(sid, 0)
+    for sid in all_dirty:
+        target = expected.get(sid, 0)
         state_key = SceneLoader.SCENE_STATE_KEY.format(scene_id=sid)
+        chars_key = SceneLoader.SCENE_CHARACTERS_KEY.format(scene_id=sid)
         if target:
             pipe.hset(SceneLoader.VISITORS_KEY, sid, str(target))
         else:
             pipe.hdel(SceneLoader.VISITORS_KEY, sid)
-        # 同步修复 scene:{id}:state.current_count，确保 MovementSystem 容量准入口径一致
         pipe.hset(state_key, "current_count", str(target))
+        pipe.delete(chars_key)
+        members = expected_members.get(sid)
+        if members:
+            pipe.sadd(chars_key, *sorted(members))
     await pipe.execute()
 
     RECONCILE_DRIFT_TOTAL.labels(kind="scene_visitors").inc()
     RECONCILE_REPAIR_TOTAL.labels(direction="pg_to_redis").inc()
-    logger.warning("reconcile_scene_visitors_repaired", scenes=sorted(set(drifted) | set(stale)))
-    return len(set(drifted) | set(stale))
+    logger.warning("reconcile_scene_visitors_repaired", scenes=sorted(all_dirty))
+    return len(all_dirty)
 
 
 async def run_reconciliation(redis: Redis, session_factory: SessionFactory) -> dict[str, int]:
-    """执行一轮全量对账，返回统计计数。
+    """执行一轮 PG → Redis 单向缓存对账，返回统计计数。
 
-    修复方向：
-    - Redis 键缺失 → 整键从 PG 回灌（pg_to_redis）
-    - 字段值漂移 → 版本感知仲裁：
-        * PG version 相对上次对账基线有前进（说明 Tick/API 刚写过 PG）
-          → 本次以 PG 为准修正 Redis（pg_to_redis），避免把刚写入的合法
-            变更回滚成陈旧的 Redis 值；
-        * 基线未变（漂移来自绕过双写的路径）→ 以 Redis 为准修正 PG。
-      每轮处理完记录基线 `char:{id}:rec_ver`。
-    - 场景占用漂移 → 以 PG location 重算修正 visitors 计数
-
-    每角色的 exists/hgetall/get 三次往返合并进 pipeline；
-    每轮先排空 reconcile:prioritize 优先队列。
-
-    Args:
-        redis: Redis 客户端（decode_responses=True）
-        session_factory: 会话上下文工厂；生产传 db.session，
-            测试注入受管 session 以参与调用方事务
-
-    由 main.py 后台循环周期性调用。
+    修复方向统一为 `pg_to_redis`：
+    - Redis 键缺失 → 从 PG 整键回灌
+    - 字段值漂移 → 持有角色 Tick 锁并复核 PG version 后经 fencing CAS 刷新 Redis
+    - 场景占用漂移 → 以 PG location 重算并同步修复 visitors 与 current_count
     """
-    from src.core.state_codec import decode_state_value as _decode  # 局部别名，保持导入集中
     from src.observability.metrics import RECONCILE_DRIFT_TOTAL, RECONCILE_REPAIR_TOTAL
 
     stats = {"missing_keys": 0, "value_drift": 0, "repairs": 0}
@@ -190,7 +175,6 @@ async def run_reconciliation(redis: Redis, session_factory: SessionFactory) -> d
         rows = (await session.execute(select(Character, CharacterState).join(CharacterState))).unique().all()
         by_id = {character.id: (character, pg_state) for character, pg_state in rows}
 
-        # 优先队列排空——双写失败的角色不等全量周期
         prioritized: list[str] = []
         while True:
             cid_raw = await redis.spop(_PRIORITIZE_KEY)
@@ -219,17 +203,13 @@ async def run_reconciliation(redis: Redis, session_factory: SessionFactory) -> d
 
         for character, pg_state in ordered:
             key = f"char:{character.id}:state"
-            ver_key = f"char:{character.id}:rec_ver"
-            # exists + hgetall + get 合并为一次 pipeline 往返
             pipe = redis.pipeline(transaction=False)
             pipe.exists(key)
             pipe.hgetall(key)
-            pipe.get(ver_key)
-            exists, raw_hash, rec_ver_raw = await pipe.execute()
+            exists, raw_hash = await pipe.execute()
 
             if not exists:
                 await restore_character_to_redis(redis, pg_state)
-                await redis.set(ver_key, pg_state.version, ex=_VER_KEY_TTL)
                 stats["missing_keys"] += 1
                 stats["repairs"] += 1
                 RECONCILE_DRIFT_TOTAL.labels(kind="missing_key").inc()
@@ -239,115 +219,51 @@ async def run_reconciliation(redis: Redis, session_factory: SessionFactory) -> d
 
             drift = collect_drift(pg_state, raw_hash)
             if not drift:
-                # 无漂移也要推进基线：rec_ver 语义是「上次对账时 PG version」，
-                # 否则 pg_advanced 仲裁缺少起点，后的 PG 写入永远无法
-                # 被判定为「前进」（集成测试首次运行暴露，此前该路径
-                # 因 conftest 探测缺陷从未真正执行）
-                if rec_ver_raw is None:
-                    await redis.set(ver_key, pg_state.version, ex=_VER_KEY_TTL)
                 continue
 
-            # 版本感知仲裁：PG 在上次对账后发生过写入 → PG 更可信，
-            # 反向把 PG 镜像推回 Redis，而不是用陈旧 Redis 覆盖新写入。
-            # 首次对账无基线：无法判定新旧，维持「Redis 为准」的默认方向。
-            if rec_ver_raw is None:
-                pg_advanced = False
-                rec_ver = 0
-            else:
-                try:
-                    rec_ver = int(rec_ver_raw)
-                except (TypeError, ValueError):
-                    rec_ver = 0
-                pg_advanced = int(pg_state.version) > rec_ver
-
-            if pg_advanced:
-                # 以 PG 为准修正 Redis（方向翻转）。
-                # ：循环开头的快照可能在 diff 期间被 Tick 推进，
-                # 直接 HSET 会把陈旧镜像盖到刚写入的新状态上——写前重读版本复核新鲜度，
-                # 过期则本轮跳过（下轮以新快照重新仲裁），且不更新基线
-                #
-                # ：新鲜度复核只封住「Tick 已写 PG」的窗口；
-                # Tick 在复核之后、HSET 之前完成双写仍会交错（PG 提交后才写 Redis）。
-                # 故写前持有该角色的 Tick 互斥锁（与 tick_character 同一把
-                # char:tick:lock:{id}），把「复核+写入」整体关进临界区；
-                # 拿不到锁 = Tick 正在运行，跳过本角色即可——对账周期性执行，
-                # 下轮以新快照自愈。
-                tick_lock_key = f"{TICK_LOCK_PREFIX}{character.id}"
-                repair_token = await try_acquire_lock(redis, tick_lock_key, SHORT_CRITICAL_SECTION_TTL)
-                if repair_token is None:
-                    logger.info("reconcile_repair_skipped_tick_active", character_id=str(character.id))
-                    continue
-                try:
-                    fresh_version = await session.scalar(
-                        select(CharacterState.version).where(CharacterState.character_id == character.id)
-                    )
-                    if fresh_version is None or int(fresh_version) != int(pg_state.version):
-                        logger.debug("reconcile_skip_stale_snapshot", character_id=str(character.id))
-                        continue
-                    from src.core.locks import fenced_state_write
-                    from src.core.state_codec import encode_state_mapping
-
-                    # fencing 写：旁路 TTL（5s）短于 Tick 锁 TTL，若本轮
-                    # 修复耗时越过 TTL 被 Tick 接管，此处必须拒绝而非覆盖新状态
-                    written = await fenced_state_write(
-                        redis,
-                        tick_lock_key,
-                        repair_token,
-                        key,
-                        encode_state_mapping({f: getattr(pg_state, f) for f in drift}),
-                    )
-                    if not written:
-                        logger.warning("reconcile_repair_fenced_rejected", character_id=str(character.id))
-                        continue
-                    direction = "pg_to_redis"
-                    RECONCILE_REPAIR_TOTAL.labels(direction="pg_to_redis").inc()
-                    baseline_version = int(fresh_version)
-                finally:
-                    # 释放失败仅告警不中断整轮：TTL 到期自动解锁，
-                    # 最坏代价是下一轮 Tick 晚启动几秒
-                    try:
-                        await release_lock(redis, tick_lock_key, repair_token)
-                    except Exception:
-                        logger.warning("reconcile_repair_lock_release_failed", character_id=str(character.id))
-            else:
-                # 以 Redis 为准修正 PG。
-                # ：修复必须经 update_state 走版本自增路径，
-                # 裸 UPDATE 不递增 version，会让 pg_advanced 仲裁的
-                # 「版本单调前进」假设失效，后续轮次无法判定新旧。
-                # 此方向无需 Tick 锁（ 不对称性）：
-                # update_state 版本自增本身参与 pg_advanced 仲裁，与并发 Tick
-                # 的 PG 写入天然串行安全，且本方向不写 Redis
-                from src.db.repositories import CharacterRepository
-
-                update_values: dict[str, Any] = {}
-                for field in drift:
-                    raw = raw_hash.get(field)
-                    update_values[field] = _decode(field, raw) if raw is not None else None
-                await CharacterRepository(session).update_state(character.id, **update_values)
-                direction = "redis_to_pg"
-                RECONCILE_REPAIR_TOTAL.labels(direction="redis_to_pg").inc()
-                repaired_version = await session.scalar(
+            tick_lock_key = f"{TICK_LOCK_PREFIX}{character.id}"
+            repair_token = await try_acquire_lock(redis, tick_lock_key, SHORT_CRITICAL_SECTION_TTL)
+            if repair_token is None:
+                logger.info("reconcile_repair_skipped_tick_active", character_id=str(character.id))
+                continue
+            try:
+                fresh_version = await session.scalar(
                     select(CharacterState.version).where(CharacterState.character_id == character.id)
                 )
-                assert repaired_version is not None  # 刚完成条件更新，行必存在
-                baseline_version = int(repaired_version)
+                if fresh_version is None or int(fresh_version) != int(pg_state.version):
+                    logger.debug("reconcile_skip_stale_snapshot", character_id=str(character.id))
+                    continue
+                from src.core.locks import fenced_state_write
+                from src.core.state_codec import encode_state_mapping
 
-            # 基线取修复后的版本：redis_to_pg 方向的 +1 是对账自己制造的，
-            # 若仍记旧值，下轮会把这次前进误判为 Tick 写入而翻转修复方向
-            await redis.set(ver_key, baseline_version, ex=_VER_KEY_TTL)
+                written = await fenced_state_write(
+                    redis,
+                    tick_lock_key,
+                    repair_token,
+                    key,
+                    encode_state_mapping({f: getattr(pg_state, f) for f in drift}),
+                )
+                if not written:
+                    logger.warning("reconcile_repair_fenced_rejected", character_id=str(character.id))
+                    continue
+            finally:
+                try:
+                    await release_lock(redis, tick_lock_key, repair_token)
+                except Exception:
+                    logger.warning("reconcile_repair_lock_release_failed", character_id=str(character.id))
+
             stats["value_drift"] += 1
             stats["repairs"] += 1
             RECONCILE_DRIFT_TOTAL.labels(kind="value_drift").inc()
+            RECONCILE_REPAIR_TOTAL.labels(direction="pg_to_redis").inc()
             logger.warning(
                 "reconcile_drift_detected",
                 character_id=str(character.id),
                 fields=drift,
-                direction=direction,
+                direction="pg_to_redis",
                 pg_version=int(pg_state.version),
-                reconciled_version=rec_ver,
             )
 
-        # 场景占用对账（复用同一批行集推导期望值）
         stats["scene_visitors_repairs"] = await _reconcile_scene_visitors(redis, rows)
 
     if stats["repairs"]:

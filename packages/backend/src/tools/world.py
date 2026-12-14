@@ -57,7 +57,22 @@ def _decode(value: Any) -> str:
 
 
 def _load_scenes() -> list[dict[str, Any]]:
-    """从 configs/scenes.yaml 加载场景列表"""
+    """优先从内存 SceneLoader 读取场景元数据，未初始化时回退至 configs/scenes.yaml。"""
+    loader = get_scene_loader()
+    if loader is not None:
+        loaded = loader.get_all_scenes()
+        if loaded:
+            return [
+                {
+                    "id": s.id,
+                    "name": s.name,
+                    "type": s.type.value,
+                    "open_hours": list(s.open_hours),
+                    "capacity": s.capacity,
+                    "activities": list(s.activities),
+                }
+                for s in loaded.values()
+            ]
     with open(_SCENES_PATH, encoding="utf-8") as f:
         data = yaml.safe_load(f)
     if not data:

@@ -93,8 +93,7 @@ def _filter_outbound_reply(text: str) -> str:
 # 群聊智能回复各分支的回复概率（互斥分支非叠加，最终回复率为各触发路径的组合上界）
 GROUP_REPLY_PROBABILITY_CAP = 0.7  # 疑问句启发式回复概率
 GROUP_REPLY_EMOTION_PROBABILITY = 0.5  # 情绪句启发式回复概率
-# 问候语命中回复概率（ H5：原为确定性直接回复，是乒乓死循环的主要燃料——
-# 两个关键词机器人互道早安永不停歇；0.9 闸门打破确定性互答，仅轻微降低活跃度）
+# 问候语命中回复概率（0.9 闸门避免与其他关键词机器人确定性互答）
 GROUP_REPLY_GREETING_PROBABILITY = 0.9
 GROUP_REPLY_LLM_NO_FALLBACK = 0.15  # LLM 判定不回复后的活跃度兜底
 
@@ -255,11 +254,7 @@ class MessageService:
         if character_name and character_name in text:
             return True, "name_mentioned"
 
-        # 1b. 问候语关键词 → 概率回复（ H5：不再确定性直接回复。
-        # 问候层无任何上下文判断，回显实现或第二个关键词机器人会与本角色
-        # 互相触发问候形成乒乓死循环；0.9 概率闸门打破确定性互答。
-        # 名字命中（1a）保持确定性：显式点名理应得到回应。
-        # 匹配边界感知——ASCII 词整词命中，不再误报单词内部子串。）
+        # 1b. 问候语关键词按概率回复（边界感知匹配）
         greeting_hit = _match_greeting_keyword(text)
         if greeting_hit is not None:
             if _probability_roll(GROUP_REPLY_GREETING_PROBABILITY):
@@ -522,7 +517,7 @@ class MessageService:
                 llm_client=self.llm,
                 prompts=self.prompts,
             )
-            # 异步执行，不等待；注册表持有强引用并记录异常（P-2）
+            # 异步后台执行记忆抽取（受进程注册表管理）
             from src.core.background import spawn_background
 
             spawn_background(
@@ -835,7 +830,7 @@ class MessageService:
                 )
 
             try:
-                # R9 闭环：传世界时间过滤 deadline 已过的计划，角色不再复读过期计划
+                # 按世界时间过滤已过截止时间的计划
                 # （world 已在上方 world_events 块读取，此处仅解析时间，不重复读 Redis）
                 world_now = _parse_world_time_from_state(world)
                 plans = await PlanRepository(session).get_active_plans(character_id, world_time=world_now)

@@ -84,65 +84,63 @@ class ActionRegistry:
         """列出所有已注册的 Action"""
         return list(self._actions.values())
 
+    @staticmethod
+    def _safe_int(value: Any, default: int = 0) -> int:
+        if value is None or isinstance(value, bool):
+            return default
+        if isinstance(value, int):
+            return value
+        if isinstance(value, float):
+            return int(value)
+        try:
+            text = str(value).strip()
+            return int(float(text)) if text else default
+        except (TypeError, ValueError):
+            return default
+
     def get_candidates(self, state: dict[str, Any], scene: str | None = None) -> list[Action]:
-        """获取当前可执行的候选 Action 列表
-
-        Args:
-            state: 角色当前状态字典（包含 location / stamina / satiety / mood /
-                money / phone_battery / social_energy / current_action 等）。
-            scene: 当前场景；若为 None，则从 state["location"] 推断。
-
-        Returns:
-            满足前置条件、场景匹配且资源充足的 Action 列表。
-        """
-        # Redis/JSON 反序列化后数值字段可能为字符串，统一转为 int
-        _NUMERIC_FIELDS = {
+        """获取当前可执行的候选 Action 列表。"""
+        numeric_fields = {
             "stamina",
             "satiety",
             "social_energy",
             "phone_battery",
             "money",
             "energy",
-            "hunger",
         }
-        state = {k: int(v) if k in _NUMERIC_FIELDS and isinstance(v, (str, float)) else v for k, v in state.items()}
+        state = {
+            k: self._safe_int(v) if k in numeric_fields else v
+            for k, v in state.items()
+        }
 
         current_scene = scene if scene is not None else state.get("location")
         candidates: list[Action] = []
 
         for action in self._actions.values():
-            # 1. 前置条件
             if action.precondition is not None and not action.precondition(state):
                 continue
-            # 2. 场景匹配：scene 字段（单场景）或 scene_tags 解析出的场景集合
             if action.scene is not None and action.scene != current_scene:
                 continue
             resolved = self._resolved_scene_ids.get(action.id)
             if resolved is not None and current_scene not in resolved:
                 continue
-            # 3. 资源检查
             if not self._has_enough_resources(action, state):
                 continue
             candidates.append(action)
 
         return candidates
 
-    @staticmethod
-    def _has_enough_resources(action: Action, state: dict[str, Any]) -> bool:
-        """检查当前状态是否足以承担 Action 的各项消耗"""
-        # 体力消耗（energy_cost < 0 表示消耗）
-        if action.energy_cost < 0 and int(state.get("stamina", 0)) < -action.energy_cost:
+    @classmethod
+    def _has_enough_resources(cls, action: Action, state: dict[str, Any]) -> bool:
+        """检查当前状态是否足以承担 Action 的各项消耗。"""
+        if action.energy_cost < 0 and cls._safe_int(state.get("stamina")) < -action.energy_cost:
             return False
-        # 饱腹度消耗
-        if action.satiety_cost < 0 and int(state.get("satiety", 0)) < -action.satiety_cost:
+        if action.satiety_cost < 0 and cls._safe_int(state.get("satiety")) < -action.satiety_cost:
             return False
-        # 社交能量消耗
-        if action.social_cost < 0 and int(state.get("social_energy", 0)) < -action.social_cost:
+        if action.social_cost < 0 and cls._safe_int(state.get("social_energy")) < -action.social_cost:
             return False
-        # 手机电量消耗
-        if action.phone_battery_cost < 0 and int(state.get("phone_battery", 0)) < -action.phone_battery_cost:
+        if action.phone_battery_cost < 0 and cls._safe_int(state.get("phone_battery")) < -action.phone_battery_cost:
             return False
-        # 金钱消耗（money_cost 为正数表示花费）
-        if action.money_cost > 0 and int(state.get("money", 0)) < action.money_cost:
+        if action.money_cost > 0 and cls._safe_int(state.get("money")) < action.money_cost:
             return False
         return True

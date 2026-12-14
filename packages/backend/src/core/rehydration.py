@@ -1,10 +1,7 @@
-"""启动时 PG→Redis 状态回灌
+"""启动时 PG → Redis 热缓存预热与场景占用重建。
 
-Redis 是实时状态真相源，PG 是镜像。Redis 重启/清空后，
-启动时从 PG 镜像回灌缺失的实时状态键，保证世界与角色状态不丢。
-
-配合 （工具 delta 纳入 PG 事务）保证 PG 镜像完整，
-回灌回来的状态与 Redis 丢失前一致。
+PostgreSQL 是角色与世界状态的单一事实真相源；Redis 重启或清空后，
+启动时从 PG 权威表回灌缺失的热缓存键与场景在场索引。
 """
 
 from datetime import UTC, datetime

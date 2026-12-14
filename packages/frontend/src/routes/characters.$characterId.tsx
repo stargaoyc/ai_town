@@ -50,7 +50,6 @@ function cleanCQCodes(text: string): string {
 
 function CharacterDetailPage() {
   const { characterId } = Route.useParams();
-  // F-2：用户标识来自登录态，不再硬编码 web_user
   const currentUserId = useAuthStore((s) => s.userId);
   const { data: character, isLoading, error } = useCharacter(characterId);
   const { data: memoriesData } = useMemories(characterId);
@@ -63,16 +62,31 @@ function CharacterDetailPage() {
   );
   const { data: nearbyData } = useNearbyCharacters(characterId);
   const sendMessage = useSendMessage();
-  // WS 实时通道优先，REST 仅作断连兜底
-  const chat = useChatSocket(characterId);
-  const queryClient = useQueryClient();
   const [input, setInput] = useState("");
   const [optimisticMessages, setOptimisticMessages] = useState<Message[]>([]);
+  const [wsPending, setWsPending] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  // 合并服务端消息和乐观更新的消息，按时间排序
+  // WS 实时通道优先，收到回复或错误时再清理乐观消息（避免 500ms 定时清理造成消息闪失）
+  const chat = useChatSocket(characterId, {
+    onError: (msg) => toast.error(msg || "消息发送失败"),
+    onSettled: () => {
+      setWsPending(false);
+      setOptimisticMessages([]);
+    },
+  });
+  const queryClient = useQueryClient();
+
+  const messageTimestampMs = (m: Message & { timestamp?: string | null }) => {
+    const raw = m.created_at || m.timestamp;
+    if (!raw) return 0;
+    const ms = new Date(raw).getTime();
+    return Number.isNaN(ms) ? 0 : ms;
+  };
+
+  // 合并服务端消息和乐观更新的消息，按时间正序排序
   const allMessages = [...(messagesData?.data ?? []), ...optimisticMessages].sort(
-    (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime(),
+    (a, b) => messageTimestampMs(a) - messageTimestampMs(b),
   );
 
   // 依赖最后一条消息 id 而非长度：加载更多会改变长度但不应把视口拽到底部
@@ -107,10 +121,7 @@ function CharacterDetailPage() {
     setOptimisticMessages((prev) => [...prev, optimisticMsg]);
 
     if (chat.status === "open" && chat.send(content)) {
-      // WS 通道：回复帧到达后 invalidate 会带回双方消息
-      window.setTimeout(() => {
-        setOptimisticMessages((prev) => prev.filter((m) => m.id !== optimisticMsg.id));
-      }, 500);
+      setWsPending(true);
     } else {
       sendMessage.mutate(
         { characterId, userId: currentUserId ?? "web_user", content },
@@ -358,7 +369,7 @@ function CharacterDetailPage() {
             />
             <AnimeButton
               onClick={handleSend}
-              disabled={sendMessage.isPending || !input.trim()}
+              disabled={wsPending || sendMessage.isPending || !input.trim()}
               className="px-4"
             >
               <Send className="w-4 h-4" />

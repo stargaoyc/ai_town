@@ -29,6 +29,7 @@ from src.db.models import (
     CharacterDiary,
     MemoryEpisode,
     Message,
+    OutboxEvent,
     PersonMemory,
     PersonMemoryEntry,
     Plan,
@@ -160,22 +161,7 @@ async def character_tick_loop() -> None:
 
 
 async def diary_scheduler_loop() -> None:
-    """日记自动生成后台循环
-
-    每 DIARY_POLL_INTERVAL_SECONDS 秒检查一次世界时间，根据时段决定生成哪种周期的日记：
-    - 每日：世界时间 22:00-06:00（一天结束时）
-    - 每周：每 7 个世界日
-    - 每月：每 30 个世界日
-    - 每年：每 365 个世界日
-
-    日记归属与幂等键均使用世界时间；记忆查询窗口按世界天数 × 时钟倍率换算为真实秒
-    （此前窗口与幂等键错用真实日期，一天最多生成一篇日记）。
-    批量路径必须把 world_now/window_start 透传给 DiaryService（ H3：
-    此前批量调用缺省透传，diary_date 回落真实日历，与幂等键的世界日历错位，
-    触发窗内每轮轮询都会重复生成）。
-    生成是幂等的：DiaryService 会跳过当前世界日已存在日记的角色。
-    循环内部捕获所有异常，保证不会崩溃退出。
-    """
+    """按世界时间触发日/周/月/年日记生成，并同步推进当日/短期计划超期处理。"""
     interval = DIARY_POLL_INTERVAL_SECONDS
     logger.info("diary_scheduler_loop_started", interval=interval)
 
@@ -210,7 +196,7 @@ async def diary_scheduler_loop() -> None:
             except Exception as e:
                 logger.warning("daily_plan_expire_failed", error=str(e))
 
-            # R9 闭环：短期计划按世界时间过期（deadline 已过即失效，不再注入上下文）
+            # 按世界时间处理超期短期计划
             try:
                 await expire_short_term_plans(world_now)
             except Exception as e:
@@ -269,13 +255,7 @@ async def diary_scheduler_loop() -> None:
 
 
 async def daily_plan_loop() -> None:
-    """每日计划生成后台循环（F1b：计划主动化）
-
-    每 DIARY_POLL_INTERVAL_SECONDS 检查世界时间，清晨窗口（06:00-09:00）
-    为所有活跃角色生成当日计划（type=daily）。幂等：DailyPlanService 以
-    「角色 + 世界日」跳过当日已生成者；错过窗口（进程停机跨日）由
-    幂等键兜底，不重复生成。
-    """
+    """清晨世界时间窗口（06:00-09:00）幂等生成各活跃角色的当日计划。"""
     interval = DIARY_POLL_INTERVAL_SECONDS
     logger.info("daily_plan_loop_started", interval=interval)
 
@@ -702,7 +682,14 @@ async def run_cognition_retention_cycle(session_factory: Any | None = None) -> d
     factory = session_factory or db.session
     now = datetime.now(UTC)
     batch_size = _settings.retention_delete_batch_size
-    deleted = {"reflections": 0, "diaries": 0, "pm_entries": 0, "archive_episodes": 0, "plans": 0}
+    deleted = {
+        "reflections": 0,
+        "diaries": 0,
+        "pm_entries": 0,
+        "archive_episodes": 0,
+        "plans": 0,
+        "outbox_events": 0,
+    }
 
     async with factory() as session:
         days = _settings.reflection_retention_days
@@ -771,6 +758,20 @@ async def run_cognition_retention_cycle(session_factory: Any | None = None) -> d
                     Plan,
                     Plan.status.in_(("completed", "abandoned", "expired")),
                     Plan.updated_at < plans_cutoff,
+                    batch_size=batch_size,
+                ),
+                batch_size,
+            )
+
+        days = _settings.outbox_events_retention_days
+        if days > 0:
+            outbox_cutoff = now - timedelta(days=days)
+            deleted["outbox_events"] = await _delete_in_batches(
+                session,
+                lambda: _pk_batched_delete(
+                    OutboxEvent,
+                    OutboxEvent.published_at.is_not(None),
+                    OutboxEvent.published_at < outbox_cutoff,
                     batch_size=batch_size,
                 ),
                 batch_size,

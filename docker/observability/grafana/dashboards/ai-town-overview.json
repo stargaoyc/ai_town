@@ -38,7 +38,7 @@
       "type": "stat",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "gridPos": {"h": 4, "w": 4, "x": 12, "y": 0},
-      "targets": [{"expr": "sum(increase(ai_town_llm_cost_total_usd[$__range]))", "refId": "A"}],
+      "targets": [{"expr": "sum(increase(ai_town_llm_cost_total_usd_total[$__range]))", "refId": "A"}],
       "fieldConfig": {"defaults": {"unit": "currencyUSD"}, "overrides": []}
     },
     {

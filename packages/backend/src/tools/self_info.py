@@ -103,16 +103,16 @@ async def search_memories(character_id: str, keyword: str, limit: int = 5) -> di
         logger.warning("search_memories_invalid_uuid", character_id=character_id, error=str(exc))
         return {"success": False, "error": f"Invalid character_id: {exc}"}
 
-    # ILIKE 模糊匹配：%keyword% 匹配任意位置出现的关键词
-    pattern = f"%{keyword}%"
+    # 转义 SQL ILIKE 通配符（\、%、_）并钳制 limit，避免宽匹配拖慢单分区查询
+    escaped_kw = keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    pattern = f"%{escaped_kw}%"
+    clamped_limit = min(max(int(limit), 1), 50)
 
-    # MemoryRepository 无文本搜索方法（仅有向量检索 search_hybrid），
-    # 此处用原生 SQL ILIKE 查询。timestamp 列对应 MemoryEpisode.timestamp（发生时间）
     query = text(
         """
         SELECT id, content, importance, timestamp, source_type
         FROM memory_episodes
-        WHERE character_id = :cid AND content ILIKE :kw
+        WHERE character_id = :cid AND content ILIKE :kw ESCAPE '\\'
         ORDER BY timestamp DESC
         LIMIT :lim
         """
@@ -120,7 +120,7 @@ async def search_memories(character_id: str, keyword: str, limit: int = 5) -> di
 
     try:
         async with db.session() as session:
-            result = await session.execute(query, {"cid": uuid, "kw": pattern, "lim": limit})
+            result = await session.execute(query, {"cid": uuid, "kw": pattern, "lim": clamped_limit})
             rows = result.mappings().all()
     except Exception as exc:
         logger.exception("search_memories_failed", character_id=character_id, keyword=keyword)

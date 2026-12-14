@@ -15,7 +15,7 @@ docker compose up -d postgres redis
 
 # 4. 后端
 cd packages/backend
-uv sync --frozen --extra dev
+uv sync --frozen
 
 # 5. 前端
 cd ../frontend
@@ -52,8 +52,8 @@ pnpm run lint && pnpm run typecheck && pnpm run build
 
 ## 项目核心约定（摘要）
 
-- **状态真相源**：Redis 是实时状态真相源，PG 是镜像；双写顺序「先 PG 事务、commit 后写 Redis」。新增状态字段必须经 `src/core/state_codec.py` 编解码。
-- **LLM 边界**：LLM 只产生决策文本与结构化输出，**不直接改状态**；状态写入只发生在执行层。Prompt 一律外置到 `configs/prompts/`，缺失即启动失败。
+- **状态真相源与事件总线**：PostgreSQL 18 是业务与状态的单一事实真相源（参见 [RFC-0001](docs/rfc/0001-event-driven-actor-architecture.md) 与 [RFC-0002](docs/rfc/0002-architecture-closure-and-flagship-polish.md)）；状态变更与 `outbox_events` 在同一 PG 事务内提交，Redis 承担低延迟热缓存、原子配额/熔断、限流与 Pub/Sub 跨进程事件扇出。
+- **LLM 边界**：全栈统一使用原生 `AsyncOpenAI` 网关（无 LangChain）；LLM 只产生决策文本与结构化输出，**不直接改状态**；Prompt 一律外置到 `configs/prompts/`，静态前缀与动态上下文分离以激活 Prefix Caching。
 - **单一真相源**：同一事实只在一处定义——单价表在 `llm/client.py`、Redis 键名常量在使用方模块顶部、默认配置只在 `Settings`。
 - **Action 系统**：新行为走 `src/actions/` 注册（含 precondition 与带符号 cost 字段），不在 Tick 里硬编码特判。
 

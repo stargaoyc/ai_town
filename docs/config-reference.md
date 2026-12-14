@@ -39,11 +39,15 @@
 | `EMBEDDING_MODEL_URL`         | 否   | `None`                                 | Embedding 专用 API URL                                                  |
 | `LLM_TIMEOUT`                 | 否   | 30                                     | 单次请求超时（秒）                                                     |
 | `LLM_MAX_RETRIES`             | 否   | 2                                      | 失败重试次数                                                           |
-| `MEDIA_VIDEO_POLL_INTERVAL`   | 否   | 5                                      | 视频生成同步轮询间隔（秒）                                              |
-| `MEDIA_VIDEO_MAX_POLLS`       | 否   | 120                                    | 视频生成同步轮询上限；上限 = `max_polls × interval` 秒，默认约 10 分钟   |
+| `LLM_MOCK_ENABLED`            | 否   | `false`                                | 离线零 API Key 演示模式；开启后跳过上游请求，返回确定性模拟响应与向量   |
+| `MEDIA_VIDEO_POLL_INTERVAL`   | 否   | 5                                      | 视频生成轮询间隔（秒）                                                  |
+| `MEDIA_VIDEO_MAX_POLLS`       | 否   | 120                                    | 视频生成轮询次数上限                                                    |
+| `MEDIA_VIDEO_TIMEOUT_SECONDS` | 否   | 900.0                                  | 异步视频后台轮询总超时（秒），与短时工具超时解耦                         |
 | `LLM_FALLBACK_SOURCES`        | 否   | `[]`                                   | 多源备用源 JSON 数组，按顺序尝试；失败冷却 5 分钟后可作末位兜底。每项 `{"api_key", "base_url", "model"（可选）}` |
 | `LLM_PRICE_INPUT_PER_MTOKEN`  | 否   | 0.5                                    | LLM 输入单价（USD / 1M tokens），未配置模型单价时回退到此值             |
 | `LLM_PRICE_OUTPUT_PER_MTOKEN` | 否   | 1.5                                    | LLM 输出单价（USD / 1M tokens），同上                                   |
+| `LLM_PRICE_IMAGE_USD`         | 否   | 0.04                                   | 图像单次生成定额估价（USD），纳入统一预算控制                            |
+| `LLM_PRICE_VIDEO_USD`         | 否   | 0.25                                   | 视频单次生成定额估价（USD），纳入统一预算控制                            |
 | `LLM_MODEL_PRICES`            | 否   | `""`                                   | 按模型单价覆盖（JSON，如 `{"gpt-4o-mini": {"input": 0.15, "output": 0.6}}`） |
 | `EMBEDDING_DIM`               | 否   | 2048                                   | 向量维度，与 PG `halfvec(2048)` 物理列对齐；改值须新迁移重建列与 HNSW 索引 |
 | `EMBEDDING_PROBE_ENABLED`     | 否   | `true`                                 | 启动时对 `MODEL_EMBEDDING` 做真实调用，校验输出维度与 `EMBEDDING_DIM` 一致；维度错配 fail-fast，调用失败告警放行。离线开发可置 `false` 跳过 |
@@ -62,6 +66,7 @@
 | `PERSON_MEMORY_ENTRY_RETENTION_DAYS`  | 否   | 180  | Person Memory 已压缩（compacted）条目保留天数；仅清理已压缩条目        |
 | `ARCHIVE_EPISODE_RETENTION_DAYS`      | 否   | 365  | `source_type=archive` 归档行保留天数；`0` = 永久保留                   |
 | `PLANS_RETENTION_DAYS`                | 否   | 90   | plans 终态（completed/abandoned/expired）保留天数；`0` = 永久保留       |
+| `OUTBOX_EVENTS_RETENTION_DAYS`        | 否   | 7    | 已发布 `outbox_events` 领域事件保留天数；`0` = 永久保留                 |
 | `RETENTION_DELETE_BATCH_SIZE`         | 否   | 5000 | 保留周期单批删除行数；大积压时分批删空，避免长事务                   |
 
 ### 1.5 可观测性
@@ -102,6 +107,7 @@
 | `LLM_DAILY_BUDGET_USD` ⚡             | 否   | 10.0   | 全局 LLM 日预算上限（USD）                                              |
 | `LLM_CIRCUIT_BREAKER_THRESHOLD`       | 否   | 5      | 熔断器触发阈值（连续失败次数）                                          |
 | `LLM_CIRCUIT_BREAKER_RECOVERY_TIMEOUT`| 否   | 60     | 熔断器恢复超时（秒）                                                    |
+| `LLM_CIRCUIT_BREAKER_PROBE_TIMEOUT`   | 否   | 120    | HALF_OPEN 唯一试探名额自过期时长（秒），防止持有者崩溃导致死锁           |
 | `LLM_DAILY_BUDGET_PER_CHARACTER_USD`  | 否   | 1.0    | 单角色日预算上限；`<=0` 表示不限制。收窄 QQ 公开入口被单角色高频对话打爆的影响面 |
 | `LLM_DAILY_BUDGET_PER_USER_USD`       | 否   | 0.5    | 单用户日预算上限；`<=0` 不限制                                          |
 | `LLM_RESERVE_ESTIMATE_USD`            | 否   | 0.02   | 调用前预留额度（在途计入预算占用）；保守取值略高于单次调用真实上四分位        |
@@ -170,10 +176,15 @@
 | `RETRIEVAL_CANDIDATE_MULTIPLIER`    | 否   | 4     | 混合检索候选池放大倍数；`候选 LIMIT = top_k × 此值`，平衡召回广度与延迟  |
 | `PERSON_MEMORY_COMPACT_THRESHOLD`   | 否   | 20    | Person Memory 未压缩事实条目达到该阈值后合并进主档                      |
 
-### 1.11 世界引擎
+### 1.11 世界引擎与仿真分片
 
 | 变量                              | 必填 | 默认                                          | 说明                                                      |
 | --------------------------------- | ---- | --------------------------------------------- | --------------------------------------------------------- |
+| `RUN_BACKGROUND_WORKERS`          | 否   | `true`                                        | 是否在 FastAPI 进程内运行后台循环；多副本拆分部署时 API 副本设为 `false`，独立启动 `python -m src.worker` |
+| `SIMULATION_SHARD_INDEX`          | 否   | 0                                             | Virtual Actor 分片索引（`0` 号主分片承载全局单例维护任务）  |
+| `SIMULATION_SHARD_TOTAL`          | 否   | 1                                             | Virtual Actor 分片总数                                     |
+| `SYSTEM1_ENABLED`                 | 否   | `true`                                        | 启用 System 1 硬生理与作息确定性快路径（零 Embedding/LLM）  |
+| `ACTION_DURATION_GUARD_ENABLED`   | 否   | `true`                                        | 启用虚拟动作耗时门控，未结束动作且无中断时跳过决策           |
 | `WORLD_TICK_SECONDS` ⚡           | 否   | 30                                            | World Tick 真实间隔（秒）                                  |
 | `WORLD_TICK_MINUTES`              | 否   | 10.0                                          | 每次 Tick 推进的虚拟分钟（支持小数）                        |
 | `WORLD_INITIAL_TIME`              | 否   | `""`                                          | 虚拟世界初始时间（ISO 格式，如 `2026-07-01T08:00:00`）；留空用当前现实日期 08:00 |

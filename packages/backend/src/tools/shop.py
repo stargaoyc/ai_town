@@ -29,13 +29,25 @@ caller（Action executor）拿到结果后：
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from typing import Any
 
 import structlog
 from pydantic import BaseModel, Field
 
+from src.core.world.evolutions.resource_evolution import RESOURCES_KEY
+from src.runtime import get_redis
+
 logger = structlog.get_logger()
+
+# 商店品类与 ResourceEvolution 宏观资源键的映射，使世界供需波动联动商店零售价
+_CATEGORY_TO_RESOURCE_KEY: dict[str, str] = {
+    "food": "food",
+    "drink": "coffee",
+    "book": "book",
+    "medicine": "energy",
+}
 
 
 # ============================================================
@@ -118,16 +130,43 @@ def _get_catalog_dict() -> dict[str, ShopItem]:
     return {item.item_id: item for item in DEFAULT_CATALOG}
 
 
-def _compute_current_price(item: ShopItem) -> int:
-    """计算当前售价（基于 base_price 与时间种子的轻微浮动）
+async def _load_market_multipliers() -> dict[str, float]:
+    """从 Redis `world:state:resources` 读取宏观供需价格倍率（price / base_price）。"""
+    redis = get_redis()
+    if redis is None:
+        return {}
+    try:
+        raw_map = await redis.hgetall(RESOURCES_KEY)
+    except Exception:
+        return {}
+    multipliers: dict[str, float] = {}
+    for key, raw in (raw_map or {}).items():
+        k = key.decode("utf-8") if isinstance(key, bytes | bytearray) else str(key)
+        try:
+            text = raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)
+            data = json.loads(text)
+            base_price = float(data.get("base_price") or 0)
+            price = float(data.get("price") or 0)
+            if base_price > 0 and price > 0:
+                multipliers[k] = max(0.5, min(2.0, price / base_price))
+        except (ValueError, TypeError, json.JSONDecodeError):
+            continue
+    return multipliers
 
-    使用日期作为种子，同一天价格稳定，跨天有变化，模拟市场波动。
-    """
+
+def _compute_current_price(item: ShopItem, market_multipliers: dict[str, float] | None = None) -> int:
+    """计算当前售价：结合当日确定性浮动与 ResourceEvolution 宏观供需倍率。"""
     today_seed = datetime.now(UTC).timetuple().tm_yday
-    # 简单确定性浮动：基于 item_id 哈希与日期
     item_hash = sum(ord(c) for c in item.item_id)
     float_factor = 1.0 + (((today_seed + item_hash) % 100) / 100.0 - 0.5) * 2 * PRICE_FLOAT_RATIO
-    return max(1, int(item.base_price * float_factor))
+    market_factor = 1.0
+    if market_multipliers:
+        res_key = _CATEGORY_TO_RESOURCE_KEY.get(item.category)
+        if item.item_id in market_multipliers:
+            market_factor = market_multipliers[item.item_id]
+        elif res_key and res_key in market_multipliers:
+            market_factor = market_multipliers[res_key]
+    return max(1, int(round(item.base_price * float_factor * market_factor)))
 
 
 # ============================================================
@@ -157,11 +196,12 @@ async def list_items(category: str | None = None) -> dict[str, Any]:
             "total": int,
         }
     """
+    market_multipliers = await _load_market_multipliers()
     items = []
     for item in DEFAULT_CATALOG:
         if category and item.category != category:
             continue
-        current_price = _compute_current_price(item)
+        current_price = _compute_current_price(item, market_multipliers)
         items.append(
             {
                 "item_id": item.item_id,
@@ -204,7 +244,8 @@ async def get_item_details(item_id: str) -> dict[str, Any]:
             "item": None,
         }
 
-    current_price = _compute_current_price(item)
+    market_multipliers = await _load_market_multipliers()
+    current_price = _compute_current_price(item, market_multipliers)
     sell_price = int(current_price * item.sell_back_ratio) if item.sellable else 0
 
     return {
@@ -272,8 +313,9 @@ async def buy_item(
     if item is None:
         return _error_result("buy", item_id, quantity, f"Item not found: {item_id}")
 
-    # 计算总价
-    unit_price = _compute_current_price(item)
+    # 计算总价（联动世界市场价格倍率）
+    market_multipliers = await _load_market_multipliers()
+    unit_price = _compute_current_price(item, market_multipliers)
     total_price = unit_price * quantity
 
     # 校验金钱
@@ -360,8 +402,9 @@ async def sell_item(
             f"Insufficient inventory: have {have_quantity}, need {quantity}",
         )
 
-    # 计算总收入
-    current_buy_price = _compute_current_price(item)
+    # 计算总收入（联动世界市场价格倍率）
+    market_multipliers = await _load_market_multipliers()
+    current_buy_price = _compute_current_price(item, market_multipliers)
     unit_sell_price = int(current_buy_price * item.sell_back_ratio)
     total_income = unit_sell_price * quantity
 
@@ -407,9 +450,10 @@ async def get_shop_categories() -> dict[str, Any]:
     for item in DEFAULT_CATALOG:
         catalog_by_cat.setdefault(item.category, []).append(item)
 
+    market_multipliers = await _load_market_multipliers()
     categories = []
     for cat, items in catalog_by_cat.items():
-        prices = [_compute_current_price(i) for i in items]
+        prices = [_compute_current_price(i, market_multipliers) for i in items]
         categories.append(
             {
                 "name": cat,

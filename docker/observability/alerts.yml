@@ -15,8 +15,8 @@ groups:
     rules:
       - alert: WorldTickStalled
         expr: |
-          increase(ai_town_world_tick_total[5m]) == 0
-          and on() ai_town_redis_connected == 1
+          sum(increase(ai_town_world_tick_total[5m])) == 0
+          and on() max(ai_town_redis_connected) == 1
         for: 5m
         labels:
           severity: critical
@@ -61,6 +61,16 @@ groups:
           summary: "Action 执行失败速率异常"
           description: "每秒失败数 {{ $value | humanize }} 持续 10 分钟，检查 executor 与 MovementSystem 校验日志。"
 
+      - alert: ActorMailboxBacklogHigh
+        expr: |
+          max(ai_town_actor_mailbox_depth) >= 24
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "角色 Actor 邮箱持续高积压"
+          description: "单个角色邮箱积压达到 {{ $value }}（上限 32）持续 5 分钟，可能存在 LLM 响应极慢或下游阻塞。"
+
   # ============================================================
   # LLM 成本与可用性
   # ============================================================
@@ -78,8 +88,8 @@ groups:
         #   2. 进程重启会丢失重启前的历史增量 → 偏漏报，由后端 BudgetManager
         #      的硬熔断与 CircuitBreakerStuckSuspect 兜底。
         expr: |
-          increase(ai_town_llm_cost_total_usd[24h])
-            > 0.8 * ai_town_llm_daily_budget_usd
+          sum(increase(ai_town_llm_cost_total_usd_total[24h]))
+            > 0.8 * max(ai_town_llm_daily_budget_usd)
         for: 0m
         labels:
           severity: warning
@@ -98,16 +108,25 @@ groups:
           summary: "LLM 调用失败率超过 30%"
           description: "多模型备用源可能全部进入冷却；检查 LLM_FALLBACK_SOURCES 各源状态与余额。"
 
-      - alert: CircuitBreakerStuckSuspect
+      - alert: ChatCircuitBreakerOpen
         expr: |
-          sum(increase(ai_town_llm_call_total[15m])) == 0
-          and on() ai_town_active_characters > 0
-        for: 15m
+          max(ai_town_circuit_breaker_state{capability="chat"}) == 2
+        for: 2m
         labels:
           severity: critical
         annotations:
-          summary: "有活跃角色但 15 分钟内零 LLM 调用"
-          description: "疑似熔断器卡在 OPEN 或预算已打满，角色 Tick 全部跳过中。"
+          summary: "Chat LLM 熔断器持续处于 OPEN 状态"
+          description: "chat 能力熔断器连续 2 分钟处于 OPEN 状态，对话与 System 2 决策已被阻断；检查主源及备用源状态。"
+
+      - alert: AuxiliaryCircuitBreakerOpen
+        expr: |
+          max by (capability) (ai_town_circuit_breaker_state{capability=~"embed|media"}) == 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.capability }} 熔断器处于 OPEN 状态"
+          description: "{{ $labels.capability }} 上游连续失败触发熔断（已与 chat 链路隔离，不影响核心对话）。"
 
   # ============================================================
   # 状态一致性（对账）
@@ -131,7 +150,7 @@ groups:
           severity: critical
         annotations:
           summary: "Redis 连接断开"
-          description: "实时状态真相源不可用，所有状态写入静默丢失中。"
+          description: "缓存、限流、熔断器与跨进程 Pub/Sub 事件总线不可用，请立即排查 Redis 服务。"
 
   # ============================================================
   # HTTP 服务健康

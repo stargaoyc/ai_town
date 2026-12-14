@@ -57,15 +57,10 @@ CHARACTER_TICK_ERRORS = Counter(
     "角色 Tick 错误次数",
     ["character_id"],
 )
-CHARACTER_DECISION_PATH_TOTAL = Counter(
-    "ai_town_character_decision_path_total",
-    "Character decision routing counts (system1 / system2 / busy_skip)",
-    ["path"],
-)
 OUTBOX_EVENTS_TOTAL = Counter(
     "ai_town_outbox_events_total",
-    "Transactional outbox events recorded and published",
-    ["event_type", "status"],
+    "Transactional Outbox 领域事件写入与投递计数",
+    ["event_type", "status"],  # status: recorded / published
 )
 
 # === Action 指标 ===
@@ -81,8 +76,7 @@ ACTION_EXECUTION_DURATION = Histogram(
     buckets=[0.1, 0.5, 1, 2, 5, 10],
 )
 
-# === 媒体生成指标（draw_image/generate_video； M18 成本盲区：上游 API 不回传
-# token 用量、费用不可估，仅以调用量计数兜住可观测性）===
+# === 媒体生成指标（draw_image / generate_video）===
 MEDIA_GENERATION_TOTAL = Counter(
     "ai_town_media_generation_total",
     "媒体生成调用次数（图片/视频）",
@@ -159,7 +153,7 @@ RECONCILE_DRIFT_TOTAL = Counter(
 RECONCILE_REPAIR_TOTAL = Counter(
     "ai_town_reconcile_repair_total",
     "对账自动修复次数",
-    ["direction"],  # direction: pg_to_redis / redis_to_pg
+    ["direction"],  # direction: pg_to_redis
 )
 
 # === Embedding Worker 指标 ===

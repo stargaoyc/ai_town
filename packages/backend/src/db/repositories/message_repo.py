@@ -139,13 +139,7 @@ class MessageRepository(BaseRepository[Message]):
         return msgs
 
     async def delete_older_than(self, cutoff: datetime) -> int:
-        """删除早于 cutoff 的消息（消息保留期治理， M1）
-
-        利用 idx_msg_created (created_at) 索引按时间范围删除。
-
-        Returns:
-            删除的行数
-        """
+        """删除早于 cutoff 的消息，利用 idx_msg_created (created_at) 索引按时间范围清理。"""
         stmt = delete(Message).where(Message.created_at < cutoff)
         result = cast("CursorResult[Any]", await self.session.execute(stmt))
         await self.session.flush()

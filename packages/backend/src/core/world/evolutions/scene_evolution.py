@@ -5,12 +5,12 @@
 场景静态配置唯一真相源为 configs/scenes.yaml，经 SceneLoader 注入。
 """
 
-from datetime import datetime
 from typing import Any
 
 from redis.asyncio import Redis
 from structlog import get_logger
 
+from src.core.clock import parse_world_hour
 from src.core.world.evolutions.base import WorldEvolution
 from src.core.world.evolutions.time_evolution import TIME_KEY
 from src.modules.town.loader import SceneLoader
@@ -63,16 +63,11 @@ class SceneEvolution(WorldEvolution):
 
     async def evolve(self, redis: Redis, tick_id: int, world_state: dict[str, Any]) -> dict[str, Any]:
         """刷新所有场景状态"""
-        # 读取当前虚拟时间以获取小时
         time_state = await self.hgetall_json(redis, TIME_KEY)
-        if time_state and "world_time" in time_state:
-            hour = datetime.fromisoformat(time_state["world_time"]).hour
-        else:
-            hour = world_state.get("hour", 8)
+        parsed_hour = parse_world_hour(time_state.get("world_time")) if time_state else None
+        hour = parsed_hour if parsed_hour is not None else int(world_state.get("hour", 8))
 
-        # 读取各场景在场角色数
         visitors_map = await self.hgetall_json(redis, VISITORS_KEY)
-
         scenes_state = await self._refresh(redis, hour, visitors_map)
 
         logger.info("scenes_updated", tick_id=tick_id, hour=hour, scene_count=len(scenes_state))
@@ -82,7 +77,7 @@ class SceneEvolution(WorldEvolution):
         """根据小时与在场人数重算并写回所有场景状态"""
         scenes_state: dict[str, dict[str, Any]] = {}
         for scene_id, cfg in self.scenes.items():
-            visitors = int(visitors_map.get(scene_id, 0))
+            visitors = max(0, int(visitors_map.get(scene_id, 0) or 0))
             capacity = max(1, cfg["capacity"])
             crowdedness = min(100, round(visitors / capacity * 100))
             scene_state = {

@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from structlog import get_logger
 
 from src.config import settings
-from src.db.models import ActionRecord, Character, CharacterState
+from src.db.models import ActionRecord, Character, CharacterState, OutboxEvent
 from src.db.repositories import (
     ActionRepository,
     CharacterRepository,
@@ -40,6 +40,8 @@ from src.db.repositories import (
 from src.db.session import db
 from src.llm import LLMClient, PromptTemplates
 from src.messaging.service import _filter_outbound_reply
+from src.observability.metrics import OUTBOX_EVENTS_TOTAL
+from src.runtime import RUNTIME_INSTANCE_ID
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis
@@ -472,9 +474,9 @@ class ProactiveSharingService:
         now = datetime.now(UTC)
 
         seen_users: set[str] = set()
+        qq_numbers: set[str] = set()
         for conv in conversations:
             try:
-                # 写入消息（每个活跃会话一条，标记 share_id 便于去重展示）
                 await self.message_repo.add(
                     conversation_id=conv.id,
                     sender="character",
@@ -488,11 +490,11 @@ class ProactiveSharingService:
                     },
                 )
                 seen_users.add(conv.user_id)
+                if getattr(conv, "platform", None) == "qq":
+                    uid_str = str(conv.user_id or "")
+                    if uid_str.startswith("qq_") and uid_str[3:].isdigit():
+                        qq_numbers.add(uid_str[3:])
             except Exception as e:
-                # add() 内部已 flush，单条约束失败会把 session 打入 pending-rollback 态：
-                # 不回滚则后续所有会话的写入都会抛 PendingRollbackError 被吞掉，
-                # 最终 commit 整批丢失。回滚的代价是本事务内更早的成功
-                # 写入一并放弃——换取后续投递存活，好过全军覆没
                 await self.session.rollback()
                 logger.error(
                     "share_delivery_failed",
@@ -502,8 +504,28 @@ class ProactiveSharingService:
                     exc_info=True,
                 )
 
-        # 先 commit 落库、后触发推送——此前推送任务在 commit 前创建，
-        # 中途崩溃会出现「QQ/WS 已收到分享但消息行回滚」的幽灵投递
+        # 同事务记录 share.created Outbox 事件，供拆分部署下的 API/Gateway 副本跨进程推送 WS 与 QQ
+        if seen_users:
+            self.session.add(
+                OutboxEvent(
+                    event_type="share.created",
+                    aggregate_type="character",
+                    aggregate_id=str(character_id),
+                    payload={
+                        "share_id": share_id,
+                        "character_id": str(character_id),
+                        "character_name": character.name,
+                        "content": content,
+                        "user_ids": sorted(seen_users),
+                        "qq_numbers": sorted(qq_numbers),
+                        "sent_at": now.isoformat(),
+                        "origin": RUNTIME_INSTANCE_ID,
+                    },
+                )
+            )
+            OUTBOX_EVENTS_TOTAL.labels(event_type="share.created", status="recorded").inc()
+
+        # 先 commit 落库，再触发本进程推送，避免消息回滚导致幽灵投递
         await self.session.commit()
 
         # 受管后台任务：裸 create_task 无强引用，可能被 GC 静默回收

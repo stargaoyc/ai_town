@@ -1,9 +1,4 @@
-"""计划变更应用器（E2：从 CharacterTickEngine 拆出的计划域）
-
-把「LLM 决策的 planChanges / createPlanChanges 落库」与「计划-行动启发式对账」
-从 Tick 引擎中独立出来，职责单一、可独立测试。character_id 由调用方传入，
-更新一律经 PlanRepository 的 character_id 作用域方法，防跨角色篡改。
-"""
+"""计划变更应用器：负责计划更新、新建去重、进度对账与超期补救。"""
 
 from __future__ import annotations
 

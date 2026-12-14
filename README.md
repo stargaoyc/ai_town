@@ -10,28 +10,20 @@
 
 | 特性 | 说明 |
 |------|------|
-| 多角色共居 | 多个 AI 角色在小镇中生活、决策、交互 |
-| 世界持续运行 | 世界状态推进不依赖用户消息，30 秒世界节拍，角色在用户不在时依然生活 |
-| 记忆与演化 | 角色拥有记忆流（pgvector 混合检索 + 重要性 0.25 权重 + 指数衰减 25% 下限）、反思系统和长期规划 |
-| 社交会话实体 | 角色间对话升级为事件驱动会话实体（Redis 持久化），三层终止机制防无休止——轮数硬上限/LLM 软结束/超时死亡|
-| 关系记忆注入 | chat_with 对话前检索双方共同经历（related_characters GIN 索引），让角色「还记得上次…」 |
-| 消息回复注入近期经历 | 私聊回复对齐 Tick 决策感知：语义检索相关记忆 top_k=12 + 传闻 + 世界动态 + 当前计划，角色回复时知道"自己最近在小镇里经历过什么" |
-| 本地工具单独开关 | 本地工具可在前端 Dashboard 单独启用/禁用，状态持久化到 Redis hash `tools:enabled`，无需重启后端 |
-| ReAct 工具调用 | 角色决策时可调用本地工具（shop/knowledge/social/world/self_info/media），LLM 决策→执行工具→观察结果→再次决策，工具参数经类型/范围/枚举校验 |
-| 全链路可观测 | 每个决策周期可追踪、可审计、可调试（OpenTelemetry + Langfuse + Prometheus + Grafana） |
-| 多端触达 | 支持 Web Dashboard、QQ 多频道交互，事件队列至少一次语义 + 死信隔离 |
-| 主动分享 | 角色在 Tick 中产生分享意图时，主动把小镇中刚发生的事推送给你 |
-| 反思系统 | 双层反思，语义去重 + 重大事件双通道触发，回灌决策形成闭合回路 |
-| LLM 记忆评分 | 通过 `MEMORY_LLM_SCORING_ENABLED` 开关启用 LLM 对事件重要程度进行 1-10 分评分 |
-| 角色日记 | 基于记忆事件由 LLM 生成第一人称叙事日记（日/周/月/年），作为情感与经历的浓缩归档 |
-| Person Memory | 两层结构（append-only 事实条目 + 主档），语义召回（pgvector）替代字符二元组重叠，按热度排序 |
-| 群体动力学 | 传闻传播、共同经历标记与临时群聚（group_activity），关系网络随互动自然生长 |
-| 记忆生命周期治理 | 分级保留（importance 分级 + 永久阈值可配）、压缩归档、改写式去重，长期运行记忆不膨胀 |
-| Embedding 多源 fallback | embed/embed_batch 纳入多源 fallback（失败自动切源 + 5 分钟冷却），与 chat 链路策略统一 |
-| 维度自动同步 | 启动时幂等对齐向量列维度到 EMBEDDING_DIM（2048→4000 自动重建），换模型无需新增迁移 |
-| 迁移协调锁 | 多副本部署时 PG advisory lock 协调 alembic 迁移，消除 RUN_MIGRATIONS 手动约定 |
-| RBAC 权限接线 | JWT 与 API Key 同等对待，角色显式可配（api_key_role），集中归属校验防越权 |
-| Docker 一键部署 | 完整 Docker Compose 编排（多阶段构建 + Nginx 反代 + Profile 按需启动），支持开发/生产/可观测性三种模式 |
+| Virtual Actor 与双系统认知 | 每角色独立串行异步邮箱（支持一致性哈希分片），前置动作耗时门控 + System 1 确定性快路径（零 Embedding / 零 LLM）+ System 2 ReAct 深度规划 |
+| 世界持续运行 | 统一虚拟时钟推进（30 秒现实节拍），严格遵守虚拟动作耗时，支持社交/世界事件高优先级中断唤醒 |
+| 记忆与混合检索 | 角色拥有记忆流（pgvector HNSW + Hybrid RRF 词汇融合 + 重要性 0.25 权重 + 指数衰减 25% 下限）、双层反思系统与层级规划 |
+| O(1) 社交会话实体 | 角色间对话基于 Redis Pair/Set O(1) 索引与有序台词持久化，三层终止机制防无休止（轮数硬上限 / 软结束 / 超时） |
+| Transactional Outbox 与拆分部署 | PostgreSQL 18 为单一事实真相源，同事务写 `outbox_events`，经 OutboxRelay + Redis Pub/Sub 跨进程扇出至 API/WS/OneBot 网关，支持 `api` 与独立 `worker` 拆分扩缩容 |
+| 原生 AsyncOpenAI 统一网关 | 零 LangChain 依赖，持久化连接池复用 + Prefix Cache 友好 Prompt 分层 + 递归 Pydantic Schema 校验 + 按能力（chat/embed/media）隔离的 Lua 原子熔断器 + 跨零点安全预留预算 |
+| 零 Key 演示模式 | 设置 `LLM_MOCK_ENABLED=true` 即可免上游 API Key 本地启动并预览完整小镇闭环 |
+| 本地工具与 ReAct | 18 个进程内 async 工具（shop/knowledge/social/world/self_info/media），支持 Redis 动态开关与参数类型/范围/枚举校验 |
+| 全链路可观测 | OpenTelemetry 尾采样 + Langfuse + Prometheus + Grafana + Jaeger + Loki，内置离线架构基准评测脚本 `scripts/eval_architecture.py` |
+| 多端触达与主动分享 | 支持 Web Dashboard（实时 WS + REST 降级）、QQ（OneBot v11/v12 反向 WS），Redis Streams 至少一次语义 + 死信隔离 |
+| Person Memory 与群体动力学 | 两层结构（append-only 事实条目 + 主档，pgvector 语义召回）、传闻传播、共同经历标记与临时群聚 |
+| 记忆生命周期治理 | 分级保留、压缩归档、向量语义去重、三表向量维度自动同步（含重置待重算标记）与 PG advisory lock 迁移协调 |
+| 安全与 RBAC | JWT 与 API Key 同源 RBAC、集中归属校验、Prompt 注入防护与出站过滤、反向代理真实 IP 限流 |
+| Docker 一键部署 | 多阶段构建 + Nginx 反代 + Profile 按需启动（核心 / `worker` 拆分 / `observability` / `backup`） |
 
 ---
 
@@ -39,22 +31,21 @@
 
 | 层次 | 选型 |
 |------|------|
-| Agent 框架 | LangChain+ 原生 AsyncOpenAI，双栈统一超时/重试/降级策略 |
-| Web 框架 | FastAPI |
+| LLM 统一网关 | 原生 `openai.AsyncOpenAI`（持久化连接池 + 多源冷却降级 + Prefix Caching + 递归 Pydantic Schema） |
+| Web 框架 | FastAPI + Uvicorn（`--proxy-headers`） |
 | 包管理 | uv |
 | 异步驱动 | asyncpg + SQLAlchemy 2.0 |
-| ORM 迁移 | alembic |
+| ORM 迁移 | alembic（PG advisory lock 协调） |
 | 前端 | React 19.2 + TypeScript 7.0 + Vite 8.1 |
 | 前端状态 | TanStack Router 1.170 + TanStack Query 5.101 + Zustand 5.0 |
 | 前端 Lint | oxlint + oxfmt |
 | 前端组件 | 自建 Glassmorphism 组件库 + Tailwind CSS v4 + Framer Motion |
-| 主数据库 | PostgreSQL 18 + pgvector + JSONB + 分区表（RANGE 月分区/HASH 16 分区） |
-| 缓存/实时状态 | Redis 8.0（Hash + Streams + 分布式锁） |
-| 消息队列 | Redis Streams Consumer Group（至少一次语义 + 死信流隔离） |
-| 工具调用 | 本地工具注册表（ToolRegistry，18 个工具，进程内 async 函数，ReAct 循环） |
+| 主数据库 | PostgreSQL 18 + pgvector (`halfvec`) + JSONB + 分区表（RANGE 月分区 / HASH 16 分区）+ `outbox_events` |
+| 缓存与事件总线 | Redis 8.0（热缓存 / Pub/Sub 跨副本扇出 / Streams 队列 / Lua 原子熔断与配额 / 分布式锁） |
+| 工具调用 | 本地工具注册表（ToolRegistry，18 个进程内 async 工具，ReAct 循环） |
 | 可观测性 | OpenTelemetry + Langfuse 自托管 + Prometheus + Grafana + Jaeger + Loki |
 
-> 数据持久化统一基于 **PostgreSQL 18 + pgvector**（结构化数据 + 向量检索 + JSONB 灵活字段 + 分区表）。主键采用 **UUID v7**（时间有序，索引友好）。详见 [架构设计](docs/architecture.md)。
+> 数据与状态统一以 **PostgreSQL 18 + pgvector** 为单一事实真相源（详见 [RFC-0001](docs/rfc/0001-event-driven-actor-architecture.md) 与 [RFC-0002](docs/rfc/0002-architecture-closure-and-flagship-polish.md)）。主键采用 **UUID v7**（时间有序，索引友好）。
 
 ---
 
@@ -81,11 +72,17 @@ cp .env.example .env
 #    - JWT_SECRET（随机字符串）
 #    - LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY（可观测性，见下方）
 
-# 2. 启动完整栈（PG / Redis / 后端 / 前端）
+# 2. 启动完整栈（单进程模式：PG / Redis / 后端 / 前端）
 docker compose up -d
+
+# 2b. （可选）API + 独立 Worker 拆分模式（在 .env 设置 RUN_BACKGROUND_WORKERS=false）
+docker compose --profile worker up -d
 
 # 3. （可选）启动可观测性栈（Langfuse + Prometheus + Grafana + Jaeger）
 docker compose --profile observability up -d
+
+# 4. （可选）离线架构基准评测（无需 PG/Redis/LLM Key）
+cd packages/backend && uv run python scripts/eval_architecture.py
 ```
 
 启动成功后：
@@ -196,27 +193,28 @@ ONEBOT_GROUP_CHARACTER_MAP={"987654321":"01964000-0000-7000-8000-000000000002"}
 ```
 ai-town/
 ├── packages/
-│   ├── backend/                # Python 后端 (FastAPI + LangChain + 原生 SDK)
+│   ├── backend/                # Python 后端（FastAPI + 原生 AsyncOpenAI + Virtual Actor）
 │   │   ├── src/
-│   │   │   ├── core/           # 世界引擎 / Action 系统 / 角色 Tick / 社交会话
-│   │   │   ├── memory/         # 记忆系统（LLM 评分、反思、Embedding Worker、社交会话、日记）
+│   │   │   ├── core/           # 统一虚拟时钟 / 世界引擎 / Virtual Actor / System 1 / Outbox 中继
+│   │   │   ├── memory/         # 记忆系统（Hybrid RRF、反思、Embedding Worker、O(1) 社交会话、日记）
 │   │   │   ├── modules/        # 模块管理器（town/schedule/movement/relation/character）
-│   │   │   ├── tools/          # 本地工具注册表（工具，参数校验）
-│   │   │   ├── messaging/      # 消息服务（含主动分享、事件队列、出站过滤）
+│   │   │   ├── tools/          # 本地工具注册表（18 个进程内工具，参数校验）
+│   │   │   ├── messaging/      # 消息服务（主动分享、事件队列、跨进程 Pub/Sub 订阅、出站过滤）
 │   │   │   ├── adapters/       # 平台适配器（OneBot 等）
 │   │   │   ├── auth/           # RBAC 权限（JWT + API Key 双模式，集中归属校验）
 │   │   │   ├── api/            # FastAPI 路由
 │   │   │   ├── services/       # 服务层（WorldService/ActionService/MemoryService 等）
 │   │   │   ├── db/             # 数据访问层（models / repositories / embedding_dim_sync / migrations）
-│   │   │   ├── cost_control/   # 成本控制（原子预算、角色/用户配额、熔断器）
+│   │   │   ├── cost_control/   # 成本控制（跨零点安全预留预算、分域配额、按能力隔离原子熔断器）
 │   │   │   ├── security/       # Prompt 注入防护、启动校验、限流
-│   │   │   ├── scheduler/      # 调度器（后台任务 + 保留周期）
+│   │   │   ├── scheduler/      # 调度器（后台任务 + 保留周期 + 分区管理）
 │   │   │   ├── observability/  # OTel + Langfuse + Prometheus 可观测性
-│   │   │   ├── runtime.py      # 运行时依赖容器
+│   │   │   ├── runtime.py      # 运行时依赖容器与进程实例标识
+│   │   │   ├── worker.py       # 独立仿真与维护 Worker 入口（python -m src.worker）
 │   │   │   └── main.py         # FastAPI 入口（lifespan + 路由聚合）
-│   │   ├── alembic/            # 23 个数据库迁移
+│   │   ├── alembic/            # 26 个数据库迁移
 │   │   ├── eval_data/          # 检索质量评估标注集
-│   │   ├── scripts/            # 运维脚本（迁移协调、维度同步、LLM 可用性测试、评估）
+│   │   ├── scripts/            # 运维与评测脚本（eval_architecture / 迁移协调 / 维度同步 / 检索评估）
 │   │   ├── Dockerfile          # 多阶段构建（uv + Python 3.13-slim）
 │   │   └── tests/              # 测试（单元测试 + 集成测试）
 │   ├── frontend/               # React 19 前端

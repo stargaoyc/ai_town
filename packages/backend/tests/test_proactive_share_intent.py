@@ -117,15 +117,20 @@ def _stub_tick_pipeline(
 ) -> None:
     """替换 _execute_tick 的重依赖环节：只留分享门控分支走真实代码"""
 
-    async def fake_perceive(cid: UUID) -> dict[str, Any]:
+    async def fake_perceive_light(cid: UUID) -> dict[str, Any]:
+        del cid
         return {
-            "character": SimpleNamespace(name="小艾"),
-            "state": {"location": "cafe", "stamina": 80},
+            "character": SimpleNamespace(name="小艾", traits={}),
+            "state": {"location": "cafe", "stamina": 80, "satiety": 60, "phone_battery": 80},
             "world": {},
             "memories": [],
             "plans": [],
             "nearby_characters": [],
         }
+
+    async def fake_enrich(cid: UUID, base: dict[str, Any]) -> dict[str, Any]:
+        del cid
+        return base
 
     async def fake_decide(
         cid: UUID, ctx: dict[str, Any], cands: list[Action], obs: list[dict[str, Any]]
@@ -142,7 +147,8 @@ def _stub_tick_pipeline(
 
     monkeypatch.setattr(tick_module, "start_tick_trace", lambda cid: "trace")
     monkeypatch.setattr(tick_module, "end_tick_trace", lambda **kwargs: None)
-    monkeypatch.setattr(engine, "_perceive", fake_perceive)
+    monkeypatch.setattr(engine, "_perceive_light", fake_perceive_light)
+    monkeypatch.setattr(engine, "_enrich_perception", fake_enrich)
     monkeypatch.setattr(engine, "_decide", fake_decide)
     monkeypatch.setattr(engine, "_run_react_loop", passthrough_react)
     monkeypatch.setattr(engine, "_execute_action", noop)

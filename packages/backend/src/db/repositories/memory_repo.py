@@ -160,16 +160,7 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         window_hours: int = 24,
         similarity_threshold: float = 0.95,
     ) -> bool:
-        """向量化时改写式去重：与同角色近窗口已向量化记忆做余弦比对
-
-        相似度 >= threshold 判定为改写式重复（复审 N7 的正确实现路径——
-        pg_trgm 对中文无效，向量比对才是可靠信号）。
-
-         M3：距离过滤改为「ORDER BY 距离 LIMIT 1 后在应用层比对阈值」。
-        HNSW 只加速有序 Top-K 查询，原先 WHERE distance <= x 无排序会让
-        planner 退化为对窗口的顺序扫描；布尔语义不变——
-        「存在任一行 ≤ 阈值」⟺「最近邻 ≤ 阈值」。
-        """
+        """向量化阶段语义去重：利用 HNSW 有序 Top-1 查询比对同角色近窗口记忆余弦距离。"""
         since = before_ts - timedelta(hours=window_hours)
         vec_str = "[" + ",".join(str(v) for v in embedding) + "]"
         distance_limit = 1.0 - similarity_threshold
@@ -199,11 +190,7 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         return float(row["dist"]) <= distance_limit
 
     async def mark_duplicate(self, episode_id: UUID, character_id: UUID) -> None:
-        """标记为改写式重复：不落向量，materialized 置位防止 worker 重复拉取
-
-         H2：同时置 is_reflected=True——重复记忆不应进入反思池，
-        否则 count_unreflected 会把它们永久计入，反思被幻影计数反复触发。
-        """
+        """标记为重复记忆：不保存向量并置位 materialized 与 is_reflected。"""
         stmt = (
             update(MemoryEpisode)
             .where(MemoryEpisode.id == episode_id, MemoryEpisode.character_id == character_id)
@@ -285,15 +272,7 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         normalized_content: str,
         hours: int = 24,
     ) -> bool:
-        """检查近 N 小时内是否已存在归一化后相同的记忆（写入去重）
-
-        归一化规则与调用方一致：折叠全部空白字符为单个空格。
-        命中返回 True，调用方跳过写入，抑制重复行为产生的重复记忆。
-
-        已知局限：只能拦精确重复，拦不住改写式复述。曾试验 pg_trgm
-        相似度补充，中文文本实测相似度过低（真实改写对仅 0.3-0.4）不可用；
-        正确方案是 embedding worker 落向量后做余弦比对（待办，见复审文档 N7）。
-        """
+        """检查近窗口内是否存在空白归一化后相同的精确重复记忆（语义去重由 EmbeddingWorker 完成）。"""
         cutoff = datetime.now(UTC) - timedelta(hours=hours)
         stmt = (
             select(MemoryEpisode.id)

@@ -170,13 +170,20 @@ class CharacterRepository(BaseRepository[Character]):
             cid_str = str(character_id)
             await redis.delete(
                 f"char:{cid_str}:state",
-                f"char:{cid_str}:rec_ver",
                 f"char:{cid_str}:reflect:major",
                 f"char:{cid_str}:encounter:cooldown",
                 f"social:conv:active:{cid_str}",
             )
             if old_location:
-                await redis.srem(f"scene:{old_location}:characters", cid_str)
+                removed = await redis.srem(f"scene:{old_location}:characters", cid_str)
+                if removed:
+                    state_key = f"scene:{old_location}:state"
+                    cnt = await redis.hincrby(state_key, "current_count", -1)
+                    if cnt < 0:
+                        await redis.hset(state_key, "current_count", "0")
+                    vis = await redis.hincrby("world:scene:visitors", old_location, -1)
+                    if vis <= 0:
+                        await redis.hdel("world:scene:visitors", old_location)
 
         logger.info(
             "character_deleted",

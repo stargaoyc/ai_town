@@ -137,14 +137,7 @@ async def check_tool_servers_health() -> dict[str, Any]:
 
 @router.get("/servers/{server_name}", response_model=ServerDetailOut)
 async def get_tool_server_detail(server_name: str) -> dict[str, Any]:
-    """获取单个命名空间详情
-
-    Args:
-        server_name: 命名空间名称（如 "shop"）
-    """
-    if server_name == "health":
-        return await check_tool_servers_health()
-
+    """获取单个命名空间详情。"""
     ns = next((n for n in _NAMESPACES if n["name"] == server_name), None)
     if ns is None:
         raise HTTPException(status_code=404, detail=f"Tool namespace '{server_name}' not found")

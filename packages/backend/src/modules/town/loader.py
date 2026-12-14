@@ -55,11 +55,11 @@ class SceneLoader:
         for scene_data in scenes_list:
             scene = Scene.model_validate(scene_data)
             self._scenes[scene.id] = scene
-        logger.info("加载 %d 个场景", len(self._scenes))
+        logger.info("scenes_loaded", count=len(self._scenes))
 
         map_raw = yaml.safe_load(Path(map_path).read_text(encoding="utf-8"))
         self._world_map = WorldMap(adjacency=map_raw.get("adjacency", {}))
-        logger.info("加载世界地图: %d 个节点", len(self._world_map.adjacency))
+        logger.info("world_map_loaded", nodes=len(self._world_map.adjacency))
 
         # 校验连通矩阵：所有场景互相可达 + 对称性，不满足则启动报错
         self._validate_world_map()
@@ -200,7 +200,7 @@ class SceneLoader:
         # 加入角色集合
         chars_key = self.SCENE_CHARACTERS_KEY.format(scene_id=scene_id)
         await self.redis.sadd(chars_key, character_id)
-        logger.debug("角色 %s 进入场景 %s", character_id, scene_id)
+        logger.debug("scene_character_entered", character_id=character_id, scene_id=scene_id)
 
     async def character_leave(self, character_id: str, scene_id: str) -> None:
         """角色离开场景"""
@@ -211,7 +211,7 @@ class SceneLoader:
 
         chars_key = self.SCENE_CHARACTERS_KEY.format(scene_id=scene_id)
         await self.redis.srem(chars_key, character_id)
-        logger.debug("角色 %s 离开场景 %s", character_id, scene_id)
+        logger.debug("scene_character_left", character_id=character_id, scene_id=scene_id)
 
     async def get_present_characters(self, scene_id: str) -> list[str]:
         """获取场景内的所有角色 ID"""
@@ -220,14 +220,12 @@ class SceneLoader:
         return [str(m) for m in members]
 
     async def record_movement(self, character_id: str, from_scene: str, to_scene: str) -> None:
-        """移动记账单一入口：成员名单与在场计数缓存同步更新
-
-        Tick 移动与 API 移动都必须走此方法——此前两条路径各记一套账
-        （Tick 只记 VISITORS_KEY、API 只记名单），导致拥挤度与在场名单互相矛盾。
-        """
+        """移动记账单一入口：成员名单、current_count 与 VISITORS_KEY 同步更新并防负值。"""
         if from_scene == to_scene:
             return
         await self.character_leave(character_id, from_scene)
         await self.character_enter(character_id, to_scene)
-        await self.redis.hincrby(self.VISITORS_KEY, from_scene, -1)
+        remaining = await self.redis.hincrby(self.VISITORS_KEY, from_scene, -1)
+        if remaining <= 0:
+            await self.redis.hdel(self.VISITORS_KEY, from_scene)
         await self.redis.hincrby(self.VISITORS_KEY, to_scene, 1)

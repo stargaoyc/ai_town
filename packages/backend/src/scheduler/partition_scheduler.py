@@ -1,31 +1,4 @@
-"""分区生命周期调度器 - 每月预创建新分区 + 回收超期旧分区
-
-背景（v8 P1 延后项 #68）：
-原 pre_create_partitions 仅在应用启动时执行一次，若服务连续运行超过 3 个月，
-第 4 个月的分区不会自动创建，导致月初写入全量失败。
-
-方案：
-- 启动时执行一次（确保当前周期分区存在）
-- 每月 25 号 03:00 自动执行（提前 6 天预创建下月分区，留足容错窗口）
-- 通过 APScheduler AsyncIOScheduler 与 FastAPI lifespan 集成
-
-H9 补充回收半区：pre-create 只增不删，无回收会让分区数与存储无限膨胀。
-增速量级的两个边界（都不要当成事实使用）：
-- 理论上限由 character_tick_seconds 决定：=30 时每角色每天最多 2880 次 Tick，
-  20 角色下 action_records 与 character_state_history 各约 57,600 行/天；
-- 实际 Tick 周期受 LLM 延迟支配，通常远慢于配置值，真实增速只能实测。
-运维应以 Prometheus 指标 ai_town_character_tick_total 的实测斜率推算增速，
-不要信任理论值或任何历史估算。每月同刻在预创建之后执行 drop_old_partitions：
-- 按 pg_inherits 枚举子分区，解析分区名中的月份（与 pre_create 的
-  `{table}_YYYY_MM` 命名约定一致），整月超出 retention 边界的才删除
-- 先 DETACH 再 DROP：DETACH 只需父表短时排他锁，DROP 作用于已脱钩子表，
-  锁压力小；中途失败时已 DETACH 的子表仍是完整独立表，可人工恢复
-
-容错策略：
-- 任务执行失败仅记录日志，不中断调度器
-- pre_create_partitions 内部已有 undefined_table/duplicate_table 异常捕获
-- 即使某次失败，下个月仍会重试
-"""
+"""月度分区生命周期调度器：定时预创建未来分区并 DETACH/DROP 超期分区。"""
 
 from __future__ import annotations
 
@@ -206,7 +179,7 @@ def create_scheduler() -> AsyncIOScheduler:
         coalesce=True,
     )
 
-    # H9：月度分区回收任务（预创建后 5 分钟执行）
+    # 月度分区回收任务（预创建后 5 分钟执行）
     scheduler.add_job(
         _run_partition_retention,
         trigger=PARTITION_RETENTION_CRON,

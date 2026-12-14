@@ -1,8 +1,4 @@
-"""记忆域服务（E1：api/memory.py 内联编排下沉）
-
-将「角色名查询」「Person Memory 列表」「记忆列表」的跨表编排与序列化
-从路由层下沉，路由退化为参数校验与响应组装。
-"""
+"""记忆域服务：封装记忆与 Person Memory 查询编排。"""
 
 from __future__ import annotations
 

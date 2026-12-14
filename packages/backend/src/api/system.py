@@ -42,11 +42,7 @@ router = APIRouter(tags=["system"])
 
 @router.get("/health", response_model=HealthOut)
 async def health() -> HealthOut:
-    """健康检查
-
-    返回服务状态、各模块运行状态、World Tick ID。
-    必须模块失败时 status 为 "degraded"。
-    """
+    """健康检查：兼容单进程与 API-only / Worker 拆分部署模式。"""
     redis = get_redis()
     world_engine = get_world_engine()
     llm = get_llm()
@@ -56,49 +52,55 @@ async def health() -> HealthOut:
     partition_scheduler = get_partition_scheduler()
     onebot_adapter = get_onebot_adapter()
 
-    # 实际检查 Redis 连接是否存活（而非仅检查对象是否存在）
     redis_alive = False
+    world_tick = world_engine.tick_id if world_engine else 0
+    current_world_time: dict[str, Any] | None = None
+
     if redis:
         try:
             await redis.ping()
             redis_alive = True
+            # API-only 模式下由独立 Worker 推进世界，直接从 Redis world:state 读取全局时钟
+            ws = await redis.hgetall("world:state")
+            if ws:
+                if not world_tick and ws.get("tick_id"):
+                    world_tick = int(ws["tick_id"])
+                current_world_time = {
+                    "world_time": str(ws.get("world_time", "")),
+                    "weather": str(ws.get("weather", "sunny")),
+                }
         except Exception:
             redis_alive = False
 
-    must_modules = {
+    must_modules: dict[str, bool] = {
         "redis": redis_alive,
-        "world_engine": world_engine is not None,
         "llm": llm is not None,
         "action_registry": registry is not None,
     }
+    if settings.run_background_workers:
+        must_modules["world_engine"] = world_engine is not None
+
     optional_modules = {
+        "world_engine": world_engine is not None,
         "character_engine": character_engine is not None,
         "embedding_worker": embedding_worker is not None,
         "partition_scheduler": partition_scheduler is not None,
         "onebot_adapter": onebot_adapter._running if onebot_adapter else False,
     }
 
-    # 世界在推进但角色 Tick 缺员 = 小镇假活，必须显式降级而非仅靠
-    # optional_modules 布尔位让调用方自行推断
     degraded_reasons = [name for name, ok in must_modules.items() if not ok]
-    if world_engine is not None and character_engine is None:
+    if settings.run_background_workers and world_engine is not None and character_engine is None:
         degraded_reasons.append("character_engine")
 
     return HealthOut(
         status="ok" if not degraded_reasons else "degraded",
-        world_tick=world_engine.tick_id if world_engine else 0,
+        world_tick=world_tick,
         redis="connected" if redis_alive else "disconnected",
         must_modules=must_modules,
         optional_modules=optional_modules,
-        current_world_time=_get_current_world_time(),
+        current_world_time=current_world_time,
         degraded_reasons=degraded_reasons,
     )
-
-
-def _get_current_world_time() -> dict[str, Any] | None:
-    """读取当前世界时间（同步版本，用于 health 端点）"""
-    # 这里返回 None，实际时间通过 /admin/status 异步获取
-    return None
 
 
 @router.post(

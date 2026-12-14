@@ -47,49 +47,28 @@ class PerceptionMixin:
     redis: Redis
     llm: LLMClient
 
-    @trace_span("character.perceive")
-    async def _perceive(self, character_id: UUID) -> dict[str, Any]:
-        """感知环境 - 读取角色状态、世界状态、记忆、同场景其他角色
+    @trace_span("character.perceive_light")
+    async def _perceive_light(self, character_id: UUID) -> dict[str, Any]:
+        """轻量感知：仅读取角色实时状态、世界状态与基础档案，不触发向量检索与重查询。
 
-        Args:
-            character_id: 角色 ID
-
-        Returns:
-            dict: {
-                "character": Character,        # 角色档案
-                "state": dict,                 # 角色状态（Redis 缓存优先）
-                "world": dict,                 # 世界状态
-                "memories": list[dict],        # 相关记忆
-                "plans": list[Plan],           # 当前计划
-                "nearby_characters": list[dict],  # 同场景其他角色（用于多智能体交互）
-            }
+        供忙碌跳过（skip_busy）与 System 1 确定性快路径前置判定使用。
         """
-        # 从 Redis 读取实时状态（缓存优先）
         redis_state = await self.redis.hgetall(f"char:{character_id}:state")
         state: dict[str, Any] = (
             {str(k): decode_state_value(str(k), v) for k, v in redis_state.items()} if redis_state else {}
         )
 
-        # 从 Redis 读取世界状态（hgetall 返回值可能含 bytes，统一解码为 str）
         world_state = await self.redis.hgetall("world:state")
         world: dict[str, Any] = {
             str(k): v.decode() if isinstance(v, bytes) else v for k, v in (world_state or {}).items()
         }
 
-        world_now = _world_time_from_world(world)
-
-        # 读取角色档案、实时状态镜像与进行中计划（按虚拟时间过滤过期计划）
         async with db.session() as session:
-            char_repo = CharacterRepository(session)
-            result = await char_repo.get_character_with_state(character_id)
+            result = await CharacterRepository(session).get_character_with_state(character_id)
             if result is None:
                 raise ValueError(f"角色不存在: {character_id}")
             character, char_state = result
 
-            plan_repo = PlanRepository(session)
-            plans = await plan_repo.get_active_plans(character_id, world_time=world_now)
-
-        # 补齐缓存缺失字段
         numeric_keys = {"stamina", "satiety", "money", "phone_battery", "social_energy"}
         for key in numeric_keys:
             if key not in state and char_state:
@@ -109,6 +88,32 @@ class PerceptionMixin:
             state["social_energy"] = char_state.social_energy
             state["inventory"] = char_state.inventory
             state["current_action"] = char_state.current_action
+
+        return {
+            "character": character,
+            "state": state,
+            "world": world,
+            "memories": [],
+            "reflections": "暂无高层认知",
+            "diary": "暂无日记",
+            "recent_gossip": "暂无听说的消息",
+            "world_events": "暂无近期世界动态",
+            "plans": [],
+            "nearby_characters": [],
+            "relations": {},
+            "known_users": "（暂无认识的用户）",
+        }
+
+    @trace_span("character.perceive_enrich")
+    async def _enrich_perception(self, character_id: UUID, base_context: dict[str, Any]) -> dict[str, Any]:
+        """重感知补全：仅在进入 System 2（LLM 决策）时执行计划加载、向量检索与社交上下文组装。"""
+        character = base_context["character"]
+        state = base_context["state"]
+        world = base_context["world"]
+        world_now = _world_time_from_world(world)
+
+        async with db.session() as session:
+            plans = await PlanRepository(session).get_active_plans(character_id, world_time=world_now)
 
         # 语义检索相关记忆；embedding 失败时降级为空列表不阻断 Tick
         hour_now = _world_hour(world)
@@ -162,8 +167,6 @@ class PerceptionMixin:
                 )
 
             try:
-                # 语义优先：按当前情境召回相关反思（embedding 由反思保存时生成）；
-                # 不足 limit 或向量缺失（历史行/生成失败降级）时以最近反思补齐
                 refs: list[Reflection] = []
                 if query_vec:
                     refs = await ReflectionRepository(session).search_semantic(character_id, query_vec, limit=5)
@@ -182,7 +185,6 @@ class PerceptionMixin:
                     error=str(e),
                 )
 
-            # 加载最新一篇日报注入决策上下文
             try:
                 latest_diary = await DiaryRepository(session).get_latest(character_id, period="day")
                 if latest_diary and latest_diary.content:
@@ -195,8 +197,7 @@ class PerceptionMixin:
                     error=str(e),
                 )
 
-            # 检索最近听说的传闻（群体动力学 B4：作为社交话题提示注入，
-            # 让角色在 chat_with 中自然提起听来的消息，而非只沉默存档）
+            # 加载近期传闻作为社交话题提示注入
             try:
                 gossips = await MemoryRepository(session).fetch_recent_gossip(character_id, hours=24, limit=2)
                 if gossips:
@@ -209,7 +210,6 @@ class PerceptionMixin:
                     error=str(e),
                 )
 
-            # 加载角色全部出向关系（一次查询，供工具注入与同场景角色感知复用）
             try:
                 rels = await RelationRepository(session).get_relations(character_id)
                 relations_map = {str(r.target_id): r.strength for r in rels}
@@ -222,26 +222,19 @@ class PerceptionMixin:
                     error=str(e),
                 )
 
-            # 感知同场景其他角色（多智能体交互关键）
-            # 提供角色名、性格、当前动作、关系强度，供 LLM 决策是否发起社交
             if current_location:
                 try:
                     others = await CharacterRepository(session).get_characters_by_location(
                         location=current_location,
                         exclude_id=character_id,
                     )
-
-                    # 关系信息直接复用上方一次性加载的出向关系，避免逐角色查询（N+1）
                     for other_char, other_state in others:
                         oid = str(other_char.id)
                         rel_type = relation_types.get(oid, "stranger")
                         rel_strength = relations_map.get(oid, 0)
 
                         personality = (other_char.traits or {}).get("personality", [])
-                        if isinstance(personality, list):
-                            personality_text = "、".join(personality)
-                        else:
-                            personality_text = str(personality)
+                        personality_text = "、".join(personality) if isinstance(personality, list) else str(personality)
 
                         nearby_characters.append(
                             {
@@ -265,7 +258,6 @@ class PerceptionMixin:
                         error=str(e),
                     )
 
-        # 按热度加载认识的用户摘要，供镇内决策自然引用
         known_users_text = "（暂无认识的用户）"
         try:
             pm_service = PersonMemoryService(session_factory=db.session)
@@ -278,9 +270,7 @@ class PerceptionMixin:
             )
 
         return {
-            "character": character,
-            "state": state,
-            "world": world,
+            **base_context,
             "memories": memories,
             "reflections": reflections_text,
             "diary": diary_text,
@@ -291,3 +281,9 @@ class PerceptionMixin:
             "relations": relations_map,
             "known_users": known_users_text,
         }
+
+    @trace_span("character.perceive")
+    async def _perceive(self, character_id: UUID) -> dict[str, Any]:
+        """完整感知入口（轻量读取 + 重感知补全）。"""
+        base = await self._perceive_light(character_id)
+        return await self._enrich_perception(character_id, base)

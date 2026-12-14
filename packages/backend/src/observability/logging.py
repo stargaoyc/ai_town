@@ -131,10 +131,9 @@ def setup_logging(log_level: str = "info", log_format: str = "json") -> None:
     else:
         renderer = structlog.dev.ConsoleRenderer()
 
-    # 共享 processor chain：structlog 与标准库 foreign 日志共用，
-    # 确保 trace_id / 敏感键打码 / 上下文变量在两条路径上一致生效
     shared_processors: list[Any] = [
         structlog.contextvars.merge_contextvars,
+        structlog.stdlib.PositionalArgumentsFormatter(),
         structlog.processors.add_log_level,
         structlog.processors.TimeStamper(fmt="iso"),
         add_trace_context,
@@ -143,12 +142,15 @@ def setup_logging(log_level: str = "info", log_format: str = "json") -> None:
         structlog.processors.format_exc_info,
     ]
 
-    # structlog 配置：完整 processor chain 含 renderer，直接输出到 stderr
-    # cache_logger_on_first_use=False 确保模块导入时的 logger 在 setup_logging 后使用最新配置
+    # 统一路由至 stdlib logging，使所有 structlog 应用事件同时写入 stderr 与轮转日志文件
     structlog.configure(
-        processors=shared_processors + [renderer],
-        wrapper_class=structlog.make_filtering_bound_logger(level_num),
-        logger_factory=structlog.PrintLoggerFactory(file=sys.stderr),
+        processors=[
+            structlog.stdlib.filter_by_level,
+            *shared_processors,
+            structlog.stdlib.ProcessorFormatter.wrap_for_formatter,
+        ],
+        wrapper_class=structlog.stdlib.BoundLogger,
+        logger_factory=structlog.stdlib.LoggerFactory(),
         context_class=dict,
         cache_logger_on_first_use=False,
     )
@@ -192,6 +194,10 @@ def setup_logging(log_level: str = "info", log_format: str = "json") -> None:
         pass
 
     root = logging.getLogger()
+    # 热更新重建 handler 前显式关闭旧文件句柄，避免描述符泄漏
+    for old_handler in list(root.handlers):
+        if isinstance(old_handler, RotatingFileHandler):
+            old_handler.close()
     root.handlers = handlers
     root.setLevel(level_num)
 

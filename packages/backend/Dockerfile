@@ -82,4 +82,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
 # 或彻底改为独立 Init Job，避免并发 alembic upgrade
 # 经 sh 调用，不依赖工作区保留的可执行位（Windows checkout 会丢 +x）
 ENTRYPOINT ["sh", "./docker-entrypoint.sh"]
-CMD ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+CMD ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers", "--forwarded-allow-ips", "*"]

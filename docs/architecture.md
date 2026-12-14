@@ -1,6 +1,12 @@
 # 总体架构设计
 
-> 本文档定义 AI Town（二次元 AI 小镇陪伴智能体）的分层架构、核心循环、数据流闭环、技术栈选型，以及关键架构决策。文档基于后端 `packages/backend` 最新代码状态撰写，覆盖 World Engine、Character Tick、消息服务、QQ 接入、主动分享、LLM 客户端、数据架构与可观测性等全部子系统。
+> 本文档定义 AI Town 的分层架构、核心循环、数据流闭环、技术栈选型与关键架构决策。
+>
+> **演进说明**：自 [RFC-0001](rfc/0001-event-driven-actor-architecture.md) 与 [RFC-0002](rfc/0002-architecture-closure-and-flagship-polish.md) 起，系统已完成四项核心架构升级：
+> 1. **原生 AsyncOpenAI 统一网关**：移除 LangChain 依赖，复用持久化连接池，按能力（`chat`/`embed`/`media`）隔离原子 Lua 熔断器，Prompt 分层激活 Prefix Caching；
+> 2. **Virtual Actor + 双系统认知（System 1/2）**：引入统一虚拟时钟 `core/clock.py`、前置轻量预检与动作耗时门控，忙碌跳过与硬生理稳态路径实现零 Embedding / 零 LLM；
+> 3. **Transactional Outbox 与四平面拆分**：支持无状态 API 副本（`RUN_BACKGROUND_WORKERS=false`）与分片独立 Worker（`python -m src.worker`），通过 `outbox_events` + Redis Pub/Sub 跨进程扇出主动分享与热更新配置；
+> 4. **Hybrid RRF 检索与 O(1) 社交会话**：pgvector 语义检索融合词汇 RRF 重排，社交会话改用 O(1) Redis Pair/Set 索引替代 `SCAN`。
 
 ---
 

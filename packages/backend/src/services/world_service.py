@@ -1,8 +1,4 @@
-"""世界域服务：World 状态/事件查询编排（P-2：api/world.py 内联编排下沉）
-
-将「Redis world:state 读取 + 兼容解析 + 活跃角色数」「世界事件查询 + 序列化」
-从路由层下沉，路由退化为参数校验与响应组装。无 HTTP 概念。
-"""
+"""世界域服务：封装世界实时状态与事件时间线查询。"""
 
 from __future__ import annotations
 

@@ -31,9 +31,6 @@ from src.observability.tracing import trace_span
 
 logger = get_logger(__name__)
 
-_VIDEO_POLL_INTERVAL = settings.media_video_poll_interval
-_VIDEO_MAX_POLLS = settings.media_video_max_polls
-
 # 预算归属与在途预留上下文（跨 await 传播，任务间隔离）
 _cost_scope_character: ContextVar[str | None] = ContextVar("cost_scope_character", default=None)
 _cost_scope_user: ContextVar[str | None] = ContextVar("cost_scope_user", default=None)
@@ -205,8 +202,56 @@ class LLMClient:
     def _is_openrouter(base_url: str) -> bool:
         return "openrouter.ai" in base_url
 
+    @staticmethod
+    def _mock_embedding(text: str) -> list[float]:
+        """生成确定性归一化模拟向量，供 LLM_MOCK_ENABLED=true 离线演示使用。"""
+        import hashlib
+        import math
+
+        dim = max(1, settings.embedding_dim)
+        seed = hashlib.blake2b(text.encode("utf-8"), digest_size=32).digest()
+        raw = [((seed[i % len(seed)] / 255.0) * 2.0 - 1.0) for i in range(dim)]
+        norm = math.sqrt(sum(v * v for v in raw)) or 1.0
+        return [v / norm for v in raw]
+
+    @staticmethod
+    def _mock_structured_payload(schema: dict[str, Any]) -> dict[str, Any]:
+        """按 JSON Schema 构造最小合法模拟输出，覆盖决策/反思/计划/群聊判定场景。"""
+        props = schema.get("properties", {})
+        if "action" in props and "reason" in props:
+            return {
+                "action": "wait",
+                "reason": "今天小镇很安静，先观察一下周围",
+                "params": {},
+                "duration": 10,
+                "proactiveShareIntent": False,
+                "planChanges": [],
+                "createPlanChanges": [],
+            }
+        if "should_reply" in props:
+            return {"should_reply": False, "reason": "mock_skip"}
+        if "reflections" in props:
+            return {"reflections": []}
+        if "metas" in props:
+            return {"metas": []}
+        if "plans" in props:
+            return {"plans": [{"title": "去咖啡店坐一会儿", "description": "放松并观察小镇日常", "reason": "保持节奏"}]}
+        if "title" in props and "content" in props and "mood" in props:
+            return {"title": "平静的一天", "content": "今天在小镇里度过了轻松的时光。", "mood": "calm"}
+        if "delta" in props:
+            return {"delta": 2, "reason": "轻松愉快的交流"}
+        out: dict[str, Any] = {}
+        for key, spec in props.items():
+            t = spec.get("type", "string")
+            out[key] = {"string": "mock", "integer": 0, "number": 0.0, "boolean": False, "array": [], "object": {}}.get(
+                t, "mock"
+            )
+        return out
+
     async def embed(self, text: str) -> list[float]:
         """生成文本嵌入向量（带进程内缓存、多源降级与 embed 独立熔断）。"""
+        if settings.llm_mock_enabled:
+            return self._mock_embedding(text)
         cached = self._embed_cache.get(text)
         if cached is not None:
             return cached
@@ -252,6 +297,8 @@ class LLMClient:
 
     async def embed_batch(self, texts: list[str]) -> list[list[float]]:
         """批量生成文本嵌入向量（单次数组往返）。"""
+        if settings.llm_mock_enabled:
+            return [self._mock_embedding(t) for t in texts]
         await self._check_cost_control(capability="embed")
         start_perf = time.perf_counter()
         try:
@@ -410,6 +457,12 @@ class LLMClient:
         essential: bool = True,
     ) -> tuple[str, LLMUsage]:
         """对话并返回真实 token 用量（支持 Prefix Cache 指标采集）。"""
+        if settings.llm_mock_enabled:
+            mock_reply = json.dumps(
+                {"response": "嗯，我刚在小镇里逛了一圈，今天天气还不错呢。", "emotion": "calm", "action": ""},
+                ensure_ascii=False,
+            )
+            return mock_reply, EMPTY_USAGE
         start_perf = time.perf_counter()
         await self._check_cost_control(essential=essential, capability="chat")
         try:
@@ -543,7 +596,10 @@ class LLMClient:
         image: list[str] | None = None,
         return_base64: bool = False,
     ) -> str:
-        """生成图像，接入 media 能力熔断器与定额预算。"""
+        """生成图像，接入 media 能力熔断器、定额预算与 Prometheus 指标。"""
+        if settings.llm_mock_enabled:
+            return "https://example.invalid/mock-image.png"
+        start_perf = time.perf_counter()
         est_cost = settings.llm_price_image_usd
         await self._check_cost_control(capability="media", reserve_estimate=est_cost)
         try:
@@ -565,6 +621,12 @@ class LLMClient:
             if result is None:
                 raise ValueError("image_generation_no_result")
 
+            elapsed = time.perf_counter() - start_perf
+            from src.observability.metrics import LLM_CALL_DURATION, LLM_CALL_TOTAL, LLM_COST_TOTAL
+
+            LLM_CALL_TOTAL.labels(model=settings.model_image, status="success").inc()
+            LLM_CALL_DURATION.labels(model=settings.model_image).observe(elapsed)
+            LLM_COST_TOTAL.inc(est_cost)
             await self._record_cost_control_success(0, est_cost, capability="media")
             logger.info("image_generated", prompt_length=len(prompt), size=size, ratio=ratio)
             return result
@@ -573,6 +635,9 @@ class LLMClient:
             raise
         except Exception:
             await self._record_cost_control_failure(capability="media")
+            from src.observability.metrics import LLM_CALL_TOTAL
+
+            LLM_CALL_TOTAL.labels(model=settings.model_image, status="failed").inc()
             raise
 
     async def generate_video(
@@ -586,7 +651,10 @@ class LLMClient:
         negative_prompt: str | None = None,
         seed: int | None = None,
     ) -> str:
-        """提交异步视频任务并轮询完成，接入 media 能力熔断器与定额预算。"""
+        """提交异步视频任务并轮询完成，接入 media 能力熔断器、定额预算与 Prometheus 指标。"""
+        if settings.llm_mock_enabled:
+            return "https://example.invalid/mock-video.mp4"
+        start_perf = time.perf_counter()
         est_cost = settings.llm_price_video_usd
         await self._check_cost_control(capability="media", reserve_estimate=est_cost)
         try:
@@ -623,6 +691,12 @@ class LLMClient:
                 raise ValueError(f"video_task_no_id: {task_data}")
 
             video_url = await self._poll_video_result(api_base, str(video_id))
+            elapsed = time.perf_counter() - start_perf
+            from src.observability.metrics import LLM_CALL_DURATION, LLM_CALL_TOTAL, LLM_COST_TOTAL
+
+            LLM_CALL_TOTAL.labels(model=settings.model_video, status="success").inc()
+            LLM_CALL_DURATION.labels(model=settings.model_video).observe(elapsed)
+            LLM_COST_TOTAL.inc(est_cost)
             await self._record_cost_control_success(0, est_cost, capability="media")
             logger.info("video_generated", video_id=video_id, prompt_length=len(prompt))
             return video_url
@@ -631,13 +705,18 @@ class LLMClient:
             raise
         except Exception:
             await self._record_cost_control_failure(capability="media")
+            from src.observability.metrics import LLM_CALL_TOTAL
+
+            LLM_CALL_TOTAL.labels(model=settings.model_video, status="failed").inc()
             raise
 
     async def _poll_video_result(self, api_base: str, video_id: str) -> str:
         client = await self._get_http_client()
         headers = {"Authorization": f"Bearer {settings.openai_api_key}"}
-        for attempt in range(_VIDEO_MAX_POLLS):
-            await asyncio.sleep(_VIDEO_POLL_INTERVAL)
+        max_polls = settings.media_video_max_polls
+        poll_interval = settings.media_video_poll_interval
+        for attempt in range(max_polls):
+            await asyncio.sleep(poll_interval)
             resp = await client.get(f"{api_base}/agnesapi", params={"video_id": video_id}, headers=headers)
             resp.raise_for_status()
             data = resp.json()
@@ -650,7 +729,7 @@ class LLMClient:
                 return str(url)
             if status == "failed":
                 raise RuntimeError(f"video_generation_failed: {data.get('error')}")
-        raise TimeoutError(f"video_poll_timeout: video_id={video_id}, max_polls={_VIDEO_MAX_POLLS}")
+        raise TimeoutError(f"video_poll_timeout: video_id={video_id}, max_polls={max_polls}")
 
     # === Structured Output ===
 
@@ -674,6 +753,9 @@ class LLMClient:
     ) -> tuple[dict[str, Any], LLMUsage]:
         """结构化输出并返回真实 token 用量。"""
         pydantic_model = self._schema_to_pydantic(schema)
+        if settings.llm_mock_enabled:
+            mock_data = self._mock_structured_payload(schema)
+            return pydantic_model.model_validate(mock_data).model_dump(), EMPTY_USAGE
         messages = self._build_messages(prompt, system_prompt=system_prompt)
 
         start_perf = time.perf_counter()

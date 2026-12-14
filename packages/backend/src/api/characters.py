@@ -7,7 +7,7 @@
 - 角色状态历史与消息历史
 """
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -25,6 +25,7 @@ from src.db.repositories import (
     MessageRepository,
     PlanRepository,
     ReflectionRepository,
+    RelationRepository,
 )
 from src.db.session import db
 from src.modules import RelationGraph
@@ -454,28 +455,21 @@ async def get_character_nearby(character_id: str) -> dict[str, Any]:
     if not location:
         return {"data": [], "total": 0, "location": None}
 
-    # 查询同场景其他角色
+    # 查询同场景其他角色并单次批量加载关系（只读路径不触发关系行创建，消除 N+1）
     async with db.session() as session:
         repo = CharacterRepository(session)
         others = await repo.get_characters_by_location(location=location, exclude_id=cid)
+        rels = await RelationRepository(session).get_relations(cid)
+        rel_by_target = {r.target_id: r for r in rels}
 
-        # 批量查关系（避免 N+1）
-        graph = RelationGraph(session, redis)
         result_data = []
         for other_char, other_state in others:
-            try:
-                rel = await graph.get_relation(cid, other_char.id)
-                rel_type = rel.relationship_type if rel else "stranger"
-                strength = rel.strength if rel else 0
-            except Exception:
-                rel_type = "stranger"
-                strength = 0
+            rel = rel_by_target.get(other_char.id)
+            rel_type = rel.relationship_type if rel else "stranger"
+            strength = rel.strength if rel else 0
 
             personality = (other_char.traits or {}).get("personality", [])
-            if isinstance(personality, list):
-                personality_text = "、".join(personality)
-            else:
-                personality_text = str(personality)
+            personality_text = "、".join(personality) if isinstance(personality, list) else str(personality)
 
             current_action_name = None
             if other_state.current_action:
@@ -505,10 +499,11 @@ async def get_character_nearby(character_id: str) -> dict[str, Any]:
 async def record_interaction(
     character_id: str,
     target_id: str,
+    _user: AdminOrOperator,
     strength_delta: int = 0,
     notes: str | None = None,
 ) -> dict[str, Any]:
-    """记录角色间互动（更新关系）"""
+    """记录角色间互动并更新关系（需 admin/operator 权限）。"""
     redis = get_redis()
     if not redis:
         raise HTTPException(status_code=503, detail="Redis not connected")
@@ -519,12 +514,16 @@ async def record_interaction(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid UUID format") from None
 
+    if cid == tid:
+        raise HTTPException(status_code=400, detail="character_id and target_id must differ")
+
     async with db.session() as session:
         graph = RelationGraph(session, redis)
         try:
             snap_a, snap_b = await graph.update_on_interaction(cid, tid, strength_delta, notes)
         except Exception as e:
-            raise HTTPException(status_code=400, detail=str(e)) from e
+            logger.error("record_interaction_failed", character_id=character_id, target_id=target_id, error=str(e), exc_info=True)
+            raise HTTPException(status_code=500, detail="Internal server error") from e
 
     return {
         "a_to_b": {
@@ -628,6 +627,13 @@ async def get_character_messages(
     """
     privileged = is_privileged(user)
     auth_user_id = user["user_id"]
+    limit = min(max(limit, 1), 200)
+
+    def _msg_sort_key(msg: Any) -> datetime:
+        ts = getattr(msg, "created_at", None)
+        if ts is None:
+            return datetime.min.replace(tzinfo=UTC)
+        return ts if ts.tzinfo is not None else ts.replace(tzinfo=UTC)
 
     async with db.session() as session:
         conv_repo = ConversationRepository(session)
@@ -646,13 +652,9 @@ async def get_character_messages(
                 order_desc=True,
             )
             all_messages.extend(msgs)
-        # 按时间倒序排序后截断
-        all_messages.sort(
-            key=lambda m: m.created_at or datetime.min,
-            reverse=True,
-        )
+        # 按时间倒序截断后转为时间正序（旧到新）
+        all_messages.sort(key=_msg_sort_key, reverse=True)
         all_messages = all_messages[:limit]
-        # 返回正序（旧到新）
         all_messages.reverse()
     return {
         "data": [
@@ -661,7 +663,13 @@ async def get_character_messages(
                 "conversation_id": str(m.conversation_id),
                 "sender": m.sender,
                 "content": m.content,
+                "created_at": m.created_at.isoformat() if m.created_at else None,
                 "timestamp": m.created_at.isoformat() if m.created_at else None,
+                "share_type": (
+                    m.extra_data.get("share_type")
+                    if isinstance(getattr(m, "extra_data", None), dict)
+                    else None
+                ),
             }
             for m in all_messages
         ],

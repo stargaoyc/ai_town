@@ -124,9 +124,7 @@ class PromptGuard:
         2. 转义 HTML 特殊字符（< > &）
         3. 限制长度（截断到 max_length）
 
-        S-6 策略统一：注入「检测→拒绝」是 check_injection 的职责（调用方在
-        sanitize 前已拦截）；本函数只做无害化清理，不按注入模式删除片段——
-        删除会让句子语义错乱后再喂给 LLM，反而制造新的不可预期输入。
+        注入拦截由 check_injection 承担，本函数仅做控制字符清理、引号全角化、HTML 转义与截断。
 
         Args:
             text: 原始用户输入

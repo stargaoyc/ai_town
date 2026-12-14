@@ -65,7 +65,19 @@ function ChatPage() {
     }
   };
 
-  const allMessages = (messages?.data ?? []).slice().reverse();
+  // 后端 GET /characters/{id}/messages 已按时间正序（旧到新）返回，直接展示无需反转
+  const allMessages = messages?.data ?? [];
+
+  const formatMessageTime = (m: { created_at?: string | null; timestamp?: string | null }) => {
+    const raw = m.created_at || m.timestamp;
+    if (!raw) return "";
+    const date = new Date(raw);
+    if (Number.isNaN(date.getTime())) return "";
+    return date.toLocaleTimeString("zh-CN", {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  };
 
   return (
     <div className="flex flex-col h-[calc(100vh-6rem)] animate-fade-in-up">
@@ -137,10 +149,7 @@ function ChatPage() {
                   {m.content}
                 </div>
                 <span className="text-[10px] text-twilight-300 mt-1 block px-1">
-                  {new Date(m.created_at).toLocaleTimeString("zh-CN", {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
+                  {formatMessageTime(m as { created_at?: string | null; timestamp?: string | null })}
                 </span>
               </div>
             </motion.div>

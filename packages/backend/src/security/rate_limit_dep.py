@@ -22,7 +22,7 @@ def rate_limit(
 
     Args:
         fail_closed: 限流器不可用时的策略。登录等暴力破解防护端点应设 True
-            （拒绝而非放行，S-4）；普通业务端点保持 False（可用性优先）。
+            （拒绝而非放行）；普通业务端点保持 False（可用性优先）。
     """
 
     async def dependency(request: Request) -> None:

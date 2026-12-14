@@ -131,7 +131,7 @@ class EmbeddingWorker:
                     if batch_embeddings is None:
                         raise RuntimeError(f"embedding_batch_failed: {batch_error}")
                     embedding = batch_embeddings[i]
-                    # 改写式去重：与同角色近窗口记忆余弦比对（复审 N7 正确路径）
+                    # 语义去重：与同角色近窗口已向量化记忆比对余弦距离
                     if settings.memory_dedup_enabled:
                         is_dup = await repo.find_paraphrase_duplicate(
                             character_id=episode.character_id,

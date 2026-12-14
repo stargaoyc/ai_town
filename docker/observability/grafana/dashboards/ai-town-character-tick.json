@@ -6,10 +6,10 @@
   "links": [],
   "panels": [
     {
-      "title": "Character Tick 耗时 (by character)",
+      "title": "Character Tick 耗时分布",
       "type": "timeseries",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 0},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
       "targets": [
         {"expr": "histogram_quantile(0.95, sum(rate(ai_town_character_tick_duration_seconds_bucket[5m])) by (le))", "legendFormat": "p95 (all)", "refId": "A"},
         {"expr": "histogram_quantile(0.50, sum(rate(ai_town_character_tick_duration_seconds_bucket[5m])) by (le))", "legendFormat": "p50 (all)", "refId": "B"}
@@ -17,10 +17,41 @@
       "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []}
     },
     {
-      "title": "Character Tick 次数 (by character)",
+      "title": "双系统决策分流速率 (skip_busy / system1 / system2)",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "targets": [
+        {"expr": "sum(rate(ai_town_decision_path_total[5m])) by (path) * 60", "legendFormat": "{{path}} /min", "refId": "A"}
+      ],
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}
+    },
+    {
+      "title": "Virtual Actor 邮箱积压深度 (max / avg)",
       "type": "timeseries",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+      "targets": [
+        {"expr": "max(ai_town_actor_mailbox_depth)", "legendFormat": "max depth", "refId": "A"},
+        {"expr": "avg(ai_town_actor_mailbox_depth)", "legendFormat": "avg depth", "refId": "B"}
+      ],
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}
+    },
+    {
+      "title": "Transactional Outbox 事件吞吐 (recorded / published)",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+      "targets": [
+        {"expr": "sum(rate(ai_town_outbox_events_total[5m])) by (event_type, status) * 60", "legendFormat": "{{event_type}} {{status}}", "refId": "A"}
+      ],
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}
+    },
+    {
+      "title": "Character Tick 次数 (by character)",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16},
       "targets": [
         {"expr": "sum(rate(ai_town_character_tick_total[5m])) by (character_id) * 60", "legendFormat": "{{character_id}} ticks/min", "refId": "A"}
       ],
@@ -30,7 +61,7 @@
       "title": "Character Tick 错误次数 (by character)",
       "type": "timeseries",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 16},
       "targets": [
         {"expr": "sum(rate(ai_town_character_tick_errors_total[5m])) by (character_id) * 60", "legendFormat": "{{character_id}} errors/min", "refId": "A"}
       ],
@@ -40,7 +71,7 @@
       "title": "Action 执行次数 (by action, by status)",
       "type": "timeseries",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 24},
       "targets": [
         {"expr": "sum(rate(ai_town_action_execution_total[5m])) by (action_id, status) * 60", "legendFormat": "{{action_id}} {{status}}", "refId": "A"}
       ],
@@ -50,7 +81,7 @@
       "title": "Action 执行耗时 p95 (by action)",
       "type": "timeseries",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 16},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 24},
       "targets": [
         {"expr": "histogram_quantile(0.95, sum(rate(ai_town_action_execution_duration_seconds_bucket[5m])) by (le, action_id))", "legendFormat": "{{action_id}} p95", "refId": "A"}
       ],
@@ -60,7 +91,7 @@
       "title": "Character Tick 日志流",
       "type": "logs",
       "datasource": {"type": "loki", "uid": "loki"},
-      "gridPos": {"h": 10, "w": 24, "x": 0, "y": 24},
+      "gridPos": {"h": 10, "w": 24, "x": 0, "y": 32},
       "targets": [{"expr": "{service=\"backend\"} |= \"character_tick\"", "refId": "A"}],
       "options": {"showTime": true, "showLabels": false, "wrapLogMessage": true, "prettifyLogMessage": true, "enableLogDetails": true, "dedupStrategy": "none", "sortOrder": "Descending"}
     }
@@ -73,6 +104,6 @@
   "timezone": "browser",
   "title": "AI Town - Character Tick",
   "uid": "ai-town-character-tick",
-  "version": 1,
+  "version": 2,
   "weekStart": ""
 }

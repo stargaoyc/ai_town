@@ -66,6 +66,7 @@ from src.observability.metrics import (
     CHARACTER_TICK_TOTAL,
     DECISION_PATH_TOTAL,
     MEMORY_WRITE_GATED_TOTAL,
+    OUTBOX_EVENTS_TOTAL,
 )
 from src.observability.tracing import trace_span
 from src.runtime import get_duration_calculator, get_movement_system, get_scene_loader, get_schedule_system
@@ -91,7 +92,7 @@ def _resolve_action_id(raw_action: Any, candidates: list[Action]) -> str:
         return action_id
     valid_action_ids = [a.id for a in candidates]
     if action_id not in valid_action_ids:
-        logger.warn("invalid_action", action=action_id, fallback="wait")
+        logger.warning("invalid_action", action=action_id, fallback="wait")
         if "wait" in valid_action_ids:
             return "wait"
         return valid_action_ids[0] if valid_action_ids else "wait"
@@ -295,27 +296,25 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
 
         start_tick_trace(cid)
         try:
-            # 1. 感知环境
-            context = await self._perceive(character_id)
+            # 1. 轻量预检：仅读实时状态与基础档案，不触发 Embedding 与向量检索
+            context = await self._perceive_light(character_id)
 
-            # 1.5 处理待回复的跨角色会话事件
-            replied_count = 0
+            # O(1) 检查是否存在待回复的跨角色会话（作为唤醒 System 2 的中断信号）
+            has_pending_social = False
             try:
-                replied_count = await self._handle_pending_conversations(character_id, context) or 0
+                from src.memory.social_conversation import SocialConversationService
+
+                has_pending_social = bool(await SocialConversationService().pending_for(cid))
             except Exception as e:
-                logger.warning("pending_conversation_step_failed", character_id=cid, error=str(e))
+                logger.warning("pending_conversation_probe_failed", character_id=cid, error=str(e))
 
             # 2. 候选过滤
             candidates = self.registry.get_candidates(context["state"], scene=context["state"].get("location"))
-            if any(a.id == "group_activity" for a in candidates):
-                if len(context.get("nearby_characters") or []) < 2:
-                    candidates = [a for a in candidates if a.id != "group_activity"]
-
             if not candidates:
-                logger.warn("no_candidates", character_id=cid)
+                logger.warning("no_candidates", character_id=cid)
                 return
 
-            # 2.5 动作耗时门控与 System 1 快路径判定
+            # 2.5 动作耗时门控与 System 1 快路径判定（在重感知与 Embedding 之前截断）
             world_now = self._world_time_from_context(context)
             schedule_system = get_schedule_system()
             is_sleeping_hour = False
@@ -329,7 +328,7 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
                 candidates=candidates,
                 world_now=world_now,
                 is_sleeping_hour=is_sleeping_hour,
-                has_interrupt=has_interrupt or replied_count > 0,
+                has_interrupt=has_interrupt or has_pending_social,
             )
             DECISION_PATH_TOTAL.labels(path=fast_outcome.path.value).inc()
 
@@ -338,7 +337,7 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
                 logger.debug("character_tick_skipped_busy", character_id=cid, reason=fast_outcome.reason)
                 return
 
-            # 3. 决策分流：System 1 零 LLM 决策 vs System 2 LLM ReAct
+            # 3. 决策分流：System 1 零 LLM/零向量检索 vs System 2 完整感知与 ReAct
             if fast_outcome.path == DecisionPath.SYSTEM1 and fast_outcome.decision is not None:
                 decision = fast_outcome.decision
                 logger.info(
@@ -348,6 +347,21 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
                     trigger=fast_outcome.reason,
                 )
             else:
+                context = await self._enrich_perception(character_id, context)
+
+                if has_pending_social:
+                    try:
+                        await self._handle_pending_conversations(character_id, context)
+                    except Exception as e:
+                        logger.warning("pending_conversation_step_failed", character_id=cid, error=str(e))
+
+                if any(a.id == "group_activity" for a in candidates):
+                    if len(context.get("nearby_characters") or []) < 2:
+                        candidates = [a for a in candidates if a.id != "group_activity"]
+                if not candidates:
+                    logger.warning("no_candidates", character_id=cid)
+                    return
+
                 decision = await self._decide(character_id, context, candidates, [])
                 decision = await self._run_react_loop(character_id, context, candidates, decision, lock_lost=lock_lost)
                 if lock_lost.is_set():
@@ -409,21 +423,7 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
         *,
         lost: asyncio.Event,
     ) -> DecisionResult:
-        """结构化相遇（G1）：空闲时概率发起同场景闲聊
-
-        决策为 wait 且同场景存在其他空闲角色时，按 social_encounter_probability
-        概率把决策替换为 chat_with（目标为随机在场者），并写 Redis 冷却键防刷。
-        替代「交互完全依赖 LLM 偶然决策」的被动模式；相遇不触发 ReAct 循环。
-
-        Args:
-            character_id: 角色 ID
-            decision: 当前决策（仅 wait 时可能被替换）
-            context: 感知环境结果（nearby_characters）
-            lost: 看门狗失锁信号（透传，保持写入闸口语义）
-
-        Returns:
-            替换后的决策（未命中时为原决策）
-        """
+        """结构化相遇：空闲时按概率发起同场景闲聊并写入冷却键。"""
         if not settings.social_encounter_enabled or decision.action != "wait":
             return decision
         # 遵守 chat_with 前置条件：显式给出社交能量且不足 10 时不强行触发偶遇闲聊
@@ -913,8 +913,7 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
                 new_mood=mood_delta,
             )
 
-        # 关系强度变化（不再即时写 PG，暂存到 context，
-        # 由 _execute_action 的主事务统一落库，消除「关系已写、行为记录回滚」的部分提交窗口）
+        # 关系强度变化（暂存到 context，由主事务统一落库）
         relation_delta = tool_result.get("relation_strength_delta")
         target_id = tool_result.get("target_id")
         if relation_delta and target_id:
@@ -925,6 +924,20 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
                 character_id=str(character_id),
                 target_id=str(target_id),
                 delta=relation_delta,
+            )
+
+        # 双向送礼：暂存收礼方库存增量与收礼记忆，在主事务内与送礼方扣减原子落库
+        recipient_inv = tool_result.get("recipient_inventory_delta")
+        if recipient_inv and isinstance(recipient_inv, dict) and target_id:
+            gifts = context.setdefault("pending_recipient_gifts", [])
+            gifts.append(
+                {
+                    "target_id": str(target_id),
+                    "inventory_delta": dict(recipient_inv),
+                    "item_id": str(tool_result.get("item_id") or ""),
+                    "item_name": str(tool_result.get("item_name") or tool_result.get("item_id") or "礼物"),
+                    "location": str(state.get("location") or "unknown"),
+                }
             )
 
     async def _apply_pending_artifacts(
@@ -955,6 +968,50 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
                 new_strength=snap_ab.strength,
             )
 
+        # 双向送礼落库：增加收礼方库存、刷新其缓存，并写入收礼情景记忆
+        pending_gifts = context.get("pending_recipient_gifts") or []
+        if pending_gifts:
+            char_repo = CharacterRepository(session)
+            gift_mem_repo = MemoryRepository(session)
+            gift_episode_svc = EpisodeService(self.llm, gift_mem_repo, prompts=self.prompts)
+            giver_name = getattr(context.get("character"), "name", None) or str(character_id)
+            for gift in pending_gifts:
+                try:
+                    recipient_id = UUID(str(gift["target_id"]))
+                except (ValueError, TypeError):
+                    continue
+                target_pair = await char_repo.get_character_with_state(recipient_id)
+                if target_pair is None:
+                    continue
+                target_char, target_state = target_pair
+                target_inv = dict(target_state.inventory or {}) if target_state else {}
+                for gid, qty in (gift.get("inventory_delta") or {}).items():
+                    new_qty = max(0, int(target_inv.get(gid, 0) or 0) + int(qty))
+                    if new_qty > 0:
+                        target_inv[gid] = new_qty
+                    elif gid in target_inv:
+                        del target_inv[gid]
+                await char_repo.update_state(recipient_id, inventory=target_inv)
+                if self.redis is not None:
+                    try:
+                        await self.redis.hset(
+                            f"char:{recipient_id}:state",
+                            mapping=encode_state_mapping({"inventory": target_inv}),  # type: ignore[arg-type]
+                        )
+                    except Exception:
+                        pass
+                await gift_episode_svc.create_episode(
+                    recipient_id,
+                    f"收到了{giver_name}送的{gift['item_name']}，觉得很开心。",
+                    action_id="receive_gift",
+                    location=gift.get("location"),
+                    importance=_TOOL_MEMORY_IMPORTANCE,
+                    character_name=target_char.name,
+                    reason=f"收到{giver_name}的礼物",
+                    mood="happy",
+                    related_characters=[character_id],
+                )
+
         pending_memories = context.get("pending_tool_memories") or []
         if not pending_memories:
             return
@@ -984,16 +1041,9 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
 
     @staticmethod
     def _current_is_workday(context: dict[str, Any]) -> bool:
-        """从世界时钟推导是否工作日（周一至五），供 workday_only 场景开放判断
-
-        world_time 缺失/非法（冷启动早期）按工作日处理——与 is_workday 缺省值一致，
-        不因时钟未就绪而额外收紧场景准入。
-        """
-        raw = str(context.get("world", {}).get("world_time") or "")
-        try:
-            return datetime.fromisoformat(raw).weekday() < 5
-        except ValueError:
-            return True
+        """从虚拟世界时钟推导是否工作日（周一至五），解析失败按工作日处理。"""
+        dt = _world_time_from_world(context.get("world") or {})
+        return dt.weekday() < 5 if dt is not None else True
 
     @staticmethod
     def _weather_move_multiplier(context: dict[str, Any]) -> float:
@@ -1152,7 +1202,7 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
         # 计算状态变更：
         # - move 使用移动矩阵的真实耗时（已在 MovementSystem 内乘天气移动倍率，
         #   不再经 DurationCalculator 二次修正——天气对移动只计费一次）
-        # - 其余动作在基础/动态耗时之上叠加天气/拥挤/体力/情绪修正（M9c）
+        # - 其余动作在基础/动态耗时之上叠加天气、拥挤度、体力与情绪修正
         # - LLM 动态时长仅在 Action 声明 allow_dynamic_duration 时生效，防止任意改时长
         if move_total_minutes is not None:
             duration = move_total_minutes
@@ -1252,6 +1302,7 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
                         },
                     )
                 )
+                OUTBOX_EVENTS_TOTAL.labels(event_type="character.action_executed", status="recorded").inc()
 
                 # 写入状态历史快照（支持前端状态趋势图表）
 
@@ -1310,7 +1361,7 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
                         error=str(e),
                     )
 
-                # 应用 LLM 新建计划（层级体系 B3：character_id 服务端绑定，天然防越权）
+                # 应用 LLM 新建计划（character_id 服务端绑定，防止跨角色写入）
                 if decision.create_plan_changes:
                     plan_repo = PlanRepository(session)
                     await PlanChangeApplier.create_plans(

@@ -1,0 +1,40 @@
+name: Bug Report
+description: Report a reproducible bug or regression in AI Town
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Description
+      description: Clear summary of what happened vs. what you expected.
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Backend / World & Actor Engine
+        - Backend / Memory & Retrieval
+        - Backend / LLM Gateway & Cost Control
+        - Backend / Messaging & OneBot Adapter
+        - Frontend / Web Dashboard
+        - Deployment / Docker & Observability
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction Steps
+      description: Minimal steps, config flags (without secrets), and relevant logs.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: |
+        - OS:
+        - Deployment mode: single-process / split api+worker / bare-metal
+        - Commit SHA:

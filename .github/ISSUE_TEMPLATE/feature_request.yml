@@ -1,0 +1,25 @@
+name: Feature Request
+description: Propose a new capability, module, or architecture RFC
+title: "[Feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What user or engineering problem does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the expected behavior, API/config surface, and trade-offs.
+    validations:
+      required: true
+  - type: checkboxes
+    id: rfc
+    attributes:
+      label: Scope
+      options:
+        - label: Requires database schema migration or RFC under docs/rfc/

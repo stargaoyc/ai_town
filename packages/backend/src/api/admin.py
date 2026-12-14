@@ -147,13 +147,20 @@ async def force_tick(
 
 @router.post("/world/tick", response_model=FlexibleOut)
 async def force_world_tick(user: AdminOrOperator) -> dict[str, Any]:
-    """强制触发 World Tick（管理接口）
-
-    Returns:
-        执行结果
-    """
+    """强制触发 World Tick（支持单进程直接执行与拆分部署跨进程派发至 Worker Leader）。"""
     world_engine = get_world_engine()
     if not world_engine:
+        # API-only 拆分部署：通过 Redis Pub/Sub 派发至主分片 Worker 执行
+        if not settings.run_background_workers:
+            redis = get_redis()
+            if redis is None:
+                raise HTTPException(status_code=503, detail="Redis not connected")
+            from src.messaging.event_subscriber import CHANNEL_ADMIN_COMMAND
+            from src.runtime import RUNTIME_INSTANCE_ID
+
+            payload = json.dumps({"command": "world.tick", "origin": RUNTIME_INSTANCE_ID})
+            await redis.publish(CHANNEL_ADMIN_COMMAND, payload)
+            return {"message": "World tick command dispatched to worker leader", "dispatched": True}
         raise HTTPException(status_code=503, detail="World engine not initialized")
 
     # 仅 Leader 可推进世界状态，防止多副本分叉
@@ -163,9 +170,6 @@ async def force_world_tick(user: AdminOrOperator) -> dict[str, Any]:
             detail="This instance is not the World Tick leader; the leader executes ticks on its own schedule",
         )
 
-    # ：内存 is_leader 只能证明「曾经当选」，须向 Redis 复核锁仍归
-    # 本实例（fencing）。world/engine.py 不在本批次改动范围，故直接调用其私有校验方法
-    # 而非新增公共包装；校验与 execute_tick 之间仍有极小窗口，但已把双写窗口收窄到单次检查之后
     if not await world_engine._is_still_leader():
         raise HTTPException(status_code=409, detail="leader 已易主")
 
@@ -185,26 +189,30 @@ async def reset_world_time(
     user: Admin,
     new_time: str | None = None,
 ) -> dict[str, Any]:
-    """重置世界虚拟时间（管理接口）
-
-    清除 Redis 中的旧时间状态，让时间演化器在下次 Tick 时重新初始化。
-    用于修复初始时间设置错误或需要重置世界时间的场景。
-
-    Args:
-        new_time: 可选，ISO 格式的新初始时间（如 "2026-07-13T08:00:00"）。
-                  留空则使用当前现实日期的 08:00 或环境变量配置。
-
-    Returns:
-        重置结果
-    """
+    """重置世界虚拟时间（支持单进程直接执行与拆分部署跨进程派发至 Worker Leader）。"""
     redis = get_redis()
     if redis is None:
         raise HTTPException(status_code=503, detail="Redis not connected")
 
-    # ：重置会清写 world 时间键，与 Leader 的 Tick 并发执行时互相覆盖，
-    # 与 force_world_tick 同样先做 Redis fencing 校验（引擎缺失则无从校验，直接拒绝）
+    # 提前校验 ISO 时间格式，避免派发无效指令
+    if new_time:
+        try:
+            datetime.fromisoformat(new_time)
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail=f"Invalid time format: {new_time}") from None
+
     world_engine = get_world_engine()
     if world_engine is None:
+        if not settings.run_background_workers:
+            from src.messaging.event_subscriber import CHANNEL_ADMIN_COMMAND
+            from src.runtime import RUNTIME_INSTANCE_ID
+
+            payload = json.dumps(
+                {"command": "world.reset_time", "new_time": new_time, "origin": RUNTIME_INSTANCE_ID},
+                ensure_ascii=False,
+            )
+            await redis.publish(CHANNEL_ADMIN_COMMAND, payload)
+            return {"message": "World time reset command dispatched to worker leader", "dispatched": True}
         raise HTTPException(status_code=503, detail="World engine not initialized")
     if not await world_engine._is_still_leader():
         raise HTTPException(status_code=409, detail="leader 已易主")
@@ -276,8 +284,10 @@ async def get_admin_status(user: Admin) -> dict[str, Any]:
     duration_calculator = get_duration_calculator()
     movement_system = get_movement_system()
 
-    # 读取当前世界时间
+    # 读取当前世界时间与集群全局 Tick（拆分部署下 API 进程无本地 WorldEngine，从 Redis 获取）
     current_world_time = None
+    cluster_tick_id = world_engine.tick_id if world_engine else 0
+    cluster_world_running = world_engine is not None
     if redis:
         try:
             time_state = await redis.hgetall("world:state:time")
@@ -288,13 +298,18 @@ async def get_admin_status(user: Admin) -> dict[str, Any]:
                     current_world_time = parsed if isinstance(parsed, str) else wt_raw
                 except (json.JSONDecodeError, TypeError):
                     current_world_time = wt_raw
+            if not cluster_world_running:
+                ws = await redis.hgetall("world:state")
+                if ws and ws.get("tick_id"):
+                    cluster_tick_id = int(ws["tick_id"])
+                    cluster_world_running = True
         except Exception:
             pass
     return {
         "redis": "connected" if redis else "disconnected",
         "world_engine": {
-            "running": world_engine is not None,
-            "tick_id": world_engine.tick_id if world_engine else 0,
+            "running": cluster_world_running,
+            "tick_id": cluster_tick_id,
             "is_leader": world_engine.is_leader if world_engine else False,
             "current_world_time": current_world_time,
         },
@@ -431,14 +446,15 @@ async def import_characters_batch(
         updated_count = 0
         for i, data in enumerate(docs):
             try:
-                # 同名角色：更新而非跳过（保留历史数据）
-                name = data.get("name") if isinstance(data, dict) else None
-                existing = await repo.get_by_name(name) if name else None
-                if existing:
-                    character = await importer.update_from_dict(existing, data)
-                    updated_count += 1
-                else:
-                    character = await importer.import_from_dict(data)
+                # 单条包裹 SAVEPOINT，避免某条失败毒化整个批量事务
+                async with session.begin_nested():
+                    name = data.get("name") if isinstance(data, dict) else None
+                    existing = await repo.get_by_name(name) if name else None
+                    if existing:
+                        character = await importer.update_from_dict(existing, data)
+                        updated_count += 1
+                    else:
+                        character = await importer.import_from_dict(data)
                 characters.append(character)
             except Exception as e:
                 logger.warning("batch_import_item_failed", index=i, error=str(e))
@@ -546,12 +562,20 @@ async def get_proactive_shares(user: Admin, limit: int = 50) -> dict[str, Any]:
     Returns:
         分享记录列表
     """
+    limit = min(max(limit, 1), 200)
     async with db.session() as session:
-        # 使用 DISTINCT ON 按 share_id 去重，每个 share_id 只取第一条
-        stmt = (
+        # 子查询先按 share_id 去重，外层再按 created_at 倒序分页，确保返回最新 N 条分享
+        dedup_subq = (
             select(
-                Message,
-                Conversation.character_id,
+                Message.id.label("message_id"),
+                Message.conversation_id.label("conversation_id"),
+                Conversation.character_id.label("character_id"),
+                Message.sender.label("sender"),
+                Message.content.label("content"),
+                Message.tokens.label("tokens"),
+                Message.cost.label("cost"),
+                Message.extra_data.label("extra_data"),
+                Message.created_at.label("created_at"),
             )
             .join(Conversation, Conversation.id == Message.conversation_id)
             .where(
@@ -563,26 +587,27 @@ async def get_proactive_shares(user: Admin, limit: int = 50) -> dict[str, Any]:
                 desc(Message.created_at),
             )
             .distinct(text("extra_data->>'share_id'"))
-            .limit(limit)
+            .subquery()
         )
+        stmt = select(dedup_subq).order_by(desc(dedup_subq.c.created_at)).limit(limit)
         result = await session.execute(stmt)
-        rows = list(result.all())
+        rows = list(result.mappings().all())
 
     return {
         "data": [
             {
-                "message_id": str(m.id),
-                "conversation_id": str(m.conversation_id),
-                "character_id": str(char_id) if char_id else None,
-                "character_name": (m.extra_data or {}).get("character_name", ""),
-                "share_id": (m.extra_data or {}).get("share_id", ""),
-                "sender": m.sender,
-                "content": m.content,
-                "tokens": m.tokens,
-                "cost": m.cost,
-                "created_at": m.created_at.isoformat() if m.created_at else None,
+                "message_id": str(r["message_id"]),
+                "conversation_id": str(r["conversation_id"]),
+                "character_id": str(r["character_id"]) if r["character_id"] else None,
+                "character_name": (r["extra_data"] or {}).get("character_name", ""),
+                "share_id": (r["extra_data"] or {}).get("share_id", ""),
+                "sender": r["sender"],
+                "content": r["content"],
+                "tokens": r["tokens"],
+                "cost": r["cost"],
+                "created_at": r["created_at"].isoformat() if r["created_at"] else None,
             }
-            for m, char_id in rows
+            for r in rows
         ],
         "total": len(rows),
     }
@@ -655,7 +680,12 @@ async def vector_search(
                 )
                 scope_cid: str | None = None
             else:
-                results = await repo.search_hybrid(character_id=character_id, query_vec=query_embedding, top_k=top_k)
+                results = await repo.search_hybrid(
+                    character_id=character_id,
+                    query_vec=query_embedding,
+                    top_k=top_k,
+                    query_text=query,
+                )
                 scope_cid = str(character_id)
 
         return {
@@ -749,29 +779,31 @@ async def get_recent_logs(
             with open(path, encoding="utf-8", errors="replace") as f:
                 return list(deque(f, maxlen=max_lines))
 
-        # 放到线程池读取尾部 N 行，避免阻塞 asyncio 事件循环
-        recent_lines = await asyncio.to_thread(_read_tail_lines, str(log_file), lines)
+        # 指定级别过滤时扩大尾部扫描窗口，避免最新行全为 info 导致过滤后空集
+        scan_window = min(lines * 10, 5000) if level else lines
+        recent_lines = await asyncio.to_thread(_read_tail_lines, str(log_file), scan_window)
 
-        # 解析 JSON 日志行
         logs = []
-        for line in reversed(recent_lines):  # 倒序：最新的在前
+        for line in reversed(recent_lines):
             line = line.strip()
             if not line:
                 continue
             try:
                 entry = json.loads(line)
-                # 日志级别过滤
                 if level:
-                    entry_level = entry.get("level", "").lower()
+                    entry_level = str(entry.get("level", "")).lower()
                     if entry_level != level.lower():
                         continue
                 logs.append(entry)
             except json.JSONDecodeError:
-                # 非 JSON 行（如 ConsoleRenderer 输出），作为纯文本保留
+                if level and level.lower() != "info":
+                    continue
                 logs.append({"event": line, "level": "info", "timestamp": ""})
+            if len(logs) >= lines:
+                break
 
         return {
-            "data": logs[:lines],
+            "data": logs,
             "total": len(logs),
             "source": str(log_file),
         }
@@ -782,11 +814,7 @@ async def get_recent_logs(
 
 @router.get("/metrics-prometheus", response_class=PlainTextResponse)
 async def metrics_prometheus(user: Admin) -> Response:
-    """Prometheus 文本格式指标（管理端专用）
-
-    公网 /metrics 已被 nginx 刻意 404（防止指标泄露，见部署加固 M11）；
-    前端监控面板经此 RBAC 保护端点获取同一份数据。
-    """
+    """Prometheus 文本格式指标（受 Admin RBAC 保护，公网 /metrics 已由 Nginx 屏蔽）。"""
     from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
@@ -794,23 +822,9 @@ async def metrics_prometheus(user: Admin) -> Response:
 
 @router.get("/metrics-detail", response_model=MetricsDetailOut)
 async def get_detailed_metrics(user: Admin) -> dict[str, Any]:
-    """获取详细的系统指标（解析 Prometheus 格式，返回结构化数据）
-
-    返回比 /metrics/ 端点更易消费的 JSON 结构，包含：
-    - 世界引擎指标（Tick 总数/耗时/错误/当前 ID）
-    - 角色引擎指标（Tick 总数/耗时/错误，按角色分组）
-    - Action 指标（执行次数/耗时，按 action_id 分组）
-    - LLM 指标（调用次数/Token/费用，按 model 分组）
-    - 消息指标（处理次数/耗时）
-    - 数据库指标（查询耗时分布）
-    - 系统状态（活跃角色数/Redis 状态）
-    - HTTP 请求指标（请求数/耗时，按 path 分组）
-    """
+    """解析 Prometheus 指标为结构化 JSON（按 sample.name 精确匹配并跳过 _created 序列）。"""
     try:
-        # 从 /metrics 端点获取原始文本
         raw_text = generate_latest(REGISTRY).decode("utf-8")
-
-        # 解析所有指标族
         families = list(text_string_to_metric_families(raw_text))
 
         result: dict[str, Any] = {
@@ -825,73 +839,98 @@ async def get_detailed_metrics(user: Admin) -> dict[str, Any]:
         }
 
         for family in families:
-            name = family.name
             for sample in family.samples:
+                sname = sample.name
+                # Counter 的 _created 样本是起始时间戳，跳过避免覆盖计数/费用值
+                if sname.endswith("_created"):
+                    continue
                 labels = sample.labels or {}
                 value = sample.value
 
                 # 世界引擎
-                if name == "ai_town_world_tick_total":
+                if sname == "ai_town_world_tick_total":
                     result["world"]["tick_total"] = int(value)
-                elif name == "ai_town_world_tick_errors_total":
+                elif sname == "ai_town_world_tick_errors_total":
                     result["world"]["errors_total"] = int(value)
-                elif name == "ai_town_world_tick_id":
+                elif sname == "ai_town_world_tick_id":
                     result["world"]["current_tick_id"] = int(value)
-                elif name == "ai_town_world_tick_duration_seconds" and sample.name.endswith("_sum"):
+                elif sname == "ai_town_world_tick_duration_seconds_sum":
                     result["world"]["duration_sum"] = value
-                elif name == "ai_town_world_tick_duration_seconds" and sample.name.endswith("_count"):
+                elif sname == "ai_town_world_tick_duration_seconds_count":
                     result["world"]["duration_count"] = int(value)
 
-                # 角色引擎
-                elif name == "ai_town_character_tick_total":
+                # 角色引擎与双系统决策
+                elif sname == "ai_town_character_tick_total":
                     char_id = labels.get("character_id", "unknown")
                     result["characters"].setdefault("by_character", defaultdict(int))
                     result["characters"]["by_character"][char_id] += int(value)
-                elif name == "ai_town_character_tick_errors_total":
+                elif sname == "ai_town_character_tick_errors_total":
                     char_id = labels.get("character_id", "unknown")
                     result["characters"].setdefault("errors_by_character", defaultdict(int))
                     result["characters"]["errors_by_character"][char_id] += int(value)
+                elif sname == "ai_town_decision_path_total":
+                    path = labels.get("path", "unknown")
+                    result["characters"].setdefault("decision_paths", {})
+                    result["characters"]["decision_paths"][path] = (
+                        result["characters"]["decision_paths"].get(path, 0) + int(value)
+                    )
 
                 # Action
-                elif name == "ai_town_action_execution_total":
+                elif sname == "ai_town_action_execution_total":
                     action_id = labels.get("action_id", "unknown")
                     status = labels.get("status", "unknown")
                     result["actions"].setdefault("by_action", {})
                     result["actions"]["by_action"].setdefault(action_id, {"success": 0, "failed": 0})
-                    result["actions"]["by_action"][action_id][status] += int(value)
+                    result["actions"]["by_action"][action_id][status] = (
+                        result["actions"]["by_action"][action_id].get(status, 0) + int(value)
+                    )
 
-                # LLM
-                elif name == "ai_town_llm_call_total":
+                # LLM、Prompt Cache 与分能力熔断
+                elif sname == "ai_town_llm_call_total":
                     model = labels.get("model", "unknown")
                     status = labels.get("status", "unknown")
                     result["llm"].setdefault("calls", {})
                     result["llm"]["calls"].setdefault(model, {"success": 0, "failed": 0})
-                    result["llm"]["calls"][model][status] += int(value)
-                elif name == "ai_town_llm_tokens_total":
+                    result["llm"]["calls"][model][status] = (
+                        result["llm"]["calls"][model].get(status, 0) + int(value)
+                    )
+                elif sname == "ai_town_llm_tokens_total":
                     model = labels.get("model", "unknown")
                     token_type = labels.get("type", "unknown")
                     result["llm"].setdefault("tokens", {})
                     result["llm"]["tokens"].setdefault(model, {"prompt": 0, "completion": 0})
-                    result["llm"]["tokens"][model][token_type] += int(value)
-                elif name == "ai_town_llm_cost_total_usd":
-                    result["llm"]["cost_total_usd"] = value
+                    result["llm"]["tokens"][model][token_type] = (
+                        result["llm"]["tokens"][model].get(token_type, 0) + int(value)
+                    )
+                elif sname in ("ai_town_llm_cost_total_usd_total", "ai_town_llm_cost_total_usd"):
+                    result["llm"]["cost_total_usd"] = float(value)
+                elif sname == "ai_town_llm_prompt_cache_tokens_total":
+                    kind = labels.get("kind", "unknown")
+                    result["llm"].setdefault("prompt_cache", {"cached": 0, "uncached": 0})
+                    result["llm"]["prompt_cache"][kind] = result["llm"]["prompt_cache"].get(kind, 0) + int(value)
+                elif sname == "ai_town_circuit_breaker_state":
+                    cap = labels.get("capability", "chat")
+                    result["llm"].setdefault("circuit_breakers", {})
+                    result["llm"]["circuit_breakers"][cap] = int(value)
 
                 # 消息
-                elif name == "ai_town_message_processed_total":
+                elif sname == "ai_town_message_processed_total":
                     platform = labels.get("platform", "unknown")
                     status = labels.get("status", "unknown")
                     result["messages"].setdefault("by_platform", {})
                     result["messages"]["by_platform"].setdefault(platform, {"success": 0, "failed": 0})
-                    result["messages"]["by_platform"][platform][status] += int(value)
+                    result["messages"]["by_platform"][platform][status] = (
+                        result["messages"]["by_platform"][platform].get(status, 0) + int(value)
+                    )
 
                 # 系统
-                elif name == "ai_town_active_characters":
+                elif sname == "ai_town_active_characters":
                     result["system"]["active_characters"] = int(value)
-                elif name == "ai_town_redis_connected":
+                elif sname == "ai_town_redis_connected":
                     result["system"]["redis_connected"] = int(value)
 
                 # HTTP
-                elif name == "ai_town_http_request_total":
+                elif sname == "ai_town_http_request_total":
                     path = labels.get("path", "/")
                     status = labels.get("status", "unknown")
                     result["http"].setdefault("requests", {})

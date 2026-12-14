@@ -55,6 +55,7 @@ from src.db.repositories import (
 from src.llm import LLMClient, PromptTemplates
 from src.memory.embedding_worker import EmbeddingWorker
 from src.messaging import WebSocketManager
+from src.messaging.event_subscriber import DomainEventSubscriber
 from src.messaging.proactive_sharing import run_tick_proactive_share
 from src.messaging.websocket import router as ws_router
 from src.modules import (
@@ -132,8 +133,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     logger.info("ai_town_backend_starting")
 
-    # 安全检查（S-3）：默认弱凭据在生产模式（ENVIRONMENT=production）下 fail-fast，
-    # 开发模式仅告警；CORS_ORIGINS 生产必填
+    # 生产模式下禁止默认弱凭据与空 CORS 来源
     check_default_secrets()
     check_cors_origins()
 
@@ -392,6 +392,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         manager=type(ws_manager).__name__,
     )
 
+    # 跨进程领域事件订阅器：接收远程主动分享与多副本运行时配置更新
+    event_subscriber = DomainEventSubscriber(redis, handle_shares=True)
+    spawn_background(event_subscriber.run(), name="domain_event_subscriber")
+
     # 8. 启动 OneBot 适配器（QQ 机器人反向 WebSocket）
     try:
         await onebot_adapter.start()
@@ -409,10 +413,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     flush_langfuse()
 
-    # 统一取消散落的 fire-and-forget 任务（P-2：注册表持有强引用，
-    # lifespan 在 yield 前抛异常时也能被本段清理）
+    # 统一取消所有后台任务
     from src.core.background import shutdown_background_tasks
 
+    await event_subscriber.stop()
     await shutdown_background_tasks()
 
     # 停止 OneBot 适配器

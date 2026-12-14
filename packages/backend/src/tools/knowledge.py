@@ -171,9 +171,8 @@ DEFAULT_KB: list[KBEntry] = [
         category="character_system",
         title="角色状态存储",
         content=(
-            "角色状态采用双存储：Redis 存储实时状态（高频读写，如当前属性值、位置），"
-            "PostgreSQL 存储持久化数据（低频读写，如角色档案、关系历史）。"
-            "Tick 结算时将 Redis 状态快照回写 PostgreSQL。"
+            "角色状态以 PostgreSQL 为单一事实真相源（character_states 与 outbox_events 同事务提交），"
+            "Redis 承担低延迟热缓存、分布式锁与跨进程事件扇出。"
         ),
         keywords=["存储", "redis", "postgresql", "pg", "实时", "持久化", "快照", "状态"],
     ),
@@ -185,33 +184,38 @@ DEFAULT_KB: list[KBEntry] = [
         category="scene_system",
         title="场景类型",
         content=(
-            "小镇场景类型：home(家)、cafe(咖啡馆)、park(公园)、school(学校)、shop(商店)、"
-            "restaurant(餐厅)、cinema(电影院)、beach(海滩)、shrine(神社)、library(图书馆)。"
-            "每个场景支持特定类别的行动。"
+            "小镇共有 12 个场景：home(家)、school(学校)、cafe(咖啡店)、bookstore(书店)、"
+            "library(图书馆)、park(公园)、shrine(神社)、coast(海岸)、forest(森林)、"
+            "plaza(中央广场)、shopping_street(商业街)、convenience_store(便利店)。"
+            "每个场景有各自的开放时段与支持活动。"
         ),
         keywords=[
             "场景",
             "scene",
             "home",
             "家",
-            "cafe",
-            "咖啡馆",
-            "park",
-            "公园",
             "school",
             "学校",
-            "shop",
-            "商店",
-            "restaurant",
-            "餐厅",
-            "cinema",
-            "电影院",
-            "beach",
-            "海滩",
-            "shrine",
-            "神社",
+            "cafe",
+            "咖啡店",
+            "bookstore",
+            "书店",
             "library",
             "图书馆",
+            "park",
+            "公园",
+            "shrine",
+            "神社",
+            "coast",
+            "海岸",
+            "forest",
+            "森林",
+            "plaza",
+            "中央广场",
+            "shopping_street",
+            "商业街",
+            "convenience_store",
+            "便利店",
         ],
     ),
     KBEntry(

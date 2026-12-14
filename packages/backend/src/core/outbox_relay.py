@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from structlog import get_logger
 
 from src.db.models.outbox_event import OutboxEvent
+from src.observability.metrics import OUTBOX_EVENTS_TOTAL
 
 logger = get_logger(__name__)
 
@@ -101,6 +102,7 @@ class OutboxRelay:
                     approximate=True,
                 )
                 await self.redis.publish(f"{OUTBOX_PUBSUB_PREFIX}{ev.event_type}", serialized)
+                OUTBOX_EVENTS_TOTAL.labels(event_type=ev.event_type, status="published").inc()
                 published_ids.append(ev.id)
 
             if published_ids:

@@ -47,10 +47,7 @@ class PlanRepository(BaseRepository[Plan]):
 
         Args:
             character_id: 角色 ID
-            world_time: 当前世界时间（可选）。提供时过滤 deadline 已过
-                （deadline < world_time）的计划——deadline 是 LLM 按世界时间
-                给出的，世界时间已越过即计划过期，不应再注入决策/对话上下文
-                （R9 闭环：防角色永久复读过期计划）。
+            world_time: 当前世界时间（可选）。提供时过滤 deadline 已过的计划，避免注入过期计划。
                 无 deadline 的长期计划不过滤。
         """
         stmt = (

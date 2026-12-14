@@ -86,8 +86,7 @@ class RateLimiter:
         """
         full_key = self._build_key(key)
 
-        # S-4：INCR 与首次 EXPIRE 必须原子完成——两步实现若在中间崩溃，
-        # key 永不过期，用户被永久限流
+        # INCR 与首次 EXPIRE 在 Lua 内原子完成，避免崩溃导致限流键永不过期
         count = int(
             await self.redis.eval(
                 _RATE_LIMIT_LUA,

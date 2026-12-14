@@ -65,7 +65,7 @@ class CharacterImporter:
         """从字典导入角色卡（已解析的 YAML）"""
         # 1. Pydantic 校验
         card = CharacterCard.model_validate(data)
-        logger.info("角色卡校验通过: %s", card.name)
+        logger.info("character_card_validated", name=card.name)
 
         # 2. 写入 characters 表
         # ⚠️ personality 列已在 0002_optimize 迁移中删除
@@ -86,7 +86,7 @@ class CharacterImporter:
         )
         self.session.add(character)
         await self.session.flush()  # 获取 id
-        logger.info("角色已创建: id=%s, name=%s", character.id, character.name)
+        logger.info("character_created", character_id=str(character.id), name=character.name)
 
         # 3. 写入 character_states 表（PG 镜像）
         state = CharacterState(
@@ -114,10 +114,9 @@ class CharacterImporter:
 
         await self.session.flush()
 
-        # 5. 写入 Redis（实时状态缓存）
         await self._cache_state_to_redis(character.id, state)
 
-        logger.info("角色导入完成: %s (%s)", card.name, character.id)
+        logger.info("character_imported", name=card.name, character_id=str(character.id))
         return character
 
     async def update_from_dict(self, existing: Character, data: dict[str, Any]) -> Character:
@@ -131,7 +130,7 @@ class CharacterImporter:
             更新后的 Character 实体
         """
         card = CharacterCard.model_validate(data)
-        logger.info("角色卡校验通过（更新模式）: %s", card.name)
+        logger.info("character_card_validated_update", name=card.name)
 
         # 合并 personality 到 traits
         traits = dict(card.traits)
@@ -148,7 +147,7 @@ class CharacterImporter:
         existing.voice_preset = card.voice_preset
         self.session.add(existing)
         await self.session.flush()
-        logger.info("角色已更新: id=%s, name=%s", existing.id, existing.name)
+        logger.info("character_updated", character_id=str(existing.id), name=existing.name)
 
         # 更新 CharacterState（仅重置初始状态字段）
         from sqlalchemy import select
@@ -163,9 +162,7 @@ class CharacterImporter:
             state.money = card.initial_state.money
             state.phone_battery = card.initial_state.phone_battery
             state.social_energy = card.initial_state.social_energy
-            # ：直改 ORM 属性不触发版本自增，而 reconcile 的
-            # pg_advanced 仲裁依赖版本单调前进判定状态新旧；导入更新必须显式 +1，
-            # 否则本次重置会被后续对账当作陈旧值回滚
+            # 显式推进乐观锁版本，确保并发写校验与缓存对账感知本次重置
             state.version = (state.version or 1) + 1
             self.session.add(state)
             await self.session.flush()
@@ -184,10 +181,9 @@ class CharacterImporter:
             self.session.add(state)
             await self.session.flush()
 
-        # 更新 Redis（实时状态缓存）
         await self._cache_state_to_redis(existing.id, state)
 
-        logger.info("角色更新完成: %s (%s)", existing.name, existing.id)
+        logger.info("character_update_completed", name=existing.name, character_id=str(existing.id))
         return existing
 
     async def _cache_state_to_redis(self, character_id: UUID, state: CharacterState) -> None:
@@ -209,7 +205,7 @@ class CharacterImporter:
             "social_energy": encode_state_value(state.social_energy),
         }
         await self.redis.hset(key, mapping=mapping)  # type: ignore[arg-type]
-        logger.debug("Redis 状态缓存已更新: %s", key)
+        logger.debug("character_redis_cache_updated", key=key)
 
     async def import_directory(self, dir_path: str | Path) -> list[Character]:
         """批量导入目录下所有 YAML 角色卡
@@ -232,7 +228,7 @@ class CharacterImporter:
                 character = await self.import_from_file(yaml_file)
                 characters.append(character)
             except Exception as e:
-                logger.error("导入角色卡失败 %s: %s", yaml_file, e)
+                logger.error("character_card_import_failed", file=str(yaml_file), error=str(e))
 
-        logger.info("批量导入完成: %d/%d 成功", len(characters), len(yaml_files))
+        logger.info("character_batch_import_completed", imported=len(characters), total=len(yaml_files))
         return characters

@@ -19,13 +19,22 @@ alerting:
 
 # 采集目标
 scrape_configs:
-  # AI Town 后端 - FastAPI /metrics 端点（compose 同网络内容器直连，不经宿主端口）
+  # AI Town 后端 API - FastAPI /metrics 端点
   - job_name: "ai-town-backend"
     metrics_path: /metrics
     static_configs:
       - targets: ["backend:8000"]
         labels:
           service: "backend"
+          env: "local"
+
+  # AI Town 独立 Worker - 仿真与维护进程 /metrics 端点（仅 --profile worker 启用时在线）
+  - job_name: "ai-town-worker"
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["worker:8001"]
+        labels:
+          service: "worker"
           env: "local"
 
   # Prometheus 自身指标
