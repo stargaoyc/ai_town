@@ -142,7 +142,6 @@ def _stub_tick_pipeline(
 
     monkeypatch.setattr(tick_module, "start_tick_trace", lambda cid: "trace")
     monkeypatch.setattr(tick_module, "end_tick_trace", lambda **kwargs: None)
-    monkeypatch.setattr(tick_module, "trace_character_tick", lambda **kwargs: None)
     monkeypatch.setattr(engine, "_perceive", fake_perceive)
     monkeypatch.setattr(engine, "_decide", fake_decide)
     monkeypatch.setattr(engine, "_run_react_loop", passthrough_react)

@@ -62,7 +62,10 @@ export function useDashboardSocket() {
             : old,
         );
       }
-      qcRef.current.invalidateQueries({ queryKey: ["health"] });
+      // 同步本地健康缓存中的 world_tick，避免每 5s 收到 WS 帧就反向触发 HTTP /health 轮询
+      qcRef.current.setQueryData(["health"], (old: unknown) =>
+        old && typeof old === "object" ? { ...old, world_tick: msg.world.tick_id } : old,
+      );
 
       if (lastUnreadRef.current !== null && lastUnreadRef.current !== msg.notifications_unread) {
         qcRef.current.invalidateQueries({ queryKey: ["notifications"] });

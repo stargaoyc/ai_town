@@ -1,16 +1,6 @@
-"""RBAC 角色权限控制 - 权限模型的单一归属
+"""RBAC 角色权限与资源归属校验。
 
-角色模型与 JWT 的 role claim 同源（jwt_handler.resolve_role），
-配置来源为 settings.rbac_roles（"user:role,user:role"）。
-
-设计要点：
-- **JWT 与 API Key 同等对待**：两者都解析出角色后走同一套比对逻辑。
-  此前 require_role 只认 Bearer JWT，导致 API Key 无法用于任何受角色
-  保护的端点——运维自动化只能共享管理员账号密码（审查 §6 安全-01）。
-- **API Key 的角色显式可配**：静态 Key 的角色由 settings.api_key_role 决定，
-  不再是「写了 scopes=[] 却无人读取」的假权限声明。
-- **归属校验集中在此**：此前各端点自行拼 `if user_id != user["user_id"]`，
-  62 个端点靠人工保证，漏一个即越权（审查 §6 安全-03）。
+JWT 与 API Key 解析出统一角色后共用同一套权限比对与归属断言逻辑。
 """
 
 from collections.abc import Callable, Coroutine
@@ -71,19 +61,7 @@ def is_privileged(principal: dict[str, Any]) -> bool:
 
 
 def assert_owner_or_privileged(principal: dict[str, Any], resource_user_id: str) -> None:
-    """断言主体可访问目标用户的资源：本人或特权角色
-
-    集中承载归属校验（审查 §6 安全-03）：此前各端点自行拼装判断式，
-    62 个端点靠人工保证，漏写即越权。集中在唯一实现后，新端点只要
-    调用本函数就不会漏。
-
-    Args:
-        principal: principal_with_role / require_role 的返回值
-        resource_user_id: 资源归属用户 ID
-
-    Raises:
-        HTTPException: 403 当既非本人也非特权角色
-    """
+    """断言主体为资源归属人或特权角色，否则抛出 403。"""
     if resource_user_id == principal["user_id"]:
         return
     if principal["role"] in PRIVILEGED_ROLES:

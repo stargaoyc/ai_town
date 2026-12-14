@@ -431,13 +431,16 @@ async def ws_chat_endpoint(
                 await websocket.send_json(_safe_error("LLM client not initialized, please retry later"))
                 continue
 
-            # 调用 MessageService 处理用户消息
+            # 调用 MessageService 处理用户消息（注入 Redis 以获取世界时间、天气与事件）
             try:
+                from src.runtime import get_redis
+
                 async with db.session() as session:
                     svc = MessageService(
                         session=session,
                         llm=llm_client,
                         prompts=prompts_obj,
+                        redis=get_redis(),
                     )
                     result = await svc.handle_user_message(
                         character_id=cid,
@@ -522,8 +525,10 @@ _DASHBOARD_PUSH_INTERVAL = 5.0  # 世界状态推送周期（秒），与原轮�
 _WS_SEND_TIMEOUT_SECONDS = 10.0
 
 
-async def _dashboard_snapshot(redis: Any, notif_key: str) -> dict[str, Any]:
-    """采集一帧仪表盘数据（世界状态 + 通知未读数）"""
+async def _dashboard_snapshot(redis: Any, user_id: str) -> dict[str, Any]:
+    """采集一帧仪表盘数据（世界状态 + 通知未读数）。"""
+    from src.runtime import fetch_notifications
+
     state = await redis.hgetall("world:state")
     tick_id = int(state["tick_id"]) if state.get("tick_id") else 0
     world_time_raw = str(state.get("world_time", ""))
@@ -534,14 +539,8 @@ async def _dashboard_snapshot(redis: Any, notif_key: str) -> dict[str, Any]:
     except (json.JSONDecodeError, TypeError):
         world_time = world_time_raw
 
-    notifications = await redis.lrange(notif_key, 0, -1)
-    unread = 0
-    for raw in notifications:
-        try:
-            if not json.loads(raw).get("read"):
-                unread += 1
-        except (json.JSONDecodeError, TypeError):
-            continue
+    notifications = await fetch_notifications(redis, user_id, limit=200)
+    unread = sum(1 for n in notifications if not n.get("read"))
 
     return {
         "type": "dashboard",
@@ -596,7 +595,7 @@ async def ws_dashboard_endpoint(
 
     user_id = str(payload.get("sub", ""))
 
-    from src.runtime import get_redis, notification_key
+    from src.runtime import get_redis
 
     redis = get_redis()
     if redis is None:
@@ -605,17 +604,12 @@ async def ws_dashboard_endpoint(
         await websocket.close(code=1011, reason="service unavailable")
         return
 
-    notif_key = notification_key(user_id)
-    # 客户端经 subprotocol 传 token 时，accept 需回选该子协议（RFC 6455），
-    # 否则浏览器端握手直接失败
     await websocket.accept(subprotocol="bearer" if subprotocol_token else None)
     logger.info("ws_dashboard_connected", user_id=user_id)
 
     async def _push_frames() -> None:
         while True:
-            snapshot = await _dashboard_snapshot(redis, notif_key)
-            # 客户端断开可经异常感知退出循环；发送同样带超时，
-            # 半开连接挂起会拖死整个推送协程
+            snapshot = await _dashboard_snapshot(redis, user_id)
             await asyncio.wait_for(websocket.send_json(snapshot), timeout=_WS_SEND_TIMEOUT_SECONDS)
             await asyncio.sleep(_DASHBOARD_PUSH_INTERVAL)
 

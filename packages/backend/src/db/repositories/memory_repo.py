@@ -1,25 +1,7 @@
-"""记忆 Repository - ORM + 原生 SQL 混合策略
+"""记忆 Repository（SQLAlchemy 2.0 ORM + pgvector 混合检索）。
 
-设计要点：
-- 常规增删改查使用 SQLAlchemy 2.0 ORM（保持类型安全与可组合性）
-- 向量混合检索使用原生 SQL（text()），充分利用 pgvector HNSW 索引与
-  重要性/时间衰减的混合排序能力，这是 ORM 难以表达的关键路径
-
-⚠️ 性能优化（0002_optimize 迁移后）：
-- memory_episodes 已按 character_id HASH 分区（16 分区）
-- 查询 WHERE character_id = :cid 会触发分区裁剪，仅搜索单分区
-- HNSW 索引在父表创建，自动传播到所有子分区（含未来新增）
-- materialized 标志区分原始日志与向量化记忆
-
-⚠️ 引用完整性（v4 修复）：
-- memory_episodes.character_id 已建立外键 REFERENCES characters(id) ON DELETE CASCADE
-- PostgreSQL 11+ 支持分区表引用非分区表，无需应用层兜底
-- 角色删除时记忆数据自动级联清理
-
-混合排序公式：
-    recency = exp(-距今天数/30)
-    final_score = (sim_score * 0.6 + importance * 0.05) * (0.25 + 0.75 * recency)
-详见 architecture.md §5.7
+memory_episodes 按 character_id 分为 16 个 HASH 分区，单角色查询触发分区裁剪；
+HNSW 索引创建在父表并自动传播到各子分区。
 """
 
 from datetime import UTC, datetime, timedelta
@@ -36,19 +18,15 @@ from src.db.repositories.base import BaseRepository
 
 logger = get_logger()
 
-# 混合检索评分公式（单一真相源）：此前在 search_hybrid 与
-# search_hybrid_global 双处硬编码，公式演进需同步两处否则「同一公式」
-# 不变量静默破坏。sim_score/importance/timestamp 为外层 SELECT 的列名，
-# 两处查询的候选 CTE 均以同名输出这些列，故可安全共享。
-# GREATEST(0, ·) 钳制时钟回拨。
-# importance 权重 0.25（审查 记忆-03）：原 0.05 时 importance 1-10 仅贡献
-# 0.45 分差而 sim 单项贡献 0.6，重要性对排序近乎无效；0.25 使 importance
-# 10 分差 2.25，与语义相似度形成有效平衡（配合 offline 评测管线校准）。
+# 混合排序公式：语义相似度 + 重要性 + 指数时间衰减（25% 保底，钳制时钟回拨）
 _HYBRID_SCORE_SQL = (
     "(sim_score * 0.6 + importance * 0.25)"
     " * (0.25 + 0.75 * exp(- GREATEST(0,"
     " EXTRACT(EPOCH FROM (now() - timestamp)) / 86400.0) / 30.0))"
 )
+
+# Reciprocal Rank Fusion 常数（标准 k=60）
+_RRF_K = 60.0
 
 
 class MemoryRepository(BaseRepository[MemoryEpisode]):
@@ -251,15 +229,13 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         result = await self.session.execute(stmt)
         return [row[0] for row in result.all()]
 
-    # 分级保留阈值的唯一真相源：fetch_retention_candidates（压缩候选筛选）
-    # 与 loops.run_memory_retention_cycle（阶段二分级删除）必须共用同一组条件，
-    # 否则会出现「筛出来却不删」或「删了未压缩的」两类不一致（审查 §4.2.6）。
+    # 分级保留阈值的唯一实现，供压缩筛选与阶段二清理共享
     @staticmethod
     def retention_tier_conditions(
         low_cutoff: datetime,
         mid_cutoff: datetime,
     ) -> tuple[Any, Any]:
-        """返回 (低档条件, 中档条件)——importance >= permanent 者永不清理"""
+        """返回 (低档条件, 中档条件)；importance >= permanent 永久保留。"""
         permanent = settings.memory_retention_permanent_importance
         low_tier = and_(
             MemoryEpisode.importance <= 3,
@@ -280,15 +256,7 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         mid_cutoff: datetime,
         limit: int = 300,
     ) -> list[MemoryEpisode]:
-        """拉取达到删除标准的记忆（压缩归档候选，跨角色）
-
-        - importance<=3 且早于 low_cutoff（默认 90 天）
-        - importance 4..(permanent-1) 且早于 mid_cutoff（默认 180 天）
-        - 归档行（source_type='archive'）豁免：其本身已是压缩形态
-
-        永久保留阈值取 settings.memory_retention_permanent_importance（默认 7），
-        中档上界由其推导，避免阈值外置后与此处硬编码的 6 漂移（审查 §4.2.6）。
-        """
+        """拉取达到保留期限的待压缩归档记忆（跳过已归档行与永久保留档）。"""
         low_tier, mid_tier = self.retention_tier_conditions(low_cutoff, mid_cutoff)
         stmt = select(MemoryEpisode).where(or_(low_tier, mid_tier)).order_by(MemoryEpisode.timestamp.asc()).limit(limit)
         result = await self.session.execute(stmt)
@@ -462,38 +430,66 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
             circuit_broken=new_fail_count >= 5,
         )
 
-    async def search_hybrid(self, character_id: UUID, query_vec: list[float], top_k: int = 10) -> list[dict[str, Any]]:
-        """混合检索（原生 SQL - HNSW + 重要性 + 时间衰减）
+    @staticmethod
+    def _lexical_overlap(query_text: str, content: str) -> float:
+        """中英文通用的轻量词元/双字重叠度，用于 RRF 融合补充专有名词召回。"""
+        q = query_text.strip().lower()
+        c = content.strip().lower()
+        if not q or not c:
+            return 0.0
+        q_grams = {q[i : i + 2] for i in range(len(q) - 1)} if len(q) > 1 else {q}
+        c_grams = {c[i : i + 2] for i in range(len(c) - 1)} if len(c) > 1 else {c}
+        if not q_grams:
+            return 0.0
+        return len(q_grams & c_grams) / len(q_grams)
 
-        ⚠️ 分区裁剪：WHERE character_id = $1 触发 HASH 分区裁剪，
-        仅搜索单分区，HNSW 只扫描该角色的数据（< 10ms）。
+    @classmethod
+    def rerank_with_rrf(
+        cls,
+        candidates: list[dict[str, Any]],
+        query_text: str,
+        top_k: int,
+    ) -> list[dict[str, Any]]:
+        """对语义混合候选池执行 Reciprocal Rank Fusion，兼顾专有名词与语义召回。"""
+        if not candidates or not query_text.strip():
+            return candidates[:top_k]
 
-        执行流程：
-        1. SET LOCAL hnsw.ef_search = 100 —— 提升 HNSW 召回质量
-        2. CTE candidates：先按向量距离召回 Top-K*multiplier 候选（候选池
-           放大倍数可配 RETRIEVAL_CANDIDATE_MULTIPLIER，默认 4），限定角色范围
-        3. 计算 final_score：
-           recency = exp(-距今天数/30)（指数衰减）
-           final_score = (sim_score*0.6 + importance*0.05) * (0.25 + 0.75*recency)
-           指数衰减使老记忆得分有 25% 下限、永不为负——重要事件数月后
-           仍可被召回（原线性衰减在 22 天后使其不可达，见审查 §五-P0）
-        4. 按 final_score 排序取 Top-K
+        semantic_rank = {id(row): rank for rank, row in enumerate(candidates, start=1)}
+        lexical_sorted = sorted(
+            candidates,
+            key=lambda r: cls._lexical_overlap(query_text, str(r.get("content", ""))),
+            reverse=True,
+        )
+        lexical_rank = {id(row): rank for rank, row in enumerate(lexical_sorted, start=1)}
 
-        注意：
-        - 使用 asyncpg 原生连接执行，避免 SQLAlchemy text() 与 :: 类型转换冲突
-        - SET LOCAL 必须与查询在同一事务内执行
-        - 仅检索 materialized=true 的记忆（embedding 已生成）
-        """
-        # 1. 获取底层 asyncpg 连接
+        fused = sorted(
+            candidates,
+            key=lambda r: (
+                0.7 / (_RRF_K + semantic_rank[id(r)])
+                + 0.3 / (_RRF_K + lexical_rank[id(r)])
+            ),
+            reverse=True,
+        )
+        return fused[:top_k]
+
+    async def search_hybrid(
+        self,
+        character_id: UUID,
+        query_vec: list[float],
+        top_k: int = 10,
+        *,
+        query_text: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """混合检索：单分区 HNSW 向量召回 + 重要性/时间衰减 + 可选 RRF 词汇重排。"""
         connection = await self.session.connection()
         raw_conn = await connection.get_raw_connection()
         dbapi_conn = raw_conn.driver_connection
         assert dbapi_conn is not None
 
-        # 2. 设置 HNSW 检索参数（事务内生效；int 插值防注入）
         await dbapi_conn.execute(f"SET LOCAL hnsw.ef_search = {int(settings.hnsw_ef_search)}")
 
-        # 3. 向量召回 + 混合排序（使用 asyncpg 原生 $1 占位符）
+        pool_limit = top_k * settings.retrieval_candidate_multiplier
+        fetch_limit = pool_limit if query_text else top_k
         query_sql = f"""
             WITH candidates AS (
                 SELECT id, content, importance, timestamp, source_type, is_reflected,
@@ -510,17 +506,17 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
             ORDER BY final_score DESC
             LIMIT $4
         """
-        # L1：days 项必须钳到 >=0——时钟漂移/回拨产生的未来 timestamp
-        # 会让 exp(+x) 突破衰减因子的 1.0 上限，未来记忆反而获得最高分
         vec_str = "[" + ",".join(str(v) for v in query_vec) + "]"
         result = await dbapi_conn.fetch(
             query_sql,
             character_id,
             vec_str,
-            top_k * settings.retrieval_candidate_multiplier,
-            top_k,
+            pool_limit,
+            fetch_limit,
         )
         rows = [dict(row) for row in result]
+        if query_text:
+            rows = self.rerank_with_rrf(rows, query_text, top_k)
         logger.info(
             "memory_search_hybrid",
             character_id=str(character_id),

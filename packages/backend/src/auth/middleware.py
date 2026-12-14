@@ -109,10 +109,6 @@ def _validate_api_key(key: str) -> dict[str, Any] | None:
     if settings.api_key and secrets.compare_digest(key, settings.api_key):
         return {
             "user_id": "static",
-            # 角色显式可配（审查 §6 安全-02）：此前写死 scopes=[] 却无人读取，
-            # 既不生效也误导——读者会以为静态 Key 已被限制为无权限。
-            # 静态 Key 是部署期密钥，默认 admin（运维用途），可下调至
-            # operator/viewer 以发放给只读监控或受限调用方。
             "role": settings.api_key_role,
             "created_at": None,
         }

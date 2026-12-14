@@ -94,19 +94,7 @@ class CharacterRepository(BaseRepository[Character]):
         expected_version: int | None = None,
         **fields: Any,
     ) -> bool:
-        """更新角色实时状态字段（任意合法列名通过关键字参数传入）
-
-        每次写入自动递增 version：version 列声明为乐观锁版本号但从未自增，
-        前端与对账链路无法感知状态新鲜度（审查 §七-P1）。
-
-        Args:
-            expected_version: 乐观锁期望版本。传入时追加 ``WHERE version = :expected``
-                条件更新，版本不匹配（Tick/API 并发写）则不写入并返回 False；
-                None 保持无条件写入——Tick 主链路以 Redis 为真相源，无需 CAS。
-
-        Returns:
-            是否实际写入一行。
-        """
+        """更新角色实时状态并自增乐观锁版本号；传入 expected_version 时执行条件更新。"""
         if not fields:
             return True
         fields.pop("version", None)
@@ -136,12 +124,7 @@ class CharacterRepository(BaseRepository[Character]):
         return True
 
     async def update_state_cas(self, character_id: UUID, *, max_attempts: int = 2, **fields: Any) -> bool:
-        """带乐观锁重试的镜像写入：读当前版本 → 条件更新，冲突时重读再试
-
-        供 API 侧低频写路径使用，缩小 Tick/API 并发写的 last-write-wins 窗口
-        （审查二轮 N4）。全部尝试失败返回 False，镜像漂移由 reconcile 以
-        Redis 为准修复。
-        """
+        """带乐观锁重试的状态更新（供 API 低频写路径使用），全部冲突返回 False。"""
         for _ in range(max_attempts):
             version = await self.get_state_version(character_id)
             if version is None:
@@ -177,14 +160,23 @@ class CharacterRepository(BaseRepository[Character]):
             return False
 
         name = char.name
+        old_location = await self.session.scalar(
+            select(CharacterState.location).where(CharacterState.character_id == character_id)
+        )
         await self.session.execute(delete(Character).where(Character.id == character_id))
         await self.session.flush()
 
         if redis is not None:
-            await redis.delete(f"char:{character_id}:state")
-            # reconcile 基线键一并清理，否则删除角色后孤儿 rec_ver
-            # 永久残留（无 TTL），随删除次数线性累积
-            await redis.delete(f"char:{character_id}:rec_ver")
+            cid_str = str(character_id)
+            await redis.delete(
+                f"char:{cid_str}:state",
+                f"char:{cid_str}:rec_ver",
+                f"char:{cid_str}:reflect:major",
+                f"char:{cid_str}:encounter:cooldown",
+                f"social:conv:active:{cid_str}",
+            )
+            if old_location:
+                await redis.srem(f"scene:{old_location}:characters", cid_str)
 
         logger.info(
             "character_deleted",

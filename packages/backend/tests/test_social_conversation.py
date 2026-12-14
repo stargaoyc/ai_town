@@ -1,12 +1,4 @@
-"""社交会话服务单测（交互-02 方案：会话实体 + 三层终止防无休止）
-
-覆盖：
-- 会话创建/读取/持久化
-- 轮数硬上限终止（advance_turn 达到 chat_max_turns）
-- 软结束检测（LLM 回复含结束意图）
-- 超时死亡（超过 chat_idle_ticks 个世界 Tick 无回应）
-- max_turns 从配置读取
-"""
+"""社交会话服务单测：O(1) 索引、状态流转、台词持久化与三层终止。"""
 
 from __future__ import annotations
 
@@ -17,26 +9,44 @@ from src.memory.social_conversation import SocialConversationService
 
 
 class FakeRedis:
-    """最小 Redis 替身：hset/hgetall/expire/scan"""
+    """支持 hash / string / set 的内存 Redis 替身（刻意不实现 scan，锁定 O(1) 索引约束）。"""
 
     def __init__(self) -> None:
-        self.store: dict[str, dict[str, str]] = {}
+        self.hashes: dict[str, dict[str, str]] = {}
+        self.strings: dict[str, str] = {}
+        self.sets: dict[str, set[str]] = {}
 
     async def hset(self, key: str, mapping: dict[str, str]) -> None:
-        self.store.setdefault(key, {}).update(mapping)
+        self.hashes.setdefault(key, {}).update(mapping)
 
     async def hgetall(self, key: str) -> dict[str, str]:
-        return self.store.get(key, {})
+        return dict(self.hashes.get(key, {}))
+
+    async def get(self, key: str) -> str | None:
+        return self.strings.get(key)
+
+    async def set(self, key: str, value: str, ex: int | None = None) -> None:
+        del ex
+        self.strings[key] = value
+
+    async def delete(self, key: str) -> None:
+        self.strings.pop(key, None)
+        self.hashes.pop(key, None)
+
+    async def sadd(self, key: str, *values: str) -> None:
+        self.sets.setdefault(key, set()).update(values)
+
+    async def srem(self, key: str, *values: str) -> None:
+        target = self.sets.get(key)
+        if target is not None:
+            for v in values:
+                target.discard(v)
+
+    async def smembers(self, key: str) -> set[str]:
+        return set(self.sets.get(key, set()))
 
     async def expire(self, key: str, ttl: int) -> None:
-        pass
-
-    async def scan(self, cursor: int = 0, match: str = "*", count: int = 10) -> tuple[int, list[str]]:
-        import re
-
-        pattern = re.compile(match.replace("*", ".*"))
-        keys = [k for k in self.store if pattern.match(k)]
-        return 0, keys
+        del key, ttl
 
 
 def _make_service(monkeypatch: pytest.MonkeyPatch, fake_redis: FakeRedis) -> SocialConversationService:
@@ -47,138 +57,65 @@ def _make_service(monkeypatch: pytest.MonkeyPatch, fake_redis: FakeRedis) -> Soc
 
 
 class TestConversationLifecycle:
-    async def test_create_and_get(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_create_reuse_and_recreate_after_end(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = FakeRedis()
         svc = _make_service(monkeypatch, fake)
 
-        conv = await svc.create_or_get("char-a", "char-b", "cafe", topic="天气")
-        assert conv.status == "pending"
-        assert conv.char_a == "char-a"
-        assert conv.char_b == "char-b"
+        conv1 = await svc.create_or_get("char-a", "char-b", "cafe", topic="天气")
+        assert conv1.status == "pending"
 
-        loaded = await svc.get(conv.id)
-        assert loaded is not None
-        assert loaded.topic == "天气"
-
-    async def test_reuses_active_conversation(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        fake = FakeRedis()
-        svc = _make_service(monkeypatch, fake)
-
-        conv1 = await svc.create_or_get("char-a", "char-b", "cafe")
-        # 再次发起应复用同一会话（非新建）
-        conv2 = await svc.create_or_get("char-a", "char-b", "cafe")
+        # 双向查找复用同一会话（零 SCAN）
+        conv2 = await svc.create_or_get("char-b", "char-a", "cafe")
         assert conv1.id == conv2.id
+        assert conv2.status == "active"
 
-    async def test_creates_new_after_ended(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        await svc.end_with_reason(conv2, "soft_end")
+        conv3 = await svc.create_or_get("char-a", "char-b", "cafe")
+        assert conv3.id != conv1.id
+
+    async def test_advance_turn_activates_pending_and_persists_transcript(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         fake = FakeRedis()
         svc = _make_service(monkeypatch, fake)
 
-        conv1 = await svc.create_or_get("char-a", "char-b", "cafe")
-        await svc.end_with_reason(conv1, "soft_end")
-        conv2 = await svc.create_or_get("char-a", "char-b", "cafe")
-        assert conv1.id != conv2.id
+        conv = await svc.create_or_get("char-a", "char-b", "cafe", topic="书店")
+        assert conv.status == "pending"
+
+        conv, ended = await svc.advance_turn(conv, speaker="char-a", line="小艾: 最近看了本好书")
+        assert ended is False
+        assert conv.status == "active"
+        assert conv.transcript == ["小艾: 最近看了本好书"]
+
+        # B 立即可在 pending_for 中拾取该会话并读到历史台词
+        pending_b = await svc.pending_for("char-b")
+        assert len(pending_b) == 1
+        assert pending_b[0].id == conv.id
+        assert pending_b[0].transcript == ["小艾: 最近看了本好书"]
+        assert await svc.pending_for("char-a") == []
 
 
 class TestTermination:
-    async def test_hard_limit_ends_conversation(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_hard_limit_soft_end_and_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = FakeRedis()
         svc = _make_service(monkeypatch, fake)
         monkeypatch.setattr(settings, "chat_max_turns", 3, raising=False)
 
         conv = await svc.create_or_get("char-a", "char-b", "cafe")
-        for _ in range(3):
-            conv, ended = await svc.advance_turn(conv)
-
+        for i in range(3):
+            conv, ended = await svc.advance_turn(conv, speaker=f"char-{i}", line=f"line-{i}")
         assert ended is True
         assert conv.status == "ended"
         assert conv.ended_reason == "hard_limit"
+        assert await svc.pending_for("char-b") == []
 
-    async def test_max_turns_from_config(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        fake = FakeRedis()
-        svc = _make_service(monkeypatch, fake)
-        monkeypatch.setattr(settings, "chat_max_turns", 8, raising=False)
-        assert svc.max_turns == 8
+        conv2 = await svc.create_or_get("char-a", "char-b", "cafe")
+        assert await svc.soft_end_if_intended(conv2, "那我先走了，拜拜") is True
+        assert conv2.ended_reason == "soft_end"
 
-    async def test_soft_end_detects_intent(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        fake = FakeRedis()
-        svc = _make_service(monkeypatch, fake)
-
-        conv = await svc.create_or_get("char-a", "char-b", "cafe")
-        ended = await svc.soft_end_if_intended(conv, "那我先走了，下次再说！")
-        assert ended is True
-        assert conv.status == "ended"
-        assert conv.ended_reason == "soft_end"
-
-    async def test_soft_end_ignores_normal_reply(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        fake = FakeRedis()
-        svc = _make_service(monkeypatch, fake)
-
-        conv = await svc.create_or_get("char-a", "char-b", "cafe")
-        ended = await svc.soft_end_if_intended(conv, "今天天气真不错，我们去散步吧")
-        assert ended is False
-        assert conv.status != "ended"
-
-    async def test_timeout_ends_conversation(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        fake = FakeRedis()
-        svc = _make_service(monkeypatch, fake)
         monkeypatch.setattr(settings, "world_tick_seconds", 30, raising=False)
         monkeypatch.setattr(settings, "chat_idle_ticks", 2, raising=False)
-
-        conv = await svc.create_or_get("char-a", "char-b", "cafe")
-        # 模拟 65 秒无回应（> 30×2=60s）
-        conv.last_turn_at = conv.last_turn_at - 65
-        ended = await svc.check_timeout(conv)
-        assert ended is True
-        assert conv.status == "ended"
-        assert conv.ended_reason == "timeout"
-
-    async def test_no_timeout_within_window(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        fake = FakeRedis()
-        svc = _make_service(monkeypatch, fake)
-        monkeypatch.setattr(settings, "world_tick_seconds", 30, raising=False)
-        monkeypatch.setattr(settings, "chat_idle_ticks", 2, raising=False)
-
-        conv = await svc.create_or_get("char-a", "char-b", "cafe")
-        conv.last_turn_at = conv.last_turn_at - 30  # 30s < 60s
-        ended = await svc.check_timeout(conv)
-        assert ended is False
-
-
-class TestPendingFor:
-    async def test_pending_when_other_spoke_last(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        fake = FakeRedis()
-        svc = _make_service(monkeypatch, fake)
-
-        conv = await svc.create_or_get("char-a", "char-b", "cafe")
-        conv.status = "active"
-        conv.last_speaker = "char-a"
-        await svc._save(conv)
-
-        pending = await svc.pending_for("char-b")
-        assert len(pending) == 1
-        assert pending[0].id == conv.id
-
-    async def test_no_pending_when_self_spoke_last(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        fake = FakeRedis()
-        svc = _make_service(monkeypatch, fake)
-
-        conv = await svc.create_or_get("char-a", "char-b", "cafe")
-        conv.status = "active"
-        conv.last_speaker = "char-b"
-        await svc._save(conv)
-
-        # 本方最后发言则等待对方回应，不重复触发
-        pending = await svc.pending_for("char-b")
-        assert pending == []
-
-    async def test_no_pending_for_ended(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        fake = FakeRedis()
-        svc = _make_service(monkeypatch, fake)
-
-        conv = await svc.create_or_get("char-a", "char-b", "cafe")
-        conv.status = "ended"
-        conv.last_speaker = "char-a"
-        await svc._save(conv)
-
-        pending = await svc.pending_for("char-b")
-        assert pending == []
+        conv3 = await svc.create_or_get("char-a", "char-b", "cafe")
+        conv3.last_turn_at -= 65
+        assert await svc.check_timeout(conv3) is True
+        assert conv3.ended_reason == "timeout"

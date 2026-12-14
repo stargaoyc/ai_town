@@ -6,9 +6,10 @@
 所有接口前缀：/api/v1/admin
 """
 
+import asyncio
 import json
 import types
-from collections import defaultdict
+from collections import defaultdict, deque
 from datetime import datetime
 from typing import Annotated, Any, Literal, get_args, get_origin
 from uuid import UUID
@@ -113,35 +114,28 @@ async def force_tick(
         )
 
     if character_id:
-        # 单个角色 Tick
         try:
             cid = UUID(character_id)
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid UUID format") from None
 
-        await character_engine.tick_character(cid)
+        await character_engine.tick_character(cid, has_interrupt=True)
         return {"message": f"Tick executed for character {character_id}", "count": 1}
 
-    # 全量 Tick
     async with db.session() as session:
-        repo = CharacterRepository(session)
-        characters = await repo.get_active_characters()
+        characters = await CharacterRepository(session).get_active_characters()
 
     if not characters:
         return {"message": "No active characters found", "count": 0}
 
+    # 并发推进（受引擎内部 Semaphore 限流），避免串行遍历触发网关超时
+    outcomes = await character_engine.tick_all_active(characters)
     success_count = 0
-    for char in characters:
-        try:
-            await character_engine.tick_character(char.id)
+    for char, exc in outcomes:
+        if exc is None:
             success_count += 1
-        except Exception as e:
-            logger.error(
-                "force_tick_failed",
-                character_id=str(char.id),
-                error=str(e),
-                exc_info=True,
-            )
+        else:
+            logger.error("force_tick_failed", character_id=str(char.id), error=str(exc), exc_info=exc)
 
     return {
         "message": f"Tick executed for {success_count}/{len(characters)} characters",
@@ -162,7 +156,7 @@ async def force_world_tick(user: AdminOrOperator) -> dict[str, Any]:
     if not world_engine:
         raise HTTPException(status_code=503, detail="World engine not initialized")
 
-    # A-1：只有 Leader 可以推进世界。非 Leader 实例执行会造成多写分叉
+    # 仅 Leader 可推进世界状态，防止多副本分叉
     if not world_engine.is_leader:
         raise HTTPException(
             status_code=409,
@@ -751,11 +745,12 @@ async def get_recent_logs(
         if not log_file.exists():
             return {"data": [], "total": 0, "source": str(log_file)}
 
-        # 读取最后 N 行（高效方式：从文件末尾向前读取）
-        with open(str(log_file), encoding="utf-8") as f:
-            # 读取所有行并取最后 N 行（文件不大时足够）
-            all_lines = f.readlines()
-            recent_lines = all_lines[-lines:] if len(all_lines) > lines else all_lines
+        def _read_tail_lines(path: str, max_lines: int) -> list[str]:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                return list(deque(f, maxlen=max_lines))
+
+        # 放到线程池读取尾部 N 行，避免阻塞 asyncio 事件循环
+        recent_lines = await asyncio.to_thread(_read_tail_lines, str(log_file), lines)
 
         # 解析 JSON 日志行
         logs = []

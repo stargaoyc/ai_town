@@ -271,8 +271,21 @@ def require_registry() -> "ActionRegistry":
 
 
 def notification_key(user_id: str) -> str:
-    """Redis 通知列表键"""
+    """兼容旧键名（用于清理或回退读取）。"""
     return f"notifications:{user_id}"
+
+
+def notification_items_key(user_id: str) -> str:
+    """通知内容哈希键（field=notif_id -> JSON）。"""
+    return f"notifications:items:{user_id}"
+
+
+def notification_index_key(user_id: str) -> str:
+    """通知时间有序集合键（member=notif_id, score=unix_ts）。"""
+    return f"notifications:index:{user_id}"
+
+
+_MAX_NOTIFICATIONS_PER_USER = 200
 
 
 async def create_notification(
@@ -281,11 +294,9 @@ async def create_notification(
     title: str,
     content: str,
 ) -> dict[str, Any]:
-    """创建通知并写入 Redis
-
-    使用 runtime 持有的 Redis 客户端，消除业务模块对 main.py 的反向依赖。
-    """
+    """创建通知并写入 Hash + ZSet 索引，避免列表下标并发漂移。"""
     import json
+    import time
     from datetime import UTC, datetime
 
     from uuid6 import uuid7
@@ -294,15 +305,76 @@ async def create_notification(
     if redis is None:
         raise RuntimeError("Redis not initialized")
 
+    notif_id = str(uuid7())
     notif = {
-        "id": str(uuid7()),
+        "id": notif_id,
         "type": notif_type,
         "title": title,
         "content": content,
         "created_at": datetime.now(UTC).isoformat(),
         "read": False,
     }
-    await redis.lpush(notification_key(user_id), json.dumps(notif))
-    # 保留最近 200 条
-    await redis.ltrim(notification_key(user_id), 0, 199)
+    items_key = notification_items_key(user_id)
+    index_key = notification_index_key(user_id)
+    now_ts = time.time()
+
+    pipe = redis.pipeline(transaction=False)
+    pipe.hset(items_key, notif_id, json.dumps(notif, ensure_ascii=False))
+    pipe.zadd(index_key, {notif_id: now_ts})
+    await pipe.execute()
+
+    # 超出容量上限时按时间从最旧开始裁剪
+    total = int(await redis.zcard(index_key))
+    if total > _MAX_NOTIFICATIONS_PER_USER:
+        stale = await redis.zrange(index_key, 0, total - _MAX_NOTIFICATIONS_PER_USER - 1)
+        if stale:
+            stale_ids = [s.decode("utf-8") if isinstance(s, bytes) else str(s) for s in stale]
+            trim_pipe = redis.pipeline(transaction=False)
+            trim_pipe.zrem(index_key, *stale_ids)
+            trim_pipe.hdel(items_key, *stale_ids)
+            await trim_pipe.execute()
+
     return notif
+
+
+async def fetch_notifications(
+    redis: Any,
+    user_id: str,
+    *,
+    limit: int = 50,
+    unread_only: bool = False,
+) -> list[dict[str, Any]]:
+    """按时间倒序读取用户通知列表（兼容旧 List 键只读兜底）。"""
+    import json
+
+    items_key = notification_items_key(user_id)
+    index_key = notification_index_key(user_id)
+    ids = await redis.zrevrange(index_key, 0, max(limit - 1, 0))
+    notifications: list[dict[str, Any]] = []
+
+    if ids:
+        id_strs = [i.decode("utf-8") if isinstance(i, bytes) else str(i) for i in ids]
+        raw_values = await redis.hmget(items_key, id_strs)
+        for raw in raw_values:
+            if not raw:
+                continue
+            try:
+                notif = json.loads(raw)
+                if unread_only and notif.get("read"):
+                    continue
+                notifications.append(notif)
+            except (json.JSONDecodeError, TypeError):
+                continue
+        return notifications
+
+    # 兼容历史 List 键
+    legacy_raw = await redis.lrange(notification_key(user_id), 0, max(limit - 1, 0))
+    for raw in legacy_raw:
+        try:
+            notif = json.loads(raw)
+            if unread_only and notif.get("read"):
+                continue
+            notifications.append(notif)
+        except (json.JSONDecodeError, TypeError):
+            continue
+    return notifications

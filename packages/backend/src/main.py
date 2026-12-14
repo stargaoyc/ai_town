@@ -46,6 +46,7 @@ from src.core import WorldEngine
 
 # 后台任务统一经 BackgroundTaskRegistry 管理（spawn 注册 + shutdown 统一取消）
 from src.core.background import spawn_background
+from src.core.outbox_relay import OutboxRelay
 from src.cost_control.budget_manager import set_budget_manager
 from src.cost_control.circuit_breaker import set_circuit_breaker
 from src.db.repositories import (
@@ -290,105 +291,85 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.error("action_registry_initialization_failed", error=str(e), exc_info=True)
         raise
 
-    # 3.5 启动 Embedding Worker（异步向量化后台任务，经 BackgroundTaskRegistry 管理）
-    try:
-        embedding_worker = EmbeddingWorker(
-            session_factory=db.session,
-            llm_client=llm,
-            batch_size=20,
-            poll_interval=5.0,
-        )
-        spawn_background(embedding_worker.run(), name="embedding_worker")
-        runtime.set_embedding_worker(embedding_worker)
-        logger.info("embedding_worker_started", batch_size=20, poll_interval=5.0)
-    except Exception as e:
-        logger.error("embedding_worker_start_failed", error=str(e), exc_info=True)
-        embedding_worker = None
-        runtime.set_embedding_worker(embedding_worker)
+    embedding_worker: EmbeddingWorker | None = None
+    outbox_relay: OutboxRelay | None = None
+    partition_scheduler: PartitionScheduler | None = None
+    world_engine: WorldEngine | None = None
 
-    # 3.6 启动分区预创建调度器（每月 25 号 03:00 自动执行）
-    # 解决 v8 P1 #68：原仅启动时执行，长期运行 >3 月漏建分区
-    try:
-        partition_scheduler = PartitionScheduler()
-        await partition_scheduler.start()
-        runtime.set_partition_scheduler(partition_scheduler)
-        logger.info("partition_scheduler_started")
-    except Exception as e:
-        logger.error(
-            "partition_scheduler_start_failed",
-            error=str(e),
-            exc_info=True,
-        )
-        partition_scheduler = None
+    if settings.run_background_workers:
+        # 启动 Transactional Outbox 中继器
+        outbox_relay = OutboxRelay(session_factory=db.session, redis=redis, batch_size=50, poll_interval=1.0)
+        spawn_background(outbox_relay.run(), name="outbox_relay")
 
-    # 4. 启动 World Engine
-    try:
-        world_engine = WorldEngine(redis)
-        await world_engine.start()
-        runtime.set_world_engine(world_engine)
-        logger.info("world_engine_started")
-    except Exception as e:
-        logger.error("world_engine_start_failed", error=str(e), exc_info=True)
-        raise
-
-    # 5. 启动 Character Tick Engine（如果模块可用）
-    if CHARACTER_ENGINE_AVAILABLE and CharacterTickEngine is not None:
+        # 启动 Embedding Worker
         try:
-            character_engine = CharacterTickEngine(
-                redis=redis,
-                registry=registry,
-                llm=llm,  # 修正参数名：llm_client → llm
-                prompts=prompts,
+            embedding_worker = EmbeddingWorker(
+                session_factory=db.session,
+                llm_client=llm,
+                batch_size=20,
+                poll_interval=5.0,
             )
-            # 启动后台任务：定期对所有活跃角色执行 Tick
-            spawn_background(character_tick_loop(), name="character_tick_loop")
-            runtime.set_character_engine(character_engine)
-            logger.info("character_engine_started")
+            spawn_background(embedding_worker.run(), name="embedding_worker")
+            runtime.set_embedding_worker(embedding_worker)
+            logger.info("embedding_worker_started", batch_size=20, poll_interval=5.0)
         except Exception as e:
-            logger.error(
-                "character_engine_start_failed",
-                error=str(e),
-                exc_info=True,
-            )
-            character_engine = None
-            runtime.set_character_engine(character_engine)
+            logger.error("embedding_worker_start_failed", error=str(e), exc_info=True)
+            embedding_worker = None
+            runtime.set_embedding_worker(embedding_worker)
+
+        # 启动月度分区预创建与回收调度器
+        try:
+            partition_scheduler = PartitionScheduler()
+            await partition_scheduler.start()
+            runtime.set_partition_scheduler(partition_scheduler)
+            logger.info("partition_scheduler_started")
+        except Exception as e:
+            logger.error("partition_scheduler_start_failed", error=str(e), exc_info=True)
+            partition_scheduler = None
+
+        # 启动 World Engine
+        try:
+            world_engine = WorldEngine(redis)
+            await world_engine.start()
+            runtime.set_world_engine(world_engine)
+            logger.info("world_engine_started")
+        except Exception as e:
+            logger.error("world_engine_start_failed", error=str(e), exc_info=True)
+            raise
+
+        # 启动 Character Tick Engine 与后台仿真/维护循环
+        if CHARACTER_ENGINE_AVAILABLE and CharacterTickEngine is not None:
+            try:
+                character_engine = CharacterTickEngine(
+                    redis=redis,
+                    registry=registry,
+                    llm=llm,
+                    prompts=prompts,
+                )
+                spawn_background(character_tick_loop(), name="character_tick_loop")
+                runtime.set_character_engine(character_engine)
+                logger.info("character_engine_started")
+            except Exception as e:
+                logger.error("character_engine_start_failed", error=str(e), exc_info=True)
+                runtime.set_character_engine(None)
+
+        spawn_background(diary_scheduler_loop(), name="diary_scheduler_loop")
+        spawn_background(daily_plan_loop(), name="daily_plan_loop")
+        spawn_background(person_memory_heat_decay_loop(), name="person_memory_heat_decay_loop")
+        spawn_background(memory_retention_loop(), name="memory_retention_loop")
+        spawn_background(person_memory_compaction_loop(), name="person_memory_compaction_loop")
+        spawn_background(reconciliation_loop(), name="reconciliation_loop")
+        spawn_background(redis_health_loop(), name="redis_health_loop")
+        spawn_background(hnsw_reindex_loop(), name="hnsw_reindex_loop")
+        logger.info("background_workers_started")
     else:
-        logger.warning(
-            "character_tick_engine_not_available",
-            message="CharacterTickEngine module not found, character tick loop disabled",
-        )
-
-    # 5.5 启动日记自动生成调度器（后台任务）
-    spawn_background(diary_scheduler_loop(), name="diary_scheduler_loop")
-    logger.info("diary_scheduler_started")
-
-    # 5.6 启动每日计划生成器（F1b）
-    spawn_background(daily_plan_loop(), name="daily_plan_loop")
-    logger.info("daily_plan_loop_started")
-
-    # 5.55 启动 Person Memory 热度衰减循环（后台任务）
-    spawn_background(person_memory_heat_decay_loop(), name="person_memory_heat_decay_loop")
-    logger.info("person_memory_heat_decay_started")
-
-    # 5.58 启动记忆生命周期治理循环（后台任务）
-    spawn_background(memory_retention_loop(), name="memory_retention_loop")
-    logger.info("memory_retention_started")
-
-    # 5.59 启动 Person Memory 主档压缩循环（后台任务）
-    spawn_background(person_memory_compaction_loop(), name="person_memory_compaction_loop")
-    logger.info("person_memory_compaction_started")
-
-    # 5.6 启动 Redis vs PG 状态对账循环（后台任务）
-    spawn_background(reconciliation_loop(), name="reconciliation_loop")
-    logger.info("reconciliation_loop_started")
-
-    # 5.65 启动 Redis 周期探活循环（连接状态 gauge + Streams 队列深度）
-    spawn_background(redis_health_loop(), name="redis_health_loop")
-    logger.info("redis_health_loop_started")
-
-    # 5.66 启动 HNSW 索引周期重建（DELETE 后索引项不被 VACUUM 回收）
-    spawn_background(hnsw_reindex_loop(), name="hnsw_reindex_loop")
-    logger.info("hnsw_reindex_loop_started")
+        # 无状态 API 副本：仅保留探活与按需管理触发能力，后台循环由独立 src.worker 承载
+        if CHARACTER_ENGINE_AVAILABLE and CharacterTickEngine is not None:
+            runtime.set_character_engine(
+                CharacterTickEngine(redis=redis, registry=registry, llm=llm, prompts=prompts)
+            )
+        spawn_background(redis_health_loop(), name="redis_health_loop")
+        logger.info("api_only_mode_background_workers_disabled")
 
     # 5.6 启动时同步活跃角色数指标（避免重启后指标面板显示 0）
     try:
@@ -446,7 +427,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await partition_scheduler.stop()
         logger.info("partition_scheduler_stopped")
 
-    # 停止 Embedding Worker（组件级优雅停止；任务取消已由
+    if outbox_relay:
+        await outbox_relay.stop()
+
+    # 停止 Embedding Worker
     # shutdown_background_tasks() 统一处理，见上）
     if embedding_worker:
         await embedding_worker.stop()

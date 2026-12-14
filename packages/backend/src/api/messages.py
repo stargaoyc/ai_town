@@ -16,6 +16,7 @@ from sqlalchemy import func, select
 from structlog import get_logger
 
 from src.auth import get_current_user
+from src.auth.rbac import require_role
 from src.db.models import Character, Conversation, Message
 from src.db.repositories import ConversationRepository, MessageRepository
 from src.db.session import db
@@ -30,6 +31,7 @@ router = APIRouter(prefix="/api/v1", tags=["messages"])
 
 # 依赖类型别名（规避 B008：不在函数默认参数中调用 Depends）
 CurrentUser = Annotated[dict[str, Any], Depends(get_current_user)]
+AdminOrOperator = Annotated[dict[str, Any], Depends(require_role("admin", "operator"))]
 
 
 # === Phase 3 API：消息服务 ===
@@ -274,43 +276,59 @@ async def list_conversations(
 
 @router.get("/messages/stats", response_model=MessageStatsOut)
 async def get_message_stats(
+    _user: AdminOrOperator,
     character_id: str | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> dict[str, Any]:
-    """获取消息统计（token/cost 累计，供成本监控）
+    """获取消息统计（支持按角色与日期范围过滤，需 admin/operator 权限）。"""
+    cid: UUID | None = None
+    if character_id:
+        try:
+            cid = UUID(character_id)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid UUID format") from None
 
-    Args:
-        character_id: 可选，按角色过滤
-        start_date: 可选，起始日期（ISO 8601）
-        end_date: 可选，结束日期（ISO 8601）
+    start_dt: datetime | None = None
+    if start_date:
+        try:
+            start_dt = datetime.fromisoformat(start_date)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid 'start_date' ISO format") from None
 
-    Returns:
-        累计消息数、token 数与 cost（USD），含按角色/按日期分组
-    """
+    end_dt: datetime | None = None
+    if end_date:
+        try:
+            end_dt = datetime.fromisoformat(end_date)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid 'end_date' ISO format") from None
+
+    filters: list[Any] = []
+    if cid is not None:
+        filters.append(Conversation.character_id == cid)
+    if start_dt is not None:
+        filters.append(Message.created_at >= start_dt)
+    if end_dt is not None:
+        filters.append(Message.created_at <= end_dt)
+
     async with db.session() as session:
-        # 总计
-        base = select(
-            func.count(Message.id).label("total_messages"),
-            func.coalesce(func.sum(Message.tokens), 0).label("total_tokens"),
-            func.coalesce(func.sum(Message.cost), 0).label("total_cost"),
-        ).select_from(Message)
-        if character_id:
-            try:
-                cid = UUID(character_id)
-            except ValueError:
-                raise HTTPException(status_code=400, detail="Invalid UUID format") from None
-            base = base.join(Conversation, Message.conversation_id == Conversation.id).where(
-                Conversation.character_id == cid
+        base = (
+            select(
+                func.count(Message.id).label("total_messages"),
+                func.coalesce(func.sum(Message.tokens), 0).label("total_tokens"),
+                func.coalesce(func.sum(Message.cost), 0).label("total_cost"),
             )
+            .select_from(Message)
+            .join(Conversation, Message.conversation_id == Conversation.id)
+        )
+        if filters:
+            base = base.where(*filters)
 
-        result = await session.execute(base)
-        row = result.one()
+        row = (await session.execute(base)).one()
         total_messages = int(row.total_messages or 0)
         total_tokens = int(row.total_tokens or 0)
         total_cost = float(row.total_cost or 0)
 
-        # 按角色分组
         by_char_stmt = (
             select(
                 Character.name.label("name"),
@@ -321,8 +339,10 @@ async def get_message_stats(
             .select_from(Message)
             .join(Conversation, Message.conversation_id == Conversation.id)
             .join(Character, Conversation.character_id == Character.id)
-            .group_by(Character.name)
         )
+        if filters:
+            by_char_stmt = by_char_stmt.where(*filters)
+        by_char_stmt = by_char_stmt.group_by(Character.name)
         try:
             char_result = await session.execute(by_char_stmt)
             by_character = {
@@ -336,7 +356,6 @@ async def get_message_stats(
         except Exception:
             by_character = {}
 
-        # 按日期分组
         by_day_stmt = (
             select(
                 func.to_char(Message.created_at, "YYYY-MM-DD").label("date"),
@@ -345,9 +364,11 @@ async def get_message_stats(
                 func.coalesce(func.sum(Message.cost), 0).label("cost"),
             )
             .select_from(Message)
-            .group_by("date")
-            .order_by("date")
+            .join(Conversation, Message.conversation_id == Conversation.id)
         )
+        if filters:
+            by_day_stmt = by_day_stmt.where(*filters)
+        by_day_stmt = by_day_stmt.group_by("date").order_by("date")
         try:
             day_result = await session.execute(by_day_stmt)
             by_day = {

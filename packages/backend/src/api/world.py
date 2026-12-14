@@ -1,12 +1,4 @@
-"""世界状态相关 API 路由
-
-包含：
-- 世界当前状态查询
-- 单 Tick 世界事件查询
-- Tick 区间世界事件查询（事件时间线）
-
-业务编排见 src/services/world_service.py（P-2：内联编排下沉 Service）。
-"""
+"""世界状态相关 API 路由（编排逻辑位于 src/services/world_service.py）。"""
 
 from fastapi import APIRouter, HTTPException
 

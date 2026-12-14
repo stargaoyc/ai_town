@@ -1,11 +1,4 @@
-"""Action 相关 API 路由
-
-包含：
-- Action 列表查询
-- 单个 Action 详情查询
-
-业务编排见 src/services/action_service.py（P-2：内联编排下沉 Service）。
-"""
+"""Action 相关 API 路由（编排逻辑位于 src/services/action_service.py）。"""
 
 from typing import Any
 

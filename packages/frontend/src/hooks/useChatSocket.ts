@@ -14,17 +14,30 @@ interface ReplyFrame {
   cost: number;
 }
 
+interface ShareFrame {
+  type: "share";
+  content: string;
+  character_name: string;
+  character_id: string;
+  timestamp: string;
+}
+
+interface ErrorFrame {
+  type: "error";
+  message: string;
+}
+
+type IncomingFrame = ReplyFrame | ShareFrame | ErrorFrame | { type: "connected"; character_id: string };
+
 const MAX_RETRIES = 10;
 
-/**
- * 订阅 /ws/chat/{characterId}，回复帧到达即失效 messages 缓存。
- * 后端协议（messaging/websocket.py）：
- * - 入站：{"type":"message","content":"..."}
- * - 出站：connected / reply / error
- * token 经 Sec-WebSocket-Protocol 子协议传递（与 useDashboardSocket 同约定），
- * sub 必须与 user_id 查询参数一致，否则服务端 1008 拒绝。
- */
-export function useChatSocket(characterId: string | undefined) {
+export function useChatSocket(
+  characterId: string | undefined,
+  options?: {
+    onError?: (message: string) => void;
+    onSettled?: () => void;
+  },
+) {
   const queryClient = useQueryClient();
   const token = useAuthStore((s) => s.token);
   const userId = useAuthStore((s) => s.userId);
@@ -32,6 +45,8 @@ export function useChatSocket(characterId: string | undefined) {
   const wsRef = useRef<WebSocket | null>(null);
   const qcRef = useRef(queryClient);
   qcRef.current = queryClient;
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
 
   useEffect(() => {
     if (!characterId || !isAuthenticatedReady(token, userId)) {
@@ -66,10 +81,16 @@ export function useChatSocket(characterId: string | undefined) {
 
       ws.onmessage = (event) => {
         try {
-          const frame = JSON.parse(event.data as string) as ReplyFrame;
-          if (frame.type === "reply") {
+          const frame = JSON.parse(event.data as string) as IncomingFrame;
+          if (frame.type === "reply" || frame.type === "share") {
             qcRef.current.invalidateQueries({ queryKey: queryKeys.messages(characterId) });
             qcRef.current.invalidateQueries({ queryKey: queryKeys.conversations });
+            if (frame.type === "reply") {
+              optionsRef.current?.onSettled?.();
+            }
+          } else if (frame.type === "error") {
+            optionsRef.current?.onError?.(frame.message);
+            optionsRef.current?.onSettled?.();
           }
         } catch {
           // 非 JSON 帧忽略

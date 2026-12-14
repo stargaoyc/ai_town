@@ -85,8 +85,8 @@ RELATION_TIERS: list[tuple[str, int, int, float, int | None]] = [
     ("best_friend", 81, 100, 2.0, None),
 ]
 
-# 约会场景白名单
-DATE_SCENES: set[str] = {"cafe", "park", "cinema", "restaurant", "beach"}
+# 约会场景白名单（与 configs/scenes.yaml 对齐）
+DATE_SCENES: set[str] = {"cafe", "park", "coast", "shrine", "shopping_street", "plaza"}
 
 # 情绪修正值（约会成功率）
 MOOD_MODIFIERS: dict[str, float] = {

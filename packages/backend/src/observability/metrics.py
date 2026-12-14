@@ -57,6 +57,16 @@ CHARACTER_TICK_ERRORS = Counter(
     "角色 Tick 错误次数",
     ["character_id"],
 )
+CHARACTER_DECISION_PATH_TOTAL = Counter(
+    "ai_town_character_decision_path_total",
+    "Character decision routing counts (system1 / system2 / busy_skip)",
+    ["path"],
+)
+OUTBOX_EVENTS_TOTAL = Counter(
+    "ai_town_outbox_events_total",
+    "Transactional outbox events recorded and published",
+    ["event_type", "status"],
+)
 
 # === Action 指标 ===
 ACTION_EXECUTION_TOTAL = Counter(
@@ -152,7 +162,7 @@ RECONCILE_REPAIR_TOTAL = Counter(
     ["direction"],  # direction: pg_to_redis / redis_to_pg
 )
 
-# === Embedding Worker 指标（此前只进日志，无指标观测，审查 §八盲区 5）===
+# === Embedding Worker 指标 ===
 EMBEDDING_EPISODES_TOTAL = Counter(
     "ai_town_embedding_episodes_total",
     "Embedding Worker 处理的记忆条数",
@@ -230,8 +240,7 @@ MEMORY_RETENTION_TOTAL = Counter(
     "记忆治理次数",
     ["kind"],  # compressed / archived / deleted
 )
-# 显著性门禁拦截量（审查 §9.1.1-③）：与 ai_town_memory_write_total 对比即可得出
-# 实际减量比例，用于验证门禁是否把生成速率压到 retention 吞吐可覆盖的区间
+# 显著性门禁拦截计数，与 ai_town_memory_write_total 对比可观测减量比例
 MEMORY_WRITE_GATED_TOTAL = Counter(
     "ai_town_memory_write_gated_total",
     "记忆写入被显著性门禁拦截的次数",
@@ -241,6 +250,31 @@ LLM_SCORE_TOTAL = Counter(
     "ai_town_llm_score_total",
     "LLM 记忆评分调用次数",
     ["status"],  # success / failed
+)
+
+
+# === 决策分流与 Actor 指标 ===
+DECISION_PATH_TOTAL = Counter(
+    "ai_town_decision_path_total",
+    "角色决策分流次数（skip_busy / system1 / system2）",
+    ["path"],
+)
+ACTOR_MAILBOX_DEPTH = Gauge(
+    "ai_town_actor_mailbox_depth",
+    "角色 Actor 邮箱积压深度",
+    ["character_id"],
+)
+
+# === Prompt Cache 与熔断器指标 ===
+LLM_PROMPT_CACHE_TOKENS = Counter(
+    "ai_town_llm_prompt_cache_tokens_total",
+    "LLM Prompt 前缀缓存命中与未命中 token 数",
+    ["model", "kind"],  # kind: cached / uncached
+)
+LLM_CIRCUIT_STATE = Gauge(
+    "ai_town_circuit_breaker_state",
+    "熔断器当前状态（0=CLOSED, 1=HALF_OPEN, 2=OPEN）",
+    ["capability"],
 )
 
 

@@ -35,12 +35,11 @@ class PersonMemoryEntry(Base):
     user_id: Mapped[str] = mapped_column(String(100), comment="用户标识，如 qq_123456")
     platform: Mapped[str] = mapped_column(String(20), default="web", comment="来源平台：web/qq/lark/internal")
     content: Mapped[str] = mapped_column(Text, comment="事实内容，一条一句独立事实")
-    # 0023 迁移：语义召回向量（审查 记忆-05）。写入时即时生成，维度与
-    # memory_episodes 一致（settings.embedding_dim）；NULL 时检索回退二元组重叠。
+    # 语义召回向量（与 settings.embedding_dim 对齐）；NULL 时检索回退二元组重叠
     embedding: Mapped[list[float] | None] = mapped_column(
         HALFVEC(settings.embedding_dim),
         nullable=True,
-        comment="语义向量（记忆-05 语义召回；NULL 回退二元组重叠）",
+        comment="语义向量（NULL 时回退二元组重叠）",
     )
     compacted: Mapped[bool] = mapped_column(Boolean, default=False, comment="是否已合并进主档")
     created_at: Mapped[datetime] = mapped_column(

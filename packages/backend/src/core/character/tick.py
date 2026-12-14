@@ -27,6 +27,7 @@ from structlog import get_logger
 from src.actions import Action, ActionRegistry, DecisionResult
 from src.actions.base import apply_cost_fields
 from src.config import settings
+from src.core.character.actor import ActorEvent
 from src.core.character.perception import (
     _DECISION_ITEM_MAX_CHARS,
     PerceptionMixin,
@@ -36,31 +37,34 @@ from src.core.character.perception import (
 )
 from src.core.character.plan_applier import PlanChangeApplier
 from src.core.character.social import SocialMixin
+from src.core.character.system1 import DecisionPath, evaluate_fast_path
+from src.core.clock import compute_action_end_time
 from src.core.locks import release_lock, watch_locks
 from src.core.state_codec import encode_state_mapping
 from src.core.world.evolutions.scene_evolution import VISITORS_KEY
 from src.core.world.evolutions.weather_evolution import WEATHER_IMPACT
 from src.cost_control import CircuitOpen
-from src.db.models import ActionRecord, Character, CharacterStateHistory
+from src.db.models import ActionRecord, Character, CharacterStateHistory, OutboxEvent
 from src.db.repositories import (
     ActionRepository,
     CharacterRepository,
     MemoryRepository,
     PlanRepository,
     ReflectionRepository,
-    RelationRepository,
 )
 from src.db.session import db
 from src.llm import LLMClient, PromptTemplates
 from src.llm.client import bind_cost_scope, clear_cost_scope
 from src.memory import EpisodeService, ReflectionService
+from src.modules.relation.graph import RelationGraph
 from src.modules.town.schema import SceneType
-from src.observability.langfuse_tracing import end_tick_trace, start_tick_trace, trace_character_tick
+from src.observability.langfuse_tracing import end_tick_trace, start_tick_trace
 from src.observability.metrics import (
     ACTION_EXECUTION_DURATION,
     ACTION_EXECUTION_TOTAL,
     CHARACTER_TICK_DURATION,
     CHARACTER_TICK_TOTAL,
+    DECISION_PATH_TOTAL,
     MEMORY_WRITE_GATED_TOTAL,
 )
 from src.observability.tracing import trace_span
@@ -135,10 +139,7 @@ _ACTIVITY_LABELS = {
 
 
 def _schema_example(schema: dict[str, Any]) -> str:
-    """从决策 JSON Schema 生成输出格式示例（单一真相源，审查 P3）
-
-    decision.yaml 不再手写 JSON 骨架——schema 变更时示例自动同步。
-    """
+    """从决策 JSON Schema 生成输出格式示例，保证模板与 Schema 同步。"""
 
     def example(prop: dict[str, Any]) -> Any:
         t = prop.get("type")
@@ -163,9 +164,7 @@ def _schema_example(schema: dict[str, Any]) -> str:
     return json.dumps(stub, ensure_ascii=False)
 
 
-# 工具调用记忆的重要性档位。
-# 必须低于 7：保留策略对 importance>=7 永久不清理，而工具调用高频发生，
-# 若记为 7 会使这类记忆线性膨胀且永久占据 HNSW 索引（审查 §11.2）
+# 工具调用记忆默认重要度低于永久保留阈值（7），避免高频工具调用永久占满索引
 _TOOL_MEMORY_IMPORTANCE = 6
 
 
@@ -215,33 +214,24 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
 
         self._ensure_semaphore()
 
+    async def handle_actor_event(self, character_id: UUID, event: ActorEvent) -> None:
+        """Virtual Actor 邮箱回调：按事件类型转发至角色闭环。"""
+        await self.tick_character(character_id, has_interrupt=event.is_interrupt)
+
     @trace_span("character.tick")
-    async def tick_character(self, character_id: UUID) -> None:
-        """执行单个角色的 Tick
-
-        流程：
-        1. 获取分布式锁（避免重复执行）
-        2. 并发信号量控制
-        3. 五阶段闭环
-        4. 释放锁
-
-        Args:
-            character_id: 角色 ID
-        """
+    async def tick_character(self, character_id: UUID, *, has_interrupt: bool = False) -> None:
+        """执行单个角色的 Tick（分布式锁 + 并发信号量 + 双系统闭环）。"""
         lock_key = f"{self.LOCK_PREFIX}{character_id}"
         lock_token = uuid4().hex
 
-        # 绑定预算归属：本次 Tick 内全部 LLM 调用计入该角色配额（审查 §4.8.2 成本-02）
         bind_cost_scope(character_id=str(character_id))
 
-        # 尝试获取锁（写入唯一 token，释放时 compare-and-delete 防止误删他人锁）
         acquired = await self.redis.set(lock_key, lock_token, ex=self.LOCK_TTL, nx=True)
         if not acquired:
             logger.debug("character_tick_skipped", character_id=str(character_id))
+            clear_cost_scope()
             return
 
-        # 看门狗：单次 Tick 含多次 LLM 调用，耗时可能超过 LOCK_TTL，定期续租防止锁过期易主。
-        # 续租失败 → lock_lost 置位，Tick 在写入闸口自查中止，防止跨实例 double-tick
         renew_stop = asyncio.Event()
         lock_lost = asyncio.Event()
         watchdog = asyncio.create_task(
@@ -258,9 +248,9 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
                     lock_lost=lock_lost,
                     lock_key=lock_key,
                     lock_token=lock_token,
+                    has_interrupt=has_interrupt,
                 )
         except CircuitOpen:
-            # 熔断器开启时 LLM 调用必然失败，重试无意义，跳过本角色本周期
             logger.warning("character_tick_skipped_circuit_open", character_id=str(character_id))
         finally:
             clear_cost_scope()
@@ -294,125 +284,122 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
         lock_lost: asyncio.Event,
         lock_key: str,
         lock_token: str,
+        has_interrupt: bool = False,
     ) -> None:
-        """五阶段闭环核心逻辑
-
-        Args:
-            character_id: 角色 ID
-            lock_lost: 看门狗失锁信号；置位后本 Tick 禁止任何 PG/Redis 状态写入
-            lock_key: 本角色 Tick 锁键（下传给 _execute_action 做 fencing 写）
-            lock_token: 锁持有者令牌
-        """
+        """角色单轮事件闭环：感知 -> 耗时/System1 门控 -> (System2 ReAct) -> 执行 -> 沉淀。"""
         logger.info("character_tick_start", character_id=str(character_id))
 
         start_perf = time.perf_counter()
         cid = str(character_id)
+        final_action = "skipped"
 
-        # Langfuse 根 trace：本 Tick 内全部 LLM 调用自动挂为其子 generation
-        tick_trace_id = start_tick_trace(cid)
-
-        # 1. 感知环境
-        context = await self._perceive(character_id)
-
-        # 1.5 交互第二步：处理待回复的对话事件（其他角色发起的对话需要本方回应时，
-        # B 用自己的状态/记忆在本 Tick 生成回复，不等待发起方代打）
+        start_tick_trace(cid)
         try:
-            await self._handle_pending_conversations(character_id, context)
-        except Exception as e:
-            logger.warning("pending_conversation_step_failed", character_id=str(character_id), error=str(e))
+            # 1. 感知环境
+            context = await self._perceive(character_id)
 
-        # 2. 候选过滤
-        candidates = self.registry.get_candidates(context["state"], scene=context["state"].get("location"))
+            # 1.5 处理待回复的跨角色会话事件
+            replied_count = 0
+            try:
+                replied_count = await self._handle_pending_conversations(character_id, context) or 0
+            except Exception as e:
+                logger.warning("pending_conversation_step_failed", character_id=cid, error=str(e))
 
-        # 群活动人数门槛：同场景至少 2 名其他角色（含自己 >=3 人）才保留候选
-        if any(a.id == "group_activity" for a in candidates):
-            if len(context.get("nearby_characters") or []) < 2:
-                candidates = [a for a in candidates if a.id != "group_activity"]
+            # 2. 候选过滤
+            candidates = self.registry.get_candidates(context["state"], scene=context["state"].get("location"))
+            if any(a.id == "group_activity" for a in candidates):
+                if len(context.get("nearby_characters") or []) < 2:
+                    candidates = [a for a in candidates if a.id != "group_activity"]
 
-        if not candidates:
-            logger.warn("no_candidates", character_id=str(character_id))
-            return
-
-        # 3. LLM 决策（ReAct 循环：工具调用 → 观察结果 → 再次决策）
-        decision = await self._decide(character_id, context, candidates, [])
-        decision = await self._run_react_loop(character_id, context, candidates, decision, lock_lost=lock_lost)
-
-        # H10 闸口：失锁后禁止执行 Action 与记忆沉淀——另一实例可能已接管该角色，
-        # 此处继续写入即构成跨实例 double-tick
-        if lock_lost.is_set():
-            logger.warning("character_tick_aborted_lock_lost", character_id=str(character_id))
-            return
-
-        # G1：结构化相遇——空闲（wait）时概率触发与同场景角色闲聊，
-        # 提升交互频率而不依赖 LLM 偶然决策。替换 decision 后执行路径不变，
-        # chat_with 的 action_def 从 registry 获取，后续 _handle_character_chat 自动处理。
-        decision = await self._maybe_structured_encounter(character_id, decision, context, lost=lock_lost)
-
-        # 4. 执行 Action
-        await self._execute_action(
-            character_id,
-            decision,
-            context,
-            lock_lost=lock_lost,
-            lock_key=lock_key,
-            lock_token=lock_token,
-        )
-
-        # 5. 记忆沉淀
-        # H10 闸口：_execute_action 在「PG 已提交、Redis 镜像写入前」
-        # 中止时会直接 return，若此处不做自查，其后的记忆与传闻仍会写 PG——
-        # 与 tick.py 中 _execute_action docstring 承诺的「失锁后不再发生任何
-        # PG/Redis 状态写入」相违背，构成跨实例 double-tick（审查 §4.1.3 / §8.1）
-        if lock_lost.is_set():
-            logger.warning("character_tick_aborted_lock_lost", character_id=str(character_id))
-            return
-        await self._memorize(character_id, decision, context)
-
-        # 5.5 群体动力学·传闻传播（好友的显著经历 -> 第二手记忆）
-        try:
-            if lock_lost.is_set():
-                logger.warning("character_tick_aborted_lock_lost", character_id=str(character_id))
+            if not candidates:
+                logger.warn("no_candidates", character_id=cid)
                 return
-            await self._propagate_gossip(character_id)
-        except Exception as e:
-            # 传闻失败不影响 Tick 主流程
-            logger.warning(
-                "gossip_tick_failed",
-                character_id=str(character_id),
-                error=str(e),
-                exc_info=True,
+
+            # 2.5 动作耗时门控与 System 1 快路径判定
+            world_now = self._world_time_from_context(context)
+            schedule_system = get_schedule_system()
+            is_sleeping_hour = False
+            if schedule_system is not None:
+                traits = getattr(context["character"], "traits", None) or {}
+                schedule_name = schedule_system.get_schedule_from_traits(traits)
+                is_sleeping_hour = schedule_system.is_sleeping(schedule_name, _world_hour(context["world"]))
+
+            fast_outcome = evaluate_fast_path(
+                state=context["state"],
+                candidates=candidates,
+                world_now=world_now,
+                is_sleeping_hour=is_sleeping_hour,
+                has_interrupt=has_interrupt or replied_count > 0,
+            )
+            DECISION_PATH_TOTAL.labels(path=fast_outcome.path.value).inc()
+
+            if fast_outcome.path == DecisionPath.SKIP_BUSY:
+                final_action = "busy_continue"
+                logger.debug("character_tick_skipped_busy", character_id=cid, reason=fast_outcome.reason)
+                return
+
+            # 3. 决策分流：System 1 零 LLM 决策 vs System 2 LLM ReAct
+            if fast_outcome.path == DecisionPath.SYSTEM1 and fast_outcome.decision is not None:
+                decision = fast_outcome.decision
+                logger.info(
+                    "character_system1_decision",
+                    character_id=cid,
+                    action=decision.action,
+                    trigger=fast_outcome.reason,
+                )
+            else:
+                decision = await self._decide(character_id, context, candidates, [])
+                decision = await self._run_react_loop(character_id, context, candidates, decision, lock_lost=lock_lost)
+                if lock_lost.is_set():
+                    logger.warning("character_tick_aborted_lock_lost", character_id=cid)
+                    return
+                decision = await self._maybe_structured_encounter(character_id, decision, context, lost=lock_lost)
+
+            if lock_lost.is_set():
+                logger.warning("character_tick_aborted_lock_lost", character_id=cid)
+                return
+
+            final_action = decision.action
+
+            # 4. 执行 Action（单事务写 PG + Outbox，随后更新 Redis 缓存）
+            await self._execute_action(
+                character_id,
+                decision,
+                context,
+                lock_lost=lock_lost,
+                lock_key=lock_key,
+                lock_token=lock_token,
             )
 
-        # 6. 主动分享（若 LLM 决策产生分享意图）
-        if decision.proactive_share_intent:
+            # 5. 记忆沉淀
+            if lock_lost.is_set():
+                logger.warning("character_tick_aborted_lock_lost", character_id=cid)
+                return
+            await self._memorize(character_id, decision, context)
+
+            # 5.5 传闻传播
             try:
-                await self._maybe_proactive_share(character_id, decision, context)
+                if lock_lost.is_set():
+                    logger.warning("character_tick_aborted_lock_lost", character_id=cid)
+                    return
+                await self._propagate_gossip(character_id)
             except Exception as e:
-                # 分享失败不影响 Tick 主流程
-                logger.warning(
-                    "proactive_share_tick_failed",
-                    character_id=str(character_id),
-                    error=str(e),
-                    exc_info=True,
-                )
+                logger.warning("gossip_tick_failed", character_id=cid, error=str(e), exc_info=True)
 
-        tick_elapsed = time.perf_counter() - start_perf
-        CHARACTER_TICK_DURATION.observe(tick_elapsed)
-        CHARACTER_TICK_TOTAL.labels(character_id=cid).inc()
+            # 6. 主动分享
+            if decision.proactive_share_intent:
+                try:
+                    await self._maybe_proactive_share(character_id, decision, context)
+                except Exception as e:
+                    logger.warning("proactive_share_tick_failed", character_id=cid, error=str(e), exc_info=True)
 
-        trace_character_tick(
-            character_id=str(character_id),
-            action=decision.action,
-            duration_ms=int(tick_elapsed * 1000),
-            trace_id=tick_trace_id,
-        )
-        end_tick_trace(action=decision.action, duration_ms=int(tick_elapsed * 1000))
-
-        logger.info(
-            "character_tick_end",
-            character_id=str(character_id),
-            action=decision.action,
-        )
+            tick_elapsed = time.perf_counter() - start_perf
+            CHARACTER_TICK_DURATION.observe(tick_elapsed)
+            CHARACTER_TICK_TOTAL.labels(character_id=cid).inc()
+            logger.info("character_tick_end", character_id=cid, action=decision.action)
+        finally:
+            tick_ms = int((time.perf_counter() - start_perf) * 1000)
+            end_tick_trace(action=final_action, duration_ms=tick_ms)
 
     async def _maybe_structured_encounter(
         self,
@@ -438,6 +425,10 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
             替换后的决策（未命中时为原决策）
         """
         if not settings.social_encounter_enabled or decision.action != "wait":
+            return decision
+        # 遵守 chat_with 前置条件：显式给出社交能量且不足 10 时不强行触发偶遇闲聊
+        state = context.get("state") or {}
+        if "social_energy" in state and int(state.get("social_energy") or 0) < 10:
             return decision
         nearby = context.get("nearby_characters") or []
         idle_targets = [n for n in nearby if not n.get("current_action")]
@@ -530,13 +521,15 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
             else "暂无相关记忆"
         )
 
-        # 构建计划文本（类型/优先级/截止日全量注入，供 LLM 权衡取舍）
+        # 注入计划 ID、类型、进度、优先级与截止日，确保 planChanges[].planId 可用
         _TYPE_LABEL = {"long_term": "长期", "short_term": "短期", "daily": "今日"}
         plan_lines = []
         for p in context["plans"][:6]:
             type_label = _TYPE_LABEL.get(p.type, p.type)
             deadline_tag = f"，截止 {p.deadline:%m-%d}" if p.deadline else ""
-            plan_lines.append(f"- [{type_label}] {p.title}（进度{p.progress}%，优先级{p.priority}{deadline_tag}）")
+            plan_lines.append(
+                f"- [{type_label}] {p.title}（ID: {p.id}，进度{p.progress}%，优先级{p.priority}{deadline_tag}）"
+            )
         plans_text = "\n".join(plan_lines) if plan_lines else "暂无计划"
 
         # 构建作息节奏文本（ScheduleSystem 桥接：让 LLM 感知当前时段档位与睡眠约束）
@@ -609,15 +602,28 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
             "required": ["action", "reason"],
         }
 
-        # 渲染决策 Prompt
+        # 分层渲染决策 Prompt：静态前缀走 system_prompt 激活 Prefix Caching，动态上下文走 user prompt
+        personality_text = ", ".join(character.traits.get("personality", [])) or "无"
+        backstory_text = character.backstory or "无"
+        output_example = _schema_example(schema)
+        system_prompt: str | None = None
+        if self.prompts.has_system("decision"):
+            system_prompt = self.prompts.render_system(
+                "decision",
+                name=character.name,
+                personality=personality_text,
+                backstory=backstory_text,
+                output_json_example=output_example,
+            )
+
         prompt = self.prompts.render(
             "decision",
             name=character.name,
-            personality=", ".join(character.traits.get("personality", [])) or "无",
-            backstory=character.backstory or "无",
+            personality=personality_text,
+            backstory=backstory_text,
             location=state.get("location", "未知"),
             energy=state.get("stamina", 50),
-            hunger=state.get("satiety", 50),
+            satiety=state.get("satiety", 50),
             mood=state.get("mood", "平静"),
             world_time=world.get("world_time", datetime.now(UTC).isoformat()),
             weather=world.get("weather", "sunny"),
@@ -632,15 +638,12 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
             candidates=candidates_text,
             nearby_characters=nearby_text,
             person_memory=context.get("known_users", "（暂无认识的用户）"),
-            output_json_example=_schema_example(schema),
+            output_json_example=output_example,
         )
 
-        # 工具说明仅在确有可用工具时追加：整段跳过而非渲染占位，
-        # 避免 Prompt 指示 LLM 输出 use_tool 却没有任何工具可执行
         if tools_text is not None:
             prompt += self.prompts.render("decision_tools", tools_text=tools_text)
 
-        # ReAct 模式：如果有前序工具调用结果，加入 Prompt 让 LLM 基于结果推理
         if tool_observations:
             from src.security.prompt_guard import PromptGuard
 
@@ -648,11 +651,7 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
             obs_lines = []
             for i, obs in enumerate(tool_observations, 1):
                 success_tag = "成功" if obs.get("success") else "失败"
-                # 失败观察可能只有 error（如缺 tool_name 的合成观察），回退展示原因
                 result_str = str(obs.get("result") or obs.get("error") or "")[:800]
-                # 二阶注入防护（审查 安全-04）：工具输出可能携带恶意指令文本，
-                # 直接拼入观察会注入后续决策 prompt。检测到注入模式时以中性占位
-                # 替代，不让工具输出改变 LLM 决策意图。
                 safe_result, _pattern = guard.check_injection(result_str)
                 if not safe_result:
                     result_str = "[检测到潜在注入内容，已屏蔽]"
@@ -662,8 +661,13 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
                 )
             prompt += self.prompts.render("decision_react", observations=chr(10).join(obs_lines))
 
-        # 调用 LLM
-        result = await self.llm.structured_output(prompt, schema, model="chat")
+        if system_prompt:
+            try:
+                result = await self.llm.structured_output(prompt, schema, model="chat", system_prompt=system_prompt)
+            except TypeError:
+                result = await self.llm.structured_output(prompt, schema, model="chat")
+        else:
+            result = await self.llm.structured_output(prompt, schema, model="chat")
 
         # 验证 Action ID 合法性（use_tool 保留字豁免逻辑收敛在 _resolve_action_id）
         action_id = _resolve_action_id(result.get("action"), candidates)
@@ -937,19 +941,18 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
 
         任一写入失败随主事务整体回滚，杜绝部分提交。
         """
-        rel_repo = RelationRepository(session)
+        graph = RelationGraph(session, self.redis)
         for item in context.get("pending_relation_deltas") or []:
             rel_target = UUID(str(item["target_id"]))
-            rel = await rel_repo.get_or_create(character_id, rel_target)
-            new_strength = max(0, min(100, rel.strength + int(item["delta"])))
-            await rel_repo.update_relation(character_id, rel_target, strength=new_strength)
-            context.setdefault("relations", {})[str(rel_target)] = new_strength
+            delta = int(item["delta"])
+            snap_ab, _snap_ba = await graph.update_on_interaction(character_id, rel_target, strength_delta=delta)
+            context.setdefault("relations", {})[str(rel_target)] = snap_ab.strength
             logger.info(
                 "tool_delta_relation_applied",
                 character_id=str(character_id),
                 target_id=str(rel_target),
-                delta=item["delta"],
-                new_strength=new_strength,
+                delta=delta,
+                new_strength=snap_ab.strength,
             )
 
         pending_memories = context.get("pending_tool_memories") or []
@@ -976,7 +979,7 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
 
     @staticmethod
     def _world_time_from_context(context: dict[str, Any]) -> datetime | None:
-        """从上下文解析世界时间（R9 计划闭环决策用）；委托 perception 共享实现"""
+        """从上下文解析当前虚拟世界时间。"""
         return _world_time_from_world(context.get("world") or {})
 
     @staticmethod
@@ -994,21 +997,13 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
 
     @staticmethod
     def _weather_move_multiplier(context: dict[str, Any]) -> float:
-        """当前天气的移动耗时倍率；无天气记录时 1.0，保持原行为（M9a）"""
+        """当前天气的移动耗时倍率，无记录时返回 1.0。"""
         weather = str(context.get("world", {}).get("weather") or "")
         impact = WEATHER_IMPACT.get(weather)
         return impact["move_multiplier"] if impact else 1.0
 
     async def _apply_duration_modifiers(self, context: dict[str, Any], base_duration: int) -> int:
-        """非移动 Action 的动态耗时修正：天气/拥挤度/体力/情绪（M9c）
-
-        DurationCalculator 此前只被 API demo 端点触达；Tick 主路径统一在此接入。
-        结果仍受 [1, _MAX_DYNAMIC_DURATION] 全局钳制。模块降级（lifespan 初始化
-        失败）时跳过修正保持基础耗时，与 move 路径对 MovementSystem 缺失的处理同哲学。
-
-        未知位置（如初始 "unknown"）按室内处理——天气修正只对确认的户外场景生效，
-        避免对未知地点误加天气惩罚。
-        """
+        """非移动动作的动态耗时修正（天气、拥挤度、体力、情绪），结果钳制在 [1, _MAX_DYNAMIC_DURATION]。"""
         calculator = get_duration_calculator()
         scene_loader = get_scene_loader()
         if calculator is None or scene_loader is None:
@@ -1060,7 +1055,6 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
                 关系/记忆写入与工具暂存记忆
         """
         lost = lock_lost if lock_lost is not None else asyncio.Event()
-        # H10 闸口（入口）：失锁后不生成对话、不做移动校验，直接放弃本次执行
         if lost.is_set():
             logger.warning("character_tick_aborted_lock_lost", character_id=str(character_id))
             return
@@ -1181,28 +1175,19 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
             if executor_changes:
                 new_state.update(executor_changes)
 
-        # 被动恢复：仅在"休息类"动作下恢复社交能量（休息/睡觉/读书等独处活动）
-        # phone_battery 仅通过 charge_phone 恢复（已在 action cost 中定义）
-        # 避免资源永久为 0，同时不违反常识（读书不会给手机充电）
-        # 动作集合与恢复量外置为配置，无需改码即可调整
-        if decision.action in settings.solo_recovery_actions:
-            cur_se = int(new_state.get("social_energy", 0) or 0)
-            new_state["social_energy"] = min(100, cur_se + settings.solo_recovery_social_energy_boost)
-
-        # 设置当前动作（供前端展示"当前行为"）
-        from datetime import timedelta
-
-        action_end = datetime.now(UTC) + timedelta(minutes=duration)
+        # 动作截止时刻严格锚定在虚拟时钟轴上，供后续忙碌门控使用
+        world_now = self._world_time_from_context(context) or datetime.now(UTC)
+        action_end = compute_action_end_time(world_now, duration)
         new_state["current_action"] = {
             "action_id": decision.action,
             "action_name": action_def.name,
             "params": decision.params,
             "reason": decision.reason,
             "end_time": action_end.isoformat(),
+            "virtual_end_time": action_end.isoformat(),
         }
 
-        # H10 闸口（PG 事务前）：决策/对话生成耗时可能横跨整个锁 TTL，
-        # 期间锁可能已被他实例接走，此时写入即 double-tick
+        # 写 PG 前校验锁仍有效，避免决策/对话耗时超过 TTL 后双写
         if lost.is_set():
             logger.warning("character_tick_aborted_lock_lost", character_id=str(character_id))
             return
@@ -1235,8 +1220,6 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
                 )
                 await action_repo.add(record)
 
-                # 更新 PG 状态（数值字段从 Redis 读取为 str，需转为 int）
-                _INT_FIELDS = {"stamina", "satiety", "money", "phone_battery", "social_energy"}
                 await char_repo.update_state(
                     character_id,
                     stamina=int(new_state["stamina"]) if new_state.get("stamina") is not None else None,
@@ -1251,7 +1234,23 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
                     else None,
                     location=new_state.get("location"),
                     current_action=new_state.get("current_action"),
+                    action_ends_at=action_end,
                     inventory=new_state.get("inventory"),
+                )
+
+                # 同事务写入领域事件 Outbox，供跨平面异步消费
+                session.add(
+                    OutboxEvent(
+                        event_type="character.action_executed",
+                        aggregate_type="character",
+                        aggregate_id=str(character_id),
+                        payload={
+                            "action_id": action_def.id,
+                            "location": new_state.get("location"),
+                            "duration_minutes": duration,
+                            "action_ends_at": action_end.isoformat(),
+                        },
+                    )
                 )
 
                 # 写入状态历史快照（支持前端状态趋势图表）
@@ -1270,19 +1269,14 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
                 )
                 session.add(history)
 
-                # 应用 LLM 计划变更（planChanges 落库，审查 §五-P1 死功能修复）
+                # 应用 LLM 返回的计划变更
                 if decision.plan_changes:
                     plan_repo = PlanRepository(session)
                     await PlanChangeApplier.apply_changes(plan_repo, character_id, decision.plan_changes)
 
-                # R9 计划闭环：统一计算世界时间，供 auto_progress / auto_complete /
-                # create_plans 三处过滤与去重（同一事务内一致口径）
                 plan_world_now = self._world_time_from_context(context)
 
-                # 计划-行动对账——LLM 未显式汇报进度时，按标题与本次
-                # 行为的字符重叠启发式推进，抑制「计划进度与实际行为无限漂移」。
-                # wait 不是有效行动证据；推进为尽力而为，失败仅告警不回滚主事务
-                # （与 _apply_plan_changes 的容错哲学一致）
+                # 启发式计划进度推进与事件型计划自动完成（wait 不作为行动证据）
                 if settings.plan_auto_progress_enabled and decision.action != "wait":
                     try:
                         plan_repo = PlanRepository(session)
@@ -1299,10 +1293,6 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
                             error=str(e),
                         )
 
-                # R9 闭环：行动→计划反馈——LLM 漏报 complete 时，按行动证据自动完成
-                # 匹配计划（仅 short_term/daily，long_term 需 LLM 显式判定）。
-                # wait 不是有效行动，其 reason 可能包含计划文本（如"今天在家休息，
-                # 明天去看画展"）→ 跳过，避免误完成计划。
                 try:
                     if decision.action != "wait" and plan_world_now is not None:
                         plan_repo = PlanRepository(session)
@@ -1334,15 +1324,11 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
                 # 与 ActionRecord 同事务提交，任一失败整体回滚
                 await self._apply_pending_artifacts(session, character_id, context)
 
-            # H10 闸口（Redis 镜像写入前）：PG 已提交但此刻失锁则停止写 Redis，
-            # 漂移交由 reconcile 的 pg_advanced 仲裁修复，避免覆盖接管者刚写入的新状态。
-            # 此闸口同时挡住其后的场景在场人数记账
+            # 写 Redis 缓存前复核锁状态，失锁时放弃写入并交由后台对账收敛
             if lost.is_set():
                 logger.warning("character_tick_aborted_lock_lost", character_id=str(character_id))
                 return
 
-            # 更新 Redis 实时状态（失败立即重试一次并进优先对账队列，
-            # 不再被动等待最长一个全量对账周期）
             await self._write_redis_state_with_repair(
                 self.redis,
                 character_id,
@@ -1352,8 +1338,7 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
                 lock_lost=lost,
             )
 
-            # 记忆沉淀与显著性门禁需要读取「执行后」状态；context["state"] 是执行前快照，
-            # 不回写会导致移动类记忆记录成旧位置（审查 §4.2.6 附带发现）
+            # 记录执行后状态供记忆沉淀使用
             context["post_state"] = new_state
 
             # 位置变化时经 SceneLoader 单一入口记账（成员名单 + 在场计数缓存）
@@ -1383,7 +1368,6 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
             raise
 
     @staticmethod
-    @staticmethod
     async def _write_redis_state_with_repair(
         redis: Any,
         character_id: UUID,
@@ -1393,23 +1377,7 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
         lock_token: str | None,
         lock_lost: asyncio.Event,
     ) -> bool:
-        """写 Redis 镜像；失败重试一次后送入优先对账队列
-
-        持有锁时写入以「锁键仍为本持有者 token」为前提（审查 §4.1.3 并发-01）：
-        此前是裸 HSET，锁过期易主后本实例的迟到写入仍会覆盖新持有者的结果，
-        而看门狗是协作式轮询，最长要 ttl/3（10s）才感知。
-
-        Args:
-            redis: Redis 客户端
-            character_id: 角色 ID
-            new_state: 待写入状态
-            lock_key: 锁键；为 None 表示无锁场景，直接写入
-            lock_token: 锁持有者令牌
-            lock_lost: 失锁信号；fencing 拒绝时置位，供调用方中止后续写入
-
-        Returns:
-            True 表示写入生效；False 表示锁已易主或写失败，本次状态变更被丢弃
-        """
+        """写入 Redis 实时状态缓存（持锁时走 fencing CAS，失败重试一次后入优先修复队列）。"""
         from src.core.locks import fenced_state_write
         from src.core.reconcile import request_character_repair
 
@@ -1473,15 +1441,19 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
 
         _NARRATIVE_SKELETONS = {
             "move": "{name}动身前往{location}。{reason}",
-            "chat": "{name}在{location}和人聊了会儿天。{reason}",
-            "social": "{name}在{location}参与了一次社交互动。{reason}",
+            "chat_with": "{name}在{location}和人聊了会儿天。{reason}",
+            "group_activity": "{name}在{location}参加了一次小聚。{reason}",
             "eat": "{name}在{location}吃了点东西。{reason}",
-            "sleep": "{name}回到{location}休息了。{reason}",
-            "rest": "{name}在{location}放松了一会儿。{reason}",
-            "work": "{name}在{location}忙工作。{reason}",
-            "study": "{name}在{location}认真学习。{reason}",
-            "shop": "{name}在{location}逛了逛，买了些东西。{reason}",
-            "play": "{name}在{location}玩得很开心。{reason}",
+            "eat_at_home": "{name}在家简单吃了顿饭。{reason}",
+            "sleep": "{name}在{location}睡了一觉。{reason}",
+            "relax": "{name}在{location}放松了一会儿。{reason}",
+            "read_book": "{name}在{location}静静看了会儿书。{reason}",
+            "use_phone": "{name}在{location}刷了会儿手机。{reason}",
+            "charge_phone": "{name}在家给手机充了电。{reason}",
+            "work_parttime_cafe": "{name}在咖啡店认真打工。{reason}",
+            "work_parttime_store": "{name}在便利店值班打工。{reason}",
+            "study": "{name}在{location}专注学习。{reason}",
+            "wait": "{name}在{location}发了会儿呆。{reason}",
         }
         skeleton = _NARRATIVE_SKELETONS.get(action)
         if skeleton:
@@ -1492,25 +1464,7 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
 
     @staticmethod
     def _should_persist_memory(decision: DecisionResult, context: dict[str, Any], importance: int) -> bool:
-        """记忆写入显著性门禁（审查 §5.3 / §9.1.1-③）
-
-        每 Tick 无条件写 1 条记忆在 24 角色 × 30s 节拍下约合 6.9 万条/日，
-        而 retention 的 LLM 压缩吞吐无法线性扩张，缺口达两个数量级。
-        与其事后清理，不如在源头只保留有信息量的经历。
-
-        放行条件（满足其一即写入）：
-        - 重要度达标（默认 >=4）：有实质内容的动作
-        - 存在同场景他人：社交是小镇的核心价值，即使动作本身低信息量也保留
-        - 发生位置迁移：状态迁移是显式信号，且是后续轨迹回溯的依据
-
-        Args:
-            decision: 决策结果
-            context: 感知环境结果（含执行前 state 与执行后 post_state）
-            importance: 已计算的重要度
-
-        Returns:
-            是否应当写入 MemoryEpisode
-        """
+        """记忆写入显著性门禁：满足重要度达标、同场景社交或位置迁移之一才落库。"""
         if not settings.memory_write_gate_enabled:
             return True
         if importance >= settings.memory_write_min_importance:
@@ -1536,22 +1490,12 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
             context: 感知环境结果
         """
         character = context["character"]
-        # 记忆应记录「执行后」的状态——此前取执行前快照，导致移动类记忆
-        # 记成出发点而非目的地（审查 §4.2.6 附带发现）
         state = context.get("post_state") or context["state"]
 
-        # 社交类基础分从 7 降到 5——此前撞上「importance>=7 永久保留」
-        # 策略导致全部社交记忆不可清理；强情绪仍可经下方关键词修正回升，
-        # LLM 评分开启时由其给出更精准的分值；基础分值外置为配置
         base_importance = settings.action_base_importance.get(decision.action, 5)
-        # 如果理由中包含情绪关键词，提升重要性
-        # 情绪关键词列表保持为模块常量（数据而非魔法数），提升值与上限外置为配置。
-        # 只收真实情绪词：此前含「重要」「特别」，而 LLM 给出的理由几乎必然出现
-        # 这类元判断词，导致加成恒等触发、分级失效（审查 §5.3）
         _EMOTION_KEYWORDS = ["开心", "兴奋", "生气", "难过", "惊讶"]
         reason_lower = (decision.reason or "").lower()
         if any(kw in reason_lower for kw in _EMOTION_KEYWORDS):
-            # 上限只做「压」不做「拉」：本就高分（如 explore=8）的动作不被拖低
             boosted = min(
                 settings.memory_emotion_boost_max_total,
                 base_importance + settings.action_emotion_importance_boost,
@@ -1559,7 +1503,6 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
             base_importance = max(base_importance, boosted)
         importance = max(1, min(10, base_importance))
 
-        # 显著性门禁：重要度在会话外先行计算，未命中即不开启事务（审查 §5.3）
         if not self._should_persist_memory(decision, context, importance):
             MEMORY_WRITE_GATED_TOTAL.labels(action_id=decision.action).inc()
             logger.debug(

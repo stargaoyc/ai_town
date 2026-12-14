@@ -355,7 +355,7 @@ class SceneOut(BaseModel):
     description: str | None = None
     type: str | None = None
     capacity: int | None = None
-    crowdedness: int | None = None
+    crowdedness: float | None = None
     characters_present: list[str] | None = None
 
 

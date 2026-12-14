@@ -1,12 +1,12 @@
-"""回归测试：成本控制统一挂载到 LLMClient.chat / structured_output
+"""LLMClient 成本控制与熔断器回归测试。
 
-修复目标（docs/design-improvement-and-fixes.md ）：
-- 熔断器 + 日预算检查从 messaging/service.py 手工接入改为 LLMClient 统一挂载
-- Tick 等全部 LLM 调用路径（decision/chat_with/reflection/episode/proactive_sharing/diary）
-  均受成本控制约束
-- 未初始化成本控制单例时（如 embedding worker 独立进程）LLM 调用正常降级
+验证目标：
+- 熔断器与日预算检查统一挂载于 LLMClient（chat / structured_output / multimodal_structured_output）
+- 未初始化成本控制单例时调用正常降级
+- essential=True 用户对话超预算仍放行，后台路径拒绝
 """
 
+import json
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -15,7 +15,6 @@ from typing import Any, cast
 
 import pytest
 from prometheus_client import REGISTRY
-from pydantic import BaseModel
 from pytest import MonkeyPatch
 from redis.asyncio import Redis
 
@@ -27,18 +26,25 @@ from src.cost_control.budget_manager import (
     _LUA_SETTLE,
     set_budget_manager,
 )
+from src.cost_control.circuit_breaker import (
+    _LUA_CAN_EXECUTE,
+    _LUA_RECORD_FAILURE,
+    _LUA_RECORD_SUCCESS,
+    reset_circuit_breakers,
+)
 from src.llm.client import LLMClient
+from src.llm.fallback import ModelSource
 
 
 @pytest.fixture(autouse=True)
 def _reset_cost_control_singletons() -> Iterator[None]:
-    # 单例无 unset API，测试间直接重置模块级全局保证隔离
     import src.cost_control.budget_manager as bm
-    import src.cost_control.circuit_breaker as cb
 
     bm._budget_manager = None
-    cb._breaker = None
+    reset_circuit_breakers()
     yield
+    bm._budget_manager = None
+    reset_circuit_breakers()
 
 
 class FakeRedis:
@@ -70,7 +76,56 @@ class FakeRedis:
             return self._lua_settle(keys, argv)
         if script == _LUA_RELEASE:
             return self._lua_release(keys, argv)
+        if script == _LUA_CAN_EXECUTE:
+            return self._lua_cb_can(str(keys[0]), argv)
+        if script == _LUA_RECORD_SUCCESS:
+            return self._lua_cb_success(str(keys[0]))
+        if script == _LUA_RECORD_FAILURE:
+            return self._lua_cb_failure(str(keys[0]), argv)
         raise NotImplementedError("FakeRedis.eval: 未支持的脚本")
+
+    def _lua_cb_can(self, key: str, argv: list[Any]) -> list[Any]:
+        store = self.data.setdefault(key, {})
+        now, recovery, probe = float(argv[0]), float(argv[1]), float(argv[2])
+        state = store.get("state", "CLOSED")
+        failures = int(store.get("failure_count", "0"))
+        last_fail = float(store.get("last_failure_time", "0"))
+        if state == "CLOSED":
+            return [1, "CLOSED", failures, 0]
+        if state == "OPEN":
+            if (now - last_fail) >= recovery:
+                store["state"] = "HALF_OPEN"
+                store["half_open_probe"] = str(now)
+                return [1, "HALF_OPEN", failures, 1]
+            return [0, "OPEN", failures, 0]
+        raw = store.get("half_open_probe")
+        if raw is not None and (now - float(raw)) < probe:
+            return [0, "HALF_OPEN", failures, 0]
+        store["half_open_probe"] = str(now)
+        return [1, "HALF_OPEN", failures, 0]
+
+    def _lua_cb_success(self, key: str) -> list[Any]:
+        store = self.data.setdefault(key, {})
+        if store.get("state") == "HALF_OPEN":
+            store["state"] = "CLOSED"
+            store["failure_count"] = "0"
+            store.pop("half_open_probe", None)
+            return [1, "CLOSED", 1]
+        store["failure_count"] = "0"
+        return [1, "CLOSED", 0]
+
+    def _lua_cb_failure(self, key: str, argv: list[Any]) -> list[Any]:
+        store = self.data.setdefault(key, {})
+        now_str, threshold = str(argv[0]), int(argv[1])
+        failures = int(store.get("failure_count", "0")) + 1
+        store["failure_count"] = str(failures)
+        store["last_failure_time"] = now_str
+        if store.get("state") == "HALF_OPEN" or failures >= threshold:
+            store["state"] = "OPEN"
+            store.pop("half_open_probe", None)
+            return ["OPEN", failures, 1]
+        store["state"] = "CLOSED"
+        return ["CLOSED", failures, 0]
 
     def _inuse(self, key: str) -> tuple[float, float]:
         store = self.data.get(key, {})
@@ -168,22 +223,9 @@ class FakeChatResponse:
         self.response_metadata = metadata or {}
 
 
-class FakeStructuredLLM:
-    def __init__(self, schema: type[BaseModel], include_raw: bool = False) -> None:
-        self.schema = schema
-        self.include_raw = include_raw
-        self.calls = 0
-
-    async def ainvoke(self, prompt: str) -> Any:
-        self.calls += 1
-        parsed = self.schema(action="move", reason="test")
-        if self.include_raw:
-            raw = SimpleNamespace(response_metadata={"token_usage": {"prompt_tokens": 10, "completion_tokens": 5}})
-            return {"raw": raw, "parsed": parsed, "parsing_error": None}
-        return parsed
-
-
 class FakeChatLLM:
+    """兼容原生 AsyncOpenAI.chat.completions.create 接口的测试替身。"""
+
     def __init__(
         self,
         response: FakeChatResponse | None = None,
@@ -193,15 +235,33 @@ class FakeChatLLM:
         self.error = error
         self.calls = 0
 
-    async def ainvoke(self, prompt: str | list[Any]) -> FakeChatResponse:
-        self.calls += 1
-        if self.error:
-            raise self.error
-        assert self.response is not None
-        return self.response
+        async def _create(**kwargs: Any) -> Any:
+            self.calls += 1
+            if self.error:
+                raise self.error
+            if kwargs.get("response_format"):
+                text = json.dumps({"action": "move", "reason": "test"})
+                prompt_tokens, completion_tokens = 10, 5
+            else:
+                assert self.response is not None
+                text = self.response.content
+                tu = (self.response.response_metadata or {}).get("token_usage") or {}
+                prompt_tokens = int(tu.get("prompt_tokens", 0))
+                completion_tokens = int(tu.get("completion_tokens", 0))
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=text))],
+                usage=SimpleNamespace(
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    total_tokens=prompt_tokens + completion_tokens,
+                    prompt_tokens_details=SimpleNamespace(cached_tokens=0),
+                ),
+            )
 
-    def with_structured_output(self, schema: type[BaseModel], **kwargs: Any) -> FakeStructuredLLM:
-        return FakeStructuredLLM(schema, include_raw=bool(kwargs.get("include_raw")))
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=_create))
+
+    async def close(self) -> None:
+        return None
 
 
 _DECISION_SCHEMA: dict[str, Any] = {
@@ -216,12 +276,18 @@ _DECISION_SCHEMA: dict[str, Any] = {
 
 def _make_client(fake_llm: FakeChatLLM) -> LLMClient:
     client = LLMClient()
-    # 替换多模型源池为单源池：build_llm 恒返回注入的 fake，冷却逻辑不触发
+    src = ModelSource(api_key="sk-test", base_url="https://api.example/v1", model=settings.model_chat)
     pool = cast(Any, SimpleNamespace())
     pool.ordered_candidates = lambda: [0]
-    pool.build_llm = lambda index: fake_llm
+    pool.get_client = lambda index: fake_llm
+    pool.source = lambda index: src
     pool.mark_success = lambda index: None
     pool.mark_failure = lambda index: None
+
+    async def _noop_close() -> None:
+        return None
+
+    pool.close = _noop_close
     client._source_pool = pool
     return client
 
@@ -244,9 +310,8 @@ async def test_uninitialized_cost_control_skips_gracefully() -> None:
 async def test_chat_circuit_open_raises_and_skips_llm() -> None:
     redis = FakeRedis()
     set_circuit_breaker(cast(Redis, redis), failure_threshold=1, recovery_timeout=60)
-    # 预置 OPEN 且未超时（last_failure_time=now），can_execute 返回 False
     await redis.hset(
-        "llm:circuit_breaker",
+        "llm:circuit_breaker:chat",
         mapping={
             "state": "OPEN",
             "failure_count": "1",
@@ -306,7 +371,7 @@ async def test_chat_failure_records_breaker_failure() -> None:
     with pytest.raises(RuntimeError):
         await client.chat("hello")
 
-    state = await redis.hgetall("llm:circuit_breaker")
+    state = await redis.hgetall("llm:circuit_breaker:chat")
     assert state["state"] == "CLOSED"
     assert state["failure_count"] == "1"
 
@@ -320,7 +385,7 @@ async def test_chat_failure_reaches_threshold_opens_breaker() -> None:
     with pytest.raises(RuntimeError):
         await client.chat("hello")
 
-    state = await redis.hgetall("llm:circuit_breaker")
+    state = await redis.hgetall("llm:circuit_breaker:chat")
     assert state["state"] == "OPEN"
     assert state["failure_count"] == "1"
 
@@ -329,7 +394,7 @@ async def test_structured_output_circuit_open_raises() -> None:
     redis = FakeRedis()
     set_circuit_breaker(cast(Redis, redis), failure_threshold=1, recovery_timeout=60)
     await redis.hset(
-        "llm:circuit_breaker",
+        "llm:circuit_breaker:chat",
         mapping={
             "state": "OPEN",
             "failure_count": "1",
@@ -389,7 +454,7 @@ async def test_structured_output_with_usage_returns_real_tokens() -> None:
 
 
 async def test_structured_output_parse_failure_retries_once(monkeypatch: MonkeyPatch) -> None:
-    """：解析失败同 prompt 重试一次，二次成功则正常返回"""
+    """解析失败时同 prompt 重试一次，二次成功正常返回。"""
     from pydantic import BaseModel
 
     import src.llm.client as client_module
@@ -400,12 +465,20 @@ async def test_structured_output_parse_failure_retries_once(monkeypatch: MonkeyP
 
     attempts: list[int] = []
 
-    async def fake_invoke(pool: Any, fn: Any) -> tuple[dict[str, Any], int]:
+    async def fake_invoke(pool: Any, fn: Any) -> tuple[Any, int]:
+        del pool, fn
         attempts.append(1)
         if len(attempts) == 1:
-            return {"raw": None, "parsed": None, "parsing_error": "bad json"}, 0
-        raw = SimpleNamespace(response_metadata={"token_usage": {"prompt_tokens": 10, "completion_tokens": 5}})
-        return {"raw": raw, "parsed": _Parsed(), "parsing_error": None}, 0
+            raise RuntimeError("structured_output_parse_failed: bad json")
+        raw = SimpleNamespace(
+            usage=SimpleNamespace(
+                prompt_tokens=10,
+                completion_tokens=5,
+                total_tokens=15,
+                prompt_tokens_details=SimpleNamespace(cached_tokens=0),
+            )
+        )
+        return (_Parsed(), raw, settings.model_chat), 0
 
     monkeypatch.setattr(client_module, "invoke_with_fallback", fake_invoke)
     fake_llm = FakeChatLLM()
@@ -419,17 +492,12 @@ async def test_structured_output_parse_failure_retries_once(monkeypatch: MonkeyP
 
 
 async def test_structured_output_second_parse_failure_propagates(monkeypatch: MonkeyPatch) -> None:
-    """：两次均失败时如实抛出，不无限重试"""
-    from pydantic import BaseModel
-
+    """连续两次解析失败时如实抛出，不无限重试。"""
     import src.llm.client as client_module
 
-    class _Parsed(BaseModel):
-        action: str = "move"
-        reason: str = "test"
-
-    async def always_fail(pool: Any, fn: Any) -> tuple[dict[str, Any], int]:
-        return {"raw": None, "parsed": None, "parsing_error": "bad json"}, 0
+    async def always_fail(pool: Any, fn: Any) -> tuple[Any, int]:
+        del pool, fn
+        raise RuntimeError("structured_output_parse_failed: bad json")
 
     monkeypatch.setattr(client_module, "invoke_with_fallback", always_fail)
     fake_llm = FakeChatLLM()
@@ -512,7 +580,7 @@ async def test_multimodal_structured_failure_traces_langfuse_error(monkeypatch: 
     assert errors[0]["model"] == settings.model_chat
     assert isinstance(errors[0]["error"], RuntimeError)
     assert _chat_call_total("failed") == failed_before + 1
-    state = await redis.hgetall("llm:circuit_breaker")
+    state = await redis.hgetall("llm:circuit_breaker:chat")
     assert state["failure_count"] == "1"
 
 

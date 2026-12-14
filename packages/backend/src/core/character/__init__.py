@@ -1,9 +1,23 @@
-"""Character 模块 - 角色 Tick 引擎
+"""角色仿真模块：Virtual Actor、System 1 快路径与 CharacterTickEngine。"""
 
-导出：
-    CharacterTickEngine: 角色 Tick 五阶段闭环引擎
-"""
-
+from src.core.character.actor import (
+    ActorEvent,
+    ActorEventKind,
+    ActorSupervisor,
+    CharacterActor,
+    owns_character_shard,
+)
+from src.core.character.system1 import DecisionPath, FastPathOutcome, evaluate_fast_path
 from src.core.character.tick import CharacterTickEngine
 
-__all__ = ["CharacterTickEngine"]
+__all__ = [
+    "ActorEvent",
+    "ActorEventKind",
+    "ActorSupervisor",
+    "CharacterActor",
+    "CharacterTickEngine",
+    "DecisionPath",
+    "FastPathOutcome",
+    "evaluate_fast_path",
+    "owns_character_shard",
+]

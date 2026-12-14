@@ -1,21 +1,18 @@
 """Character Tick 感知组装 - PerceptionMixin
 
-从 tick.py 机械抽取的感知阶段（行为保持重构）：
-_perceive 及其专属装配助手。锁/信号量/事务等引擎机制仍在 tick.py 的
-CharacterTickEngine；本模块只承载感知装配，不含任何状态写入路径。
-
-共享常量的单一真相源：_DECISION_ITEM_MAX_CHARS、_parse_world_hour、
-_world_hour 在此定义，由 tick.py 导入复用。
+仅负责只读装配角色决策上下文，不含状态写入。
+虚拟时钟解析统一委托 src.core.clock。
 """
 
-import json
-from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
 from redis.asyncio import Redis
 from structlog import get_logger
 
+from src.core.clock import parse_world_hour as _parse_world_hour
+from src.core.clock import world_hour as _world_hour
+from src.core.clock import world_time_from_state as _world_time_from_world
 from src.core.state_codec import decode_state_value
 from src.db.models import Reflection
 from src.db.repositories import (
@@ -35,57 +32,8 @@ from src.observability.tracing import trace_span
 
 logger = get_logger(__name__)
 
-
-# 决策 Prompt 中单条反思/记忆的截断上限。二者均为 LLM 生成文本、长度无上界，
-# 不截断会撑爆决策上下文预算
+# 决策 Prompt 中单条反思/记忆的截断上限，防止长文本撑爆上下文预算
 _DECISION_ITEM_MAX_CHARS = 500
-
-
-def _parse_world_hour(raw: str | None) -> int | None:
-    """解析虚拟小时：兼容 ISO datetime 与纯 "HH:MM" 两种格式；失败返回 None"""
-    if not raw:
-        return None
-    text = str(raw).strip()
-    try:
-        return datetime.fromisoformat(text).hour
-    except (ValueError, TypeError):
-        pass
-    time_part = text.replace("T", " ").split()[-1]
-    try:
-        return int(time_part.split(":")[0])
-    except (IndexError, ValueError):
-        return None
-
-
-def _world_hour(world: dict[str, Any]) -> int:
-    """从世界状态解析虚拟小时；解析失败回退现实小时"""
-    hour = _parse_world_hour(str(world.get("world_time") or ""))
-    return hour if hour is not None else datetime.now(UTC).hour
-
-
-def _world_time_from_world(world: dict[str, Any]) -> datetime | None:
-    """从世界状态 dict 解析世界时间（R9 计划闭环用）；解析失败返回 None
-
-    world_time 来自 Redis world:state，由 TimeEvolution 生成时不含时区（naive），
-    但语义为东八区（+08:00，项目 locale 与 env TZ）。补时区以确保下游 aware 比较
-    不抛 TypeError 且与 DB 的 TIMESTAMPTZ 列对齐。
-    """
-    raw = str(world.get("world_time") or "")
-    if not raw:
-        return None
-    try:
-        parsed = json.loads(raw)
-        if isinstance(parsed, str):
-            raw = parsed
-    except (json.JSONDecodeError, TypeError):
-        pass
-    try:
-        dt = datetime.fromisoformat(raw)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone(timedelta(hours=8)))
-        return dt
-    except (ValueError, TypeError):
-        return None
 
 
 class PerceptionMixin:
@@ -128,10 +76,9 @@ class PerceptionMixin:
             str(k): v.decode() if isinstance(v, bytes) else v for k, v in (world_state or {}).items()
         }
 
-        # 当前世界时间（R9 闭环：过滤 deadline 已过的计划，防角色复读过期计划）
         world_now = _world_time_from_world(world)
 
-        # 从数据库获取角色档案 + 当前计划（同一 session，传 world_time 过滤过期计划）
+        # 读取角色档案、实时状态镜像与进行中计划（按虚拟时间过滤过期计划）
         async with db.session() as session:
             char_repo = CharacterRepository(session)
             result = await char_repo.get_character_with_state(character_id)
@@ -142,15 +89,16 @@ class PerceptionMixin:
             plan_repo = PlanRepository(session)
             plans = await plan_repo.get_active_plans(character_id, world_time=world_now)
 
-        # 补齐 Redis 缺失的数值字段与 mood（新导入角色 Redis 可能未初始化完整）
-        _NUMERIC_KEYS = {"stamina", "satiety", "money", "phone_battery", "social_energy"}
-        for key in _NUMERIC_KEYS:
+        # 补齐缓存缺失字段
+        numeric_keys = {"stamina", "satiety", "money", "phone_battery", "social_energy"}
+        for key in numeric_keys:
             if key not in state and char_state:
                 state[key] = getattr(char_state, key, 50)
         if "mood" not in state and char_state:
             state["mood"] = getattr(char_state, "mood", "calm")
+        if "current_action" not in state and char_state and char_state.current_action:
+            state["current_action"] = char_state.current_action
 
-        # 当 Redis 无数据时从 PG 填充初始状态
         if not redis_state and char_state:
             state["location"] = char_state.location
             state["stamina"] = char_state.stamina
@@ -160,11 +108,9 @@ class PerceptionMixin:
             state["phone_battery"] = char_state.phone_battery
             state["social_energy"] = char_state.social_energy
             state["inventory"] = char_state.inventory
+            state["current_action"] = char_state.current_action
 
-        # 检索相关记忆（需要 db session 创建 RetrievalService）
-        # embedding 失败时降级为空记忆列表，不阻断 Tick
-        # 检索 query 动态化：拼入时段/情绪/计划标题，提升向量区分度（审查 §五-P1）
-        # 时段用虚拟小时：角色活在虚拟时间里，与现实小时混用会造成时间语义错乱
+        # 语义检索相关记忆；embedding 失败时降级为空列表不阻断 Tick
         hour_now = _world_hour(world)
         time_band = "凌晨" if hour_now < 6 else "上午" if hour_now < 12 else "下午" if hour_now < 18 else "晚上"
         plan_titles = "、".join(p.title for p in plans[:3]) if plans else "无"
@@ -178,9 +124,10 @@ class PerceptionMixin:
             async with db.session() as session:
                 mem_repo = MemoryRepository(session)
                 retrieval_service = RetrievalService(self.llm, mem_repo)
-                # 单次 embed 复用：同一查询向量同时供记忆与反思语义检索
                 query_vec = await self.llm.embed(query)
-                memories = await retrieval_service.search_with_vec(character_id, query_vec, top_k=10)
+                memories = await retrieval_service.search_with_vec(
+                    character_id, query_vec, top_k=10, query_text=query
+                )
         except Exception as e:
             logger.warning(
                 "memory_retrieval_failed_continue",
@@ -188,9 +135,7 @@ class PerceptionMixin:
                 error=str(e),
             )
 
-        # 检索近期反思（高层认知）注入决策——认知产物必须回流上下文（审查 §五-P0）
-        # 反思/日记/传闻/关系/同场景角色均为纯读且相邻，合并为单会话
-        # （审查 §三坏味道 #5：此前每类数据独立开 session，往返开销随角色数放大）
+        # 单会话批量加载世界动态、反思、日报、传闻、关系与同场景角色
         reflections_text = "暂无高层认知"
         diary_text = "暂无日记"
         gossips_text = "暂无听说的消息"
@@ -199,8 +144,6 @@ class PerceptionMixin:
         nearby_characters: list[dict[str, Any]] = []
         current_location = state.get("location")
         async with db.session() as session:
-            # 近期世界动态（事件中断重规划的感知面，审查 §4.3）：
-            # 天气/资源/节日类变化注入决策，提示 LLM 可用 planChanges 顺应调整
             world_events_text = "暂无近期世界动态"
             try:
                 current_tick = int(str(world.get("tick_id", "0")) or 0)
@@ -239,7 +182,7 @@ class PerceptionMixin:
                     error=str(e),
                 )
 
-            # 检索最近一篇日报注入决策——角色带着"今天经历过什么"的叙事做决策（审查 §五-P0）
+            # 加载最新一篇日报注入决策上下文
             try:
                 latest_diary = await DiaryRepository(session).get_latest(character_id, period="day")
                 if latest_diary and latest_diary.content:
@@ -322,8 +265,7 @@ class PerceptionMixin:
                         error=str(e),
                     )
 
-        # 用户记忆摘要（按热度 top-N）：让陪伴关系影响镇内决策（审查 §4.4 断层）
-        # 失败降级为占位文本，不阻断 Tick
+        # 按热度加载认识的用户摘要，供镇内决策自然引用
         known_users_text = "（暂无认识的用户）"
         try:
             pm_service = PersonMemoryService(session_factory=db.session)

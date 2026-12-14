@@ -29,24 +29,10 @@ class RetrievalService:
         query: str,
         top_k: int = 10,
     ) -> list[dict[str, Any]]:
-        """检索相关记忆
-
-        流程：
-        1. 将 query 转为向量
-        2. 调用 MemoryRepository.search_hybrid()
-        3. 返回排序后的记忆列表
-
-        Args:
-            character_id: 角色 ID
-            query: 查询文本（如"最近在咖啡店做了什么"）
-            top_k: 返回数量
-
-        Returns:
-            记忆列表（dict: id, content, final_score）
-        """
+        """检索相关记忆（向量召回 + 混合排序 + RRF 词汇重排）。"""
         start_perf = time.perf_counter()
         query_vec = await self.llm.embed(query)
-        results = await self.search_with_vec(character_id, query_vec, top_k)
+        results = await self.search_with_vec(character_id, query_vec, top_k, query_text=query)
         MEMORY_RETRIEVE_LATENCY.observe(time.perf_counter() - start_perf)
         return results
 
@@ -55,13 +41,14 @@ class RetrievalService:
         character_id: UUID,
         query_vec: list[float],
         top_k: int = 10,
+        *,
+        query_text: str | None = None,
     ) -> list[dict[str, Any]]:
-        """以现成查询向量执行混合检索
-
-        供调用方在同一 Tick 内复用一次 embed 结果检索多类认知产物
-        （记忆 + 反思），避免重复向量化开销。
-        """
-        results = await self.repo.search_hybrid(character_id, query_vec, top_k)
+        """以现成查询向量执行混合检索，支持同一轮 Tick 内跨记忆/反思复用向量。"""
+        if query_text:
+            results = await self.repo.search_hybrid(character_id, query_vec, top_k, query_text=query_text)
+        else:
+            results = await self.repo.search_hybrid(character_id, query_vec, top_k)
 
         logger.debug(
             "memory_search_completed",

@@ -1,12 +1,7 @@
-"""后台任务注册表（P-2：fire-and-forget 任务泄漏治理）
+"""进程级后台任务注册表。
 
-asyncio 事件循环只持有任务的弱引用：裸 `asyncio.create_task(...)` 的任务
-可能在执行中被 GC 静默回收，异常也无人消费。lifespan 在 yield 之前抛异常时，
-已创建的后台任务同样无人取消。
-
-本模块提供进程级注册表：
-- spawn()：创建即注册 + 异常回调记日志，杜绝静默丢失
-- shutdown()：统一取消并等待所有存活任务，供 lifespan finally 调用
+asyncio 事件循环只持有任务弱引用，裸 create_task 在执行期间可能被 GC 回收或遗漏异常。
+本模块集中持有强引用并在应用关闭时统一取消。
 """
 
 from __future__ import annotations

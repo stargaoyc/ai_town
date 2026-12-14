@@ -233,11 +233,7 @@ _enabled_cache: tuple[float, frozenset[str]] | None = None
 
 
 def invalidate_enabled_cache() -> None:
-    """清空工具启用状态缓存
-
-    管理端切换开关后调用，使 get_enabled_tools 下次读取绕过 5s TTL
-    立即生效（审查二轮 N8）。
-    """
+    """清空工具启用状态本地缓存，使管理端切换开关后立即生效。"""
     global _enabled_cache
     _enabled_cache = None
 
@@ -510,13 +506,7 @@ def _missing_required_params(meta: dict[str, Any], args: dict[str, Any]) -> list
 
 
 def _validate_param_types(meta: dict[str, Any], args: dict[str, Any]) -> list[str]:
-    """校验 LLM 提供的参数类型/范围/枚举（审查 LLM-04）
-
-    读取可选的 param_specs 元数据：{"param": {"type": int|float|str,
-    "min"/"max": 数值边界, "enum": 合法取值列表}}。未声明 spec 的参数不做
-    校验（向后兼容）。返回违规描述列表（空列表 = 通过）。幻觉出的
-    quantity=-5 或 conflict_type="foo" 在此被拦截，避免带病进入工具函数。
-    """
+    """按 param_specs 校验工具入参的类型、数值范围与枚举值，返回违规描述列表。"""
     errors: list[str] = []
     specs = meta.get("param_specs", {})
     for name, spec in specs.items():

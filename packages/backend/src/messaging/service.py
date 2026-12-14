@@ -23,13 +23,14 @@ import json
 import random
 import re
 import time
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from structlog import get_logger
 
+from src.core.clock import world_time_from_state as _parse_world_time_from_state
 from src.db.models import Character, CharacterState, Conversation, Message
 from src.db.repositories import (
     CharacterRepository,
@@ -66,54 +67,21 @@ _COGNITION_EMPTY_TEXT = "暂无"
 # 默认错误回复（LLM 失败时返回，避免用户会话阻塞）
 DEFAULT_ERROR_REPLY = "（角色陷入了沉思，未能给出回复，请稍后再试）"
 
-
-def _parse_world_time_from_state(world: dict[str, Any]) -> datetime | None:
-    """从世界状态 dict 解析世界时间（R9 计划闭环用）；解析失败返回 None
-
-    world_time 由 TimeEvolution 生成，无时区但语义为东八区（+08:00）。
-    补时区以与 DB 的 TIMESTAMPTZ 列对齐，避免 naive/aware 比较异常。
-    """
-    raw = str(world.get("world_time") or "")
-    if not raw:
-        return None
-    try:
-        parsed = json.loads(raw)
-        if isinstance(parsed, str):
-            raw = parsed
-    except (json.JSONDecodeError, TypeError):
-        pass
-    try:
-        dt = datetime.fromisoformat(raw)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone(timedelta(hours=8)))
-        return dt
-    except (ValueError, TypeError):
-        return None
-
-
-# LLM 输出无法解析出 response 字段时的兜底回复：
+# LLM 输出无法解析出 response 字段时的兜底回复
 # 直接把 raw JSON/blob 原文透传给用户会暴露工程噪音，改用固定歉意文案；
 # 原始输出记 warning 日志供排查
 REPLY_EXTRACTION_FALLBACK = "（未能完全理解，换个说法试试）"
 
-# 出站回复过滤（审查 安全-05）：LLM 输出→用户的单向路径此前零过滤。
-# 角色可能泄露内部标识（UUID/字段名）或残留工程痕迹，统一在此剥离。
+# 出站回复泄露过滤：剥离内部 UUID、字段名或残留 JSON 键
 _OUTBOUND_LEAK_PATTERNS: tuple[tuple[str, str], ...] = (
-    # UUID 形态（character_id / memory id 等内部标识）
     ("uuid", r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"),
-    # 内部字段名泄露（user_id / character_id / action_id / tick_id）
     ("field_name", r"\b(user_id|character_id|action_id|tick_id|conversation_id|episode_id)\b"),
-    # JSON 字段残留（"response": "xxx" 等未被解析干净的 blob）
     ("json_key", r'["\u201c](?:response|emotion|action)["\u201d]\s*[:：]'),
 )
 
 
 def _filter_outbound_reply(text: str) -> str:
-    """剥离出站回复中的内部标识与工程痕迹（审查 安全-05）
-
-    逐条匹配泄露模式并以中性占位替换。仅做剥离不做重写——
-    保持语义完整性的前提下移除不可读的工程痕迹。
-    """
+    """剥离出站回复中的内部标识与工程痕迹。"""
     import re
 
     cleaned = text
@@ -492,8 +460,7 @@ class MessageService:
         # 会话上下文仅覆盖主生成段：Langfuse 靠 session_id 把同一会话的
         # trace 归组，缺失时对话在 UI 中无法按用户回溯
         bind_chat_context(session_id=str(conversation.id), user_id=user_id)
-        # 预算归属绑定到用户：QQ 是公开入口，单用户高频对话不应挤占全局预算
-        # 拖垮整个小镇（审查 §4.8.2 成本-02）
+        # 预算归属绑定到用户，避免单用户高频对话挤占全局配额
         bind_cost_scope(character_id=str(character_id), user_id=user_id)
         try:
             reply_text, tokens, cost, error = await self._generate_reply(
@@ -618,6 +585,25 @@ class MessageService:
         if conversation.context:
             context_summary = conversation.context.get("summary", "")
 
+        # 优先叠加 Redis 实时状态缓存，未命中时使用 PG 状态
+        live_location = state.location or "未知"
+        live_stamina = state.stamina
+        live_mood = state.mood or "calm"
+        if self.redis:
+            try:
+                from src.core.state_codec import decode_state_value
+
+                cached_char = await self.redis.hgetall(f"char:{character.id}:state")
+                if cached_char:
+                    if cached_char.get("location"):
+                        live_location = str(decode_state_value("location", cached_char["location"]))
+                    if cached_char.get("stamina"):
+                        live_stamina = int(decode_state_value("stamina", cached_char["stamina"]))
+                    if cached_char.get("mood"):
+                        live_mood = str(decode_state_value("mood", cached_char["mood"]))
+            except Exception:
+                pass
+
         # 读取世界状态（虚拟时间/天气）
         world_time = "未知"
         weather = "sunny"
@@ -625,8 +611,6 @@ class MessageService:
             try:
                 world_state = await self.redis.hgetall("world:state")
                 if world_state:
-                    import json
-
                     world_time_raw = str(world_state.get("world_time", ""))
                     try:
                         parsed = json.loads(world_time_raw)
@@ -635,24 +619,21 @@ class MessageService:
                         world_time = world_time_raw
                     weather = str(world_state.get("weather", "sunny"))
             except Exception:
-                pass  # Redis 读取失败不影响对话
+                pass
 
-        # 角色对该用户的长期认知回流对话上下文（审查 §五-P0：Person Memory 只写不读修复）
+        # 角色对该用户的长期认知回流对话上下文
         person_memory_text = "（初次与该用户交流）"
         try:
             from src.db.session import db
             from src.memory.person_memory_service import PersonMemoryService
 
             pm_service = PersonMemoryService(session_factory=db.session)
-            # 以当前消息为检索线索召回相关记忆条目
             person_memory_text = await pm_service.get_relevant_context(
                 character.id, conversation.user_id, query_hint=user_message
             )
         except Exception as e:
             logger.warning("person_memory_context_load_failed", error=str(e))
 
-        # 近期认知注入（反思+最新日报）：默认关闭保持上下文精简；开启后角色
-        # 带着「最近想过什么/经历过什么」回应用户。占位恒传，保证模板键完整。
         from src.config import settings
 
         if settings.chat_inject_cognition:
@@ -660,10 +641,6 @@ class MessageService:
         else:
             reflections_text, diary_text = _COGNITION_EMPTY_TEXT, _COGNITION_EMPTY_TEXT
 
-        # 近期经历注入（对齐 Tick 决策感知）：角色回复时知道"自己最近在小镇里
-        # 经历过什么"——语义检索相关记忆 + 传闻 + 世界动态 + 当前计划。
-        # 与 chat_inject_cognition 解耦：近期经历是角色自我认知的基础事实，
-        # 默认注入（用户对话常问「你最近在做什么」，缺失会导致答非所问）。
         (
             recent_experiences_text,
             recent_gossip_text,
@@ -672,13 +649,11 @@ class MessageService:
         ) = await self._load_recent_context(
             character.id,
             character_name=character.name,
-            location=state.location or "未知",
-            mood=state.mood or "平静",
+            location=live_location,
+            mood=live_mood,
             user_message=user_message,
         )
 
-        # 群聊共享上下文：群消息按发送者建独立会话，其他成员的消息
-        # 此前完全不进上下文，多方对话答非所问；此处注入群内近期发言
         if group_context:
             group_lines = [
                 f"- {item.get('sender', '群友')}：{item.get('text', '')[:100]}"
@@ -695,9 +670,9 @@ class MessageService:
             "backstory": character.backstory or "（无）",
             "world_time": world_time,
             "weather": weather,
-            "location": state.location or "未知",
-            "energy": state.stamina,
-            "mood": state.mood or "calm",
+            "location": live_location,
+            "energy": live_stamina,
+            "mood": live_mood,
             "context_summary": context_summary or "（新对话，暂无摘要）",
             "group_context": group_context_text,
             "person_memory": person_memory_text,
@@ -1025,52 +1000,51 @@ class MessageService:
         conversation: Conversation,
         character: Character,
     ) -> None:
-        """按需压缩会话上下文
+        """按增量阈值压缩会话上下文。
 
-        当会话累计消息超过 CONTEXT_COMPRESS_THRESHOLD 时，调用 LLM 将早期
-        历史压缩为摘要，存入 conversation.context.summary。
-        保留最近 COMPRESSED_HISTORY_LIMIT 条原文不压缩。
-
-        Args:
-            conversation: 会话对象
-            character: 角色档案（用于 prompt 渲染）
+        仅统计自上次 compressed_at 以来新增的消息条数，达到 CONTEXT_COMPRESS_THRESHOLD 才触发摘要，
+        避免会话超过 50 条后每条消息重复全量压缩。
         """
-        # 统计当前会话消息数
-        recent_msgs = await self.message_repo.list_by_conversation(
-            conversation_id=conversation.id,
-            limit=1,
-            order_desc=True,
-        )
-        # 仅在有消息时执行（避免空会话触发压缩）
-        if not recent_msgs:
-            return
+        existing_context = dict(conversation.context or {})
+        last_compressed_at: datetime | None = None
+        raw_compressed_at = existing_context.get("compressed_at")
+        if isinstance(raw_compressed_at, str) and raw_compressed_at:
+            try:
+                last_compressed_at = datetime.fromisoformat(raw_compressed_at)
+            except ValueError:
+                last_compressed_at = None
 
-        # 拉取稍多的窗口判断是否触发压缩
         all_recent = await self.message_repo.list_by_conversation(
             conversation_id=conversation.id,
             limit=CONTEXT_COMPRESS_THRESHOLD + 1,
             order_desc=True,
         )
-        if len(all_recent) <= CONTEXT_COMPRESS_THRESHOLD:
-            # 未达阈值，仅更新 last_message_at
+        if not all_recent:
+            return
+
+        if last_compressed_at is not None:
+            uncompressed = [m for m in all_recent if m.created_at and m.created_at > last_compressed_at]
+        else:
+            uncompressed = list(all_recent)
+
+        if len(uncompressed) <= CONTEXT_COMPRESS_THRESHOLD:
             await self.conversation_repo.touch_last_message(conversation.id)
             return
 
-        # 已达阈值，执行压缩
-        # 取最近 COMPRESSED_HISTORY_LIMIT 条之前的消息作为压缩输入
-        to_compress = all_recent[COMPRESSED_HISTORY_LIMIT:]
+        to_compress = uncompressed[COMPRESSED_HISTORY_LIMIT:]
         if not to_compress:
             await self.conversation_repo.touch_last_message(conversation.id)
             return
 
-        # 构造压缩输入文本
-        history_text = "\n".join(
-            [
-                f"{'用户' if m.sender == 'user' else character.name}: {m.content}"
-                for m in reversed(to_compress)  # 时间正序
-                if m.sender in ("user", "character")
-            ]
-        )
+        prior_summary = str(existing_context.get("summary") or "").strip()
+        lines = [
+            f"{'用户' if m.sender == 'user' else character.name}: {m.content}"
+            for m in reversed(to_compress)
+            if m.sender in ("user", "character")
+        ]
+        if prior_summary:
+            lines.insert(0, f"[已有历史摘要] {prior_summary}")
+        history_text = "\n".join(lines)
 
         try:
             compress_prompt = self.prompts.render(
@@ -1080,8 +1054,6 @@ class MessageService:
             )
             summary = await self.llm.chat(compress_prompt)
 
-            # 写入压缩后的 context
-            existing_context = conversation.context or {}
             existing_context["summary"] = summary
             existing_context["compressed_at"] = datetime.now(UTC).isoformat()
             existing_context["compressed_count"] = len(to_compress)
@@ -1090,7 +1062,6 @@ class MessageService:
                 conversation_id=conversation.id,
                 context=existing_context,
             )
-
             logger.info(
                 "context_compressed",
                 conversation_id=str(conversation.id),
@@ -1098,7 +1069,6 @@ class MessageService:
                 summary_length=len(summary),
             )
         except Exception as e:
-            # 压缩失败不影响主流程，仅记录
             logger.warning(
                 "context_compress_failed",
                 conversation_id=str(conversation.id),

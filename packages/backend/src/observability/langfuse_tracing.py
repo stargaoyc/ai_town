@@ -71,11 +71,7 @@ def get_current_tick_trace_id() -> str | None:
 
 
 def start_tick_trace(character_id: str) -> str | None:
-    """创建 Tick 根 trace 并绑定到当前任务上下文
-
-    此后同任务内的 trace_llm_call 自动作为其子 generation，
-    形成「Tick -> 多次 LLM 调用」的父子层级（审查清单 #7）。
-    """
+    """创建 Tick 根 trace 并绑定至当前任务上下文，供后续 LLM 调用自动挂载为子 generation。"""
     client = get_langfuse()
     if client is None:
         return None
@@ -121,12 +117,7 @@ def trace_llm_call(
     cost_usd: float = 0.0,
     latency_ms: int,
 ) -> None:
-    """记录一次 LLM 生成调用到 Langfuse
-
-    存在 Tick 根 trace 时作为其子 generation 挂载（父子层级）；
-    否则独立成 trace（兼容非 Tick 链路调用，如消息服务）。
-    usage 拆分 prompt/completion 并记录 per-call 成本（审查 §八盲区 3）。
-    """
+    """记录单次 LLM 生成调用至 Langfuse（存在 Tick 根 trace 时挂为子 generation，否则独立成 trace）。"""
     client = get_langfuse()
     if client is None:
         return

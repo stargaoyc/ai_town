@@ -193,10 +193,7 @@ class PersonMemoryService:
             await session.commit()
 
     async def _embed_fact(self, fact: str) -> list[float] | None:
-        """对单条事实生成语义向量（审查 记忆-05）
-
-        失败返回 None（不阻断写入），检索侧对 NULL 向量回退二元组重叠。
-        """
+        """为单条事实生成语义向量；失败返回 None 不阻断写入，检索侧回退二元组重叠。"""
         try:
             llm = self._llm or get_llm()
             if llm is None:
@@ -285,8 +282,7 @@ class PersonMemoryService:
             )
             rows = [(row[0], row[1]) for row in (await session.execute(stmt)).all()]
 
-        # 语义召回（审查 记忆-05）：有 query_hint 且候选含向量时按与当前消息的
-        # 余弦相似度排序取前 8；无向量/embedding 失败时回退字符二元组重叠。
+        # 有 query_hint 且候选含向量时按余弦相似度取前 8，无向量或失败时回退二元组重叠
         recent: list[str]
         if query_hint and query_hint.strip():
             vec = await self._embed_fact(query_hint)
@@ -345,11 +341,7 @@ class PersonMemoryService:
         return dot / (na * nb)
 
     async def get_top_users_context(self, character_id: UUID, limit: int = 3) -> str:
-        """按热度取最「记得」的用户摘要，供小镇决策注入
-
-        让陪伴关系影响角色在镇内的行为（审查 §4.4 断层：此前用户记忆
-        只进对话链路，镇内决策完全想不起任何用户）。
-        """
+        """按热度取最熟悉的用户摘要，注入小镇决策上下文。"""
         async with self.session_factory() as session:
             stmt = (
                 select(
@@ -369,7 +361,7 @@ class PersonMemoryService:
             text = str(summary or content or "").strip().replace("\n", " ")[:80]
             if not text:
                 continue
-            # 剥离平台前缀（qq_123456 → 123456）：工程标识符不应进入 LLM 上下文（三轮审查 L3）
+            # 剥离平台前缀（qq_123456 -> 123456），避免工程标识符进入 LLM 上下文
             display_id = str(user_id).split("_", 1)[-1]
             lines.append(f"- 用户 {display_id}（亲密度 {heat}）：{text}")
         return "\n".join(lines)

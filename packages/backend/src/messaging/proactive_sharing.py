@@ -47,17 +47,18 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 
-# 触发分享的 Action 类型白名单（仅这些 action 完成后评估分享意图)
-SHAREABLE_ACTION_IDS = {
-    "buy_item",
-    "receive_gift",
-    "meet_friend",
-    "achieve_goal",
-    "finish_work",
-    "play_game",
-    "read_book",
-    "travel",
-}
+# 触发分享的 Action 白名单（与 actions/registry.py 注册 ID 对齐）
+SHAREABLE_ACTION_IDS = frozenset(
+    {
+        "chat_with",
+        "group_activity",
+        "work_parttime_cafe",
+        "work_parttime_store",
+        "read_book",
+        "study",
+        "eat",
+    }
+)
 
 # 触发分享的情绪状态
 SHAREABLE_MOODS = {"excited", "happy", "surprised", "proud"}
@@ -264,8 +265,8 @@ class ProactiveSharingService:
                 return True, "location_change"
             return False, "location_change_skip"
 
-        # 规则 4：日常行为偶尔分享（概率从配置读取）
-        if action and action.action_id in ("read_book", "play_game", "relax", "use_phone"):
+        # 规则 4：日常行为偶尔分享
+        if action and action.action_id in ("read_book", "relax", "use_phone", "eat_at_home"):
             if random.random() < settings.share_probability_routine:
                 return True, f"routine_{action.action_id}"
             return False, f"routine_{action.action_id}_skip"

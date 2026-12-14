@@ -83,15 +83,8 @@ async def renew_lock(redis: Redis, key: str, token: str, ttl: int) -> bool:
     return int(result) == 1
 
 
-# fencing 原子写：仅当锁键仍等于本持有者的 token 时才写状态哈希。
-#
-# 背景（审查 §4.1.3 并发-01）：角色 Tick 的并发保护此前是**协作式**的——
-# 看门狗每 ttl/3（10s）才检查一次续租结果，锁过期后本实例最长要 10 秒才
-# 感知。看门狗能覆盖的是「流程内的 await 边界」，覆盖不了「进程停顿苏醒
-# 后紧接着的一次写入」：锁在 T 时刻易主，本实例 T+9 苏醒直接 HSET 覆盖。
-#
-# 把「校验持有权」与「写入状态」合并进单个 Redis 原子操作后，旧持有者的
-# 任何迟到写入都会被直接拒绝（返回 0），与 WorldEngine 的纪元 CAS 同构。
+# fencing 原子写：将锁持有权校验与状态 HSET 合并为单个 Redis 原子操作，
+# 拒绝已失锁旧持有者的迟到覆盖。
 _FENCED_STATE_WRITE_LUA = """
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then
   return 0
@@ -164,10 +157,8 @@ async def acquire_resource_locks(
         redis: Redis 客户端
         *character_ids: 参与交互的角色 ID（可变参数）
         ttl: 锁 TTL（秒），默认 30
-        lock_lost: 失锁信号（审查 §4.1.3 并发-03）。跨角色操作（对话、
-            送礼）含多轮 LLM 往返，耗时可能越过 TTL；锁易主后受其保护的
-            关系/记忆写入必须中止。传入后由看门狗在续租失败时置位，调用方
-            在写入前自查。缺省表示调用方不关心失锁（仅用于短临界区）。
+        lock_lost: 失锁信号；跨角色交互含多轮 LLM 往返，看门狗续租失败时置位，
+            调用方在持久化写入前自查中止。
 
     Yields:
         bool: True 表示所有锁获取成功，False 表示至少一个失败
@@ -227,27 +218,7 @@ async def watch_locks(
     ttl: int,
     lock_lost: asyncio.Event | None = None,
 ) -> asyncio.Event:
-    """锁看门狗：定期续租，任一续租失败即置位 lock_lost
-
-    受锁保护的操作（Tick、跨角色交互）含多次 LLM 调用，耗时可能超过 TTL，
-    需定期续租防止锁过期易主。续租失败（renew_lock 返回 False 或抛异常）
-    转化为失锁信号，供调用方在 await 边界检查并中止后续状态写入——
-    失锁后继续写会造成跨实例 double-tick。
-
-    原先有 lock_watchdog / watch_locks 两个变体，前者只记日志、让跨角色
-    锁路径无法感知失锁（审查 §4.1.3 并发-03），已合并为本函数。
-
-    Args:
-        redis: Redis 客户端
-        stop: 停止信号，置位后看门狗退出
-        locks: 锁键 -> 持有者 token
-        ttl: 锁 TTL（秒），续租间隔为 ttl/3
-        lock_lost: 外部预先创建的失锁事件（调用方需在看门狗启动前持有引用）；
-            缺省时内部创建并通过返回值交还
-
-    Returns:
-        lock_lost 事件：任一锁续租失败后被置位
-    """
+    """锁看门狗：每 ttl/3 续租一次，任一续租失败或 Redis 异常即置位 lock_lost。"""
     lost = lock_lost if lock_lost is not None else asyncio.Event()
     interval = ttl / 3
     while not stop.is_set():

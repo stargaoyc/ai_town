@@ -8,14 +8,15 @@
 """
 
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import desc, select
 from structlog import get_logger
 
-from src.auth.rbac import PrincipalWithRole, is_privileged
+from src.auth.rbac import PrincipalWithRole, is_privileged, require_role
+from src.core.clock import world_hour as _clock_world_hour
 from src.db.models import Character, CharacterState, CharacterStateHistory
 from src.db.repositories import (
     ActionRepository,
@@ -45,18 +46,13 @@ logger = get_logger(__name__)
 router = APIRouter(prefix="/api/v1", tags=["characters"])
 
 
-# WorldEngine 写入 world:state 的时间字段名是 "world_time"（非 "time"），
-# 字段名不一致会导致 hour 恒回退默认值、开放时段判断失真
 _DEFAULT_WORLD_HOUR = 8
+AdminOrOperator = Annotated[dict[str, Any], Depends(require_role("admin", "operator"))]
 
 
 def _world_hour_from_state(world_state: dict[bytes | str, bytes | str]) -> int:
-    """从 world:state 哈希解析当前世界小时，格式 "HH:MM"，异常时回退默认值"""
-    world_time = str(world_state.get("world_time", ""))
-    try:
-        return int(world_time.split(":")[0])
-    except (ValueError, IndexError):
-        return _DEFAULT_WORLD_HOUR
+    """从 world:state 哈希解析当前世界小时（兼容 ISO datetime 与 HH:MM）。"""
+    return _clock_world_hour(world_state, fallback=_DEFAULT_WORLD_HOUR)
 
 
 @router.get("/characters", response_model=CharacterListOut)
@@ -232,14 +228,13 @@ async def get_action_history(character_id: str, limit: int = 50) -> dict[str, An
 
 
 @router.post("/characters/{character_id}/move")
-async def move_character(character_id: str, to_scene: str, hour: int | None = None) -> dict[str, Any]:
-    """角色移动到指定场景
-
-    Args:
-        character_id: 角色 ID
-        to_scene: 目标场景 ID
-        hour: 当前小时（用于开放判断），默认从世界状态获取
-    """
+async def move_character(
+    character_id: str,
+    to_scene: str,
+    _user: AdminOrOperator,
+    hour: int | None = None,
+) -> dict[str, Any]:
+    """管理员/运维手动移动角色：先持锁并提交 PG 事务，再更新 Redis 位置与场景占用。"""
     movement_system = get_movement_system()
     redis = get_redis()
     if not movement_system or not redis:
@@ -250,23 +245,18 @@ async def move_character(character_id: str, to_scene: str, hour: int | None = No
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid UUID format") from None
 
-    # 获取角色当前位置
     current_state = await redis.hgetall(f"char:{cid}:state")
     from_scene = str(current_state.get("location", "home"))
 
-    # 获取当前小时（如果未提供）
     if hour is None:
         world_state = await redis.hgetall("world:state")
         hour = _world_hour_from_state(world_state)
 
-    # 执行移动
-    result = await movement_system.execute_move(str(cid), from_scene, to_scene, hour=hour)
-
+    # 先做纯校验（不改写 Redis 场景计数），避免锁冲突或事务回滚时污染计数
+    result = await movement_system.calculate_move(from_scene, to_scene, hour=hour)
     if not result.success:
         raise HTTPException(status_code=400, detail=result.reason)
 
-    # 更新角色位置（A-1：双写——先 PG 镜像事务提交，再写 Redis 真相源）
-    # 同事务写入 ActionRecord：此前 API 移动绕过审计（审查 /#5）
     from src.core.locks import (
         SHORT_CRITICAL_SECTION_TTL,
         TICK_LOCK_PREFIX,
@@ -275,13 +265,7 @@ async def move_character(character_id: str, to_scene: str, hour: int | None = No
         try_acquire_lock,
     )
     from src.db.models import ActionRecord
-    from src.db.repositories import ActionRepository, CharacterRepository
-    from src.db.session import db
 
-    # 审查 §4.1.3：与角色 Tick 互斥。此前此处裸 HSET，与并发 Tick 双向覆盖——
-    # 传送盖掉 Tick 刚算出的状态，或被 Tick 盖掉传送结果，且无任何提示。
-    # 抢不到锁说明 Tick 正在运行，直接 409 让调用方重试（比对账的静默跳过更合适：
-    # 这是用户显式发起的操作，需要明确反馈而非静默丢弃）。
     tick_lock_key = f"{TICK_LOCK_PREFIX}{cid}"
     move_token = await try_acquire_lock(redis, tick_lock_key, SHORT_CRITICAL_SECTION_TTL)
     if move_token is None:
@@ -303,15 +287,14 @@ async def move_character(character_id: str, to_scene: str, hour: int | None = No
             )
             cas_ok = await CharacterRepository(session).update_state_cas(cid, location=to_scene)
             if not cas_ok:
-                # ：CAS 全部重试失败说明状态版本已被并发写推进，
-                # 此时继续 hset 会用陈旧位置覆盖 Redis 真相源。在会话内抛出以连带
-                # 回滚本次移动的 ActionRecord（半截审计记录比没有更糟），不写 Redis
                 raise HTTPException(status_code=409, detail="角色状态已变化，请刷新后重试")
         written = await fenced_state_write(
             redis, tick_lock_key, move_token, f"char:{cid}:state", {"location": to_scene}
         )
         if not written:
             raise HTTPException(status_code=409, detail="角色状态已被并发更新，请刷新后重试")
+        if from_scene != to_scene:
+            await movement_system.scene_loader.record_movement(str(cid), from_scene, to_scene)
     finally:
         try:
             await release_lock(redis, tick_lock_key, move_token)

@@ -186,8 +186,7 @@ def _get_default_character_id() -> UUID | None:
         return None
 
 
-# 群-角色映射解析缓存（TTL 5s）：每条群消息都重新 json.loads + UUID 解析
-# 属重复开销；短 TTL 兼容运行时热更新配置（审查 P3）
+# 群-角色映射解析缓存（5s TTL，兼容运行时热更新）
 _GROUP_MAP_CACHE_TTL = 5.0
 _group_map_cache: tuple[float, dict[str, UUID]] | None = None
 
@@ -548,8 +547,7 @@ class OneBotAdapter:
             group_mappings=len(group_map),
             at_only=_get_at_only(),
         )
-        # 断连兜底（审查清单 #5）：重放崩溃/重启期间未确认的入站消息。
-        # 重放幂等性由消息侧 SETNX 去重保证，不会重复回复。
+        # 重放重启期间未确认的入站事件（消费幂等由回复去重保证）
         self._recovery_task = asyncio.create_task(self._recovery_loop())
         # 心跳过期驱逐：半开连接不再发心跳却占据发送候选位
         self._eviction_task = asyncio.create_task(self._eviction_loop())

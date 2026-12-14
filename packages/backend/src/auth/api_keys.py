@@ -1,18 +1,4 @@
-"""API Key 管理 - 内存存储（Phase 4 再持久化）
-
-职责：
-1. 生成 `sk-` 前缀的随机 API Key
-2. 验证 API Key 有效性
-3. 撤销 API Key
-
-设计要点：
-- 内存存储（dict），进程重启后丢失，Phase 4 迁移至数据库
-- 单进程 asyncio 模型下无需加锁
-- 单例模式：模块级 manager 实例供全局使用
-- 权限用 **role** 表达，与 JWT 的 role claim 同源（rbac.ROLE_*）。
-  此前用 scopes 列表，但全库零处读取——「声明了权限却无人校验」比
-  「不声明」更危险，读者会误以为 Key 已被限制（审查 §6 安全-01）。
-"""
+"""API Key 管理器（进程内内存存储，权限按 RBAC role 绑定）。"""
 
 from __future__ import annotations
 

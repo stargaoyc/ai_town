@@ -59,9 +59,7 @@ _PRIORITIZE_KEY = "reconcile:prioritize"
 
 # 旁路临界区 TTL 统一取自 locks.SHORT_CRITICAL_SECTION_TTL（单一真相源）
 
-# 基线版本键 TTL（审查 §4.1.3）：此前 redis.set 不带 TTL，键只在删除角色时清理，
-# 角色频繁增删会持续泄漏。取 7 天——远长于 600s 对账周期，重启后基线仍在；
-# 键缺失时回退为「PG 版本即基线」，语义安全。
+# 基线版本键 TTL（7 天，远长于 600s 对账周期），防止已删角色键残留
 _VER_KEY_TTL = 7 * 24 * 3600
 
 
@@ -145,10 +143,13 @@ async def _reconcile_scene_visitors(redis: Redis, rows: list[tuple[Character, Ch
     pipe = redis.pipeline(transaction=False)
     for sid in set(drifted) | set(stale):
         target = drifted.get(sid, 0)
+        state_key = SceneLoader.SCENE_STATE_KEY.format(scene_id=sid)
         if target:
             pipe.hset(SceneLoader.VISITORS_KEY, sid, str(target))
         else:
             pipe.hdel(SceneLoader.VISITORS_KEY, sid)
+        # 同步修复 scene:{id}:state.current_count，确保 MovementSystem 容量准入口径一致
+        pipe.hset(state_key, "current_count", str(target))
     await pipe.execute()
 
     RECONCILE_DRIFT_TOTAL.labels(kind="scene_visitors").inc()

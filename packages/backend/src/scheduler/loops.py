@@ -22,6 +22,8 @@ from structlog import get_logger
 
 from src import runtime
 from src.config import settings
+from src.core.character.actor import ActorEvent, ActorEventKind, ActorSupervisor
+from src.core.clock import parse_world_time as _parse_world_time
 from src.db.models import (
     Character,
     CharacterDiary,
@@ -45,46 +47,12 @@ from src.memory.diary_service import (
 
 logger = get_logger(__name__)
 
-
-def _parse_world_time(raw: str) -> datetime | None:
-    """从 world:state 的 world_time 字段解析带时区的世界时间
-
-    world_time 由 TimeEvolution 生成，无时区但语义为东八区（+08:00）。
-    补时区以确保下游 aware 比较（如 remedy_short_term_plans 中 plan.deadline
-    与 world_now 比较）不抛 TypeError。
-    """
-    if not raw:
-        return None
-    try:
-        parsed = json.loads(raw)
-        if isinstance(parsed, str):
-            raw = parsed
-    except (json.JSONDecodeError, TypeError):
-        pass
-    try:
-        dt = datetime.fromisoformat(raw)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone(timedelta(hours=8)))
-        return dt
-    except (ValueError, TypeError):
-        return None
-
-
-# 日记轮询间隔（真实秒）。夜间触发窗 22:00-06:00 共 8 个虚拟小时，
-# 按默认时钟倍率（10 虚拟分 / 30 真实秒 → 1 世界日 = 72 真实分）换算，
-# 整个夜间窗仅约 24 真实分钟——轮询间隔必须严格小于窗长，
-# 否则相位不利时会整窗错过、该世界日一篇日日记都没有。
-# 幂等键（diary_date::date EXISTS）保证窗内多轮轮询不会重复生成。
+# 日记轮询间隔（真实秒）：需严格小于 8 虚拟小时对应的真实窗口长度
 DIARY_POLL_INTERVAL_SECONDS = 600
 
 
 def _is_rate_limit_error(exc: BaseException) -> bool:
-    """判断异常是否为 LLM 供应商限流（429）
-
-    覆盖两条路径：
-    - openai SDK 的 APIStatusError（含 RateLimitError）携带 status_code
-    - 其他异常回退到类型名匹配 RateLimitError（LangChain 包装层）
-    """
+    """判断异常是否为上游 LLM 限流（HTTP 429）。"""
     from openai import APIStatusError
 
     if isinstance(exc, APIStatusError):
@@ -93,115 +61,102 @@ def _is_rate_limit_error(exc: BaseException) -> bool:
 
 
 async def character_tick_loop() -> None:
-    """Character Tick 后台循环
+    """角色仿真调度循环：通过分片 ActorSupervisor 投递事件，支持预算降频与 429 退避。"""
+    logger.info(
+        "character_tick_loop_started",
+        interval=settings.character_tick_seconds,
+        shard_index=settings.simulation_shard_index,
+        shard_total=settings.simulation_shard_total,
+    )
 
-    定期对所有活跃角色执行 Tick，推进角色状态。
-    遇到 LLM 限流 (429) 时自动退避，避免抢占消息处理的 API 配额。
-    """
-    logger.info("character_tick_loop_started", interval=settings.character_tick_seconds)
+    backoff_multiplier = 1
+    max_backoff = 10
+    batch_errors: list[tuple[UUID, BaseException]] = []
 
-    backoff_multiplier = 1  # 限流退避倍数
-    max_backoff = 10  # 最大退避倍数
-
-    while True:
+    async def _handle_actor_event(character_id: UUID, event: ActorEvent) -> None:
+        character_engine = runtime.get_character_engine()
+        if character_engine is None:
+            return
         try:
-            await asyncio.sleep(settings.character_tick_seconds * backoff_multiplier)
+            await character_engine.tick_character(character_id, has_interrupt=event.is_interrupt)
+        except Exception as exc:
+            batch_errors.append((character_id, exc))
+            from src.observability.metrics import CHARACTER_TICK_ERRORS
 
-            # 每轮从运行时容器获取最新实例（支持引擎重启后自动恢复）
-            character_engine = runtime.get_character_engine()
-            redis = runtime.get_redis()
-            if not character_engine or not redis:
-                continue
+            CHARACTER_TICK_ERRORS.labels(character_id=str(character_id)).inc()
+            raise
 
-            # 预算降级：warning 阶段主动放慢 Tick 节奏，
-            # 不必等 429 触发——降频即省钱，且为用户对话保留预算余量
+    supervisor = ActorSupervisor(
+        _handle_actor_event,
+        shard_index=settings.simulation_shard_index,
+        shard_total=settings.simulation_shard_total,
+    )
+
+    try:
+        while True:
             try:
-                from src.cost_control import get_budget_manager
+                await asyncio.sleep(settings.character_tick_seconds * backoff_multiplier)
 
-                budget_status = await get_budget_manager().check_budget()
-                budget_tier = budget_status["tier"]
-            except Exception:
-                budget_tier = "ok"
-            if budget_tier == "exceeded":
-                backoff_multiplier = min(backoff_multiplier * 2, max_backoff)
-                logger.warning("character_tick_budget_degraded", tier=budget_tier, backoff=backoff_multiplier)
-                continue
-            if budget_tier == "warning" and backoff_multiplier < 2:
-                backoff_multiplier = 2
-                logger.warning("character_tick_budget_warning_slowdown", backoff=backoff_multiplier)
-
-            # 获取所有活跃角色
-            async with db.session() as session:
-                repo = CharacterRepository(session)
-                characters = await repo.get_active_characters()
-
-            if not characters:
-                logger.debug("no_active_characters")
-                continue
-
-            # 更新活跃角色数 Gauge
-            from src.observability.metrics import ACTIVE_CHARACTERS
-
-            ACTIVE_CHARACTERS.set(len(characters))
-
-            logger.info("character_tick_batch_start", count=len(characters), backoff=backoff_multiplier)
-
-            # 并发执行所有角色的 Tick（Semaphore 限流在引擎内部）
-            outcomes = await character_engine.tick_all_active(characters)
-
-            success_count = 0
-            rate_limited = False
-            for char, exc in outcomes:
-                if exc is None:
-                    success_count += 1
+                character_engine = runtime.get_character_engine()
+                redis = runtime.get_redis()
+                if not character_engine or not redis:
                     continue
 
-                error_str = str(exc)
-                # 记录 Character Tick 错误指标
-                from src.observability.metrics import CHARACTER_TICK_ERRORS
+                try:
+                    from src.cost_control import get_budget_manager
 
-                CHARACTER_TICK_ERRORS.labels(character_id=str(char.id)).inc()
-                # 检测 LLM 限流 (429)，本批次结束后退避。
-                # P-6：按异常类型/状态码判定，不用字符串匹配——错误文本中
-                # 碰巧含 "429"（QQ 号、消息内容）会误判并中止整个批次
-                if _is_rate_limit_error(exc):
-                    logger.warning(
-                        "character_tick_rate_limited",
-                        character_id=str(char.id),
-                        character_name=char.name,
-                        backoff_multiplier=backoff_multiplier,
-                    )
-                    rate_limited = True
-                else:
-                    logger.error(
-                        "character_tick_failed",
-                        character_id=str(char.id),
-                        character_name=char.name,
-                        error=error_str,
-                        exc_info=exc,
-                    )
+                    budget_status = await get_budget_manager().check_budget()
+                    budget_tier = budget_status["tier"]
+                except Exception:
+                    budget_tier = "ok"
+                if budget_tier == "exceeded":
+                    backoff_multiplier = min(backoff_multiplier * 2, max_backoff)
+                    logger.warning("character_tick_budget_degraded", tier=budget_tier, backoff=backoff_multiplier)
+                    continue
+                if budget_tier == "warning" and backoff_multiplier < 2:
+                    backoff_multiplier = 2
+                    logger.warning("character_tick_budget_warning_slowdown", backoff=backoff_multiplier)
 
-            # 限流退避：逐次增加等待时间，成功后逐步恢复
-            if rate_limited:
-                backoff_multiplier = min(backoff_multiplier * 2, max_backoff)
-                logger.warning("character_tick_backoff", multiplier=backoff_multiplier)
-            elif success_count > 0:
-                backoff_multiplier = 1  # 全部或部分成功，恢复正常间隔
+                async with db.session() as session:
+                    characters = await CharacterRepository(session).get_active_characters()
 
-            logger.info(
-                "character_tick_batch_complete",
-                total=len(characters),
-                success=success_count,
-                failed=len(characters) - success_count,
-                rate_limited=rate_limited,
-            )
+                if not characters:
+                    continue
 
-        except asyncio.CancelledError:
-            logger.info("character_tick_loop_cancelled")
-            raise
-        except Exception as e:
-            logger.error("character_tick_loop_error", error=str(e), exc_info=True)
-            # 继续循环，不中断
+                from src.observability.metrics import ACTIVE_CHARACTERS
+
+                ACTIVE_CHARACTERS.set(len(characters))
+                active_ids = {c.id for c in characters}
+                await supervisor.prune_inactive(active_ids)
+
+                batch_errors.clear()
+                enqueued = supervisor.dispatch_batch(
+                    [c.id for c in characters],
+                    ActorEvent(kind=ActorEventKind.TICK),
+                )
+                await supervisor.drain(timeout=max(settings.character_tick_seconds * 4, 60))
+
+                rate_limited = any(_is_rate_limit_error(exc) for _, exc in batch_errors)
+                if rate_limited:
+                    backoff_multiplier = min(backoff_multiplier * 2, max_backoff)
+                    logger.warning("character_tick_backoff", multiplier=backoff_multiplier)
+                elif enqueued > len(batch_errors):
+                    backoff_multiplier = 1
+
+                logger.info(
+                    "character_tick_batch_complete",
+                    total=len(characters),
+                    shard_dispatched=enqueued,
+                    failed=len(batch_errors),
+                    rate_limited=rate_limited,
+                )
+            except asyncio.CancelledError:
+                logger.info("character_tick_loop_cancelled")
+                raise
+            except Exception as e:
+                logger.error("character_tick_loop_error", error=str(e), exc_info=True)
+    finally:
+        await supervisor.stop_all()
 
 
 async def diary_scheduler_loop() -> None:
@@ -426,12 +381,7 @@ async def hnsw_reindex_loop() -> None:
 
 
 async def redis_health_loop() -> None:
-    """Redis 周期探活 + Streams 队列深度采集
-
-    REDIS_CONNECTED 此前只在启动和 World Tick 成功时置 1：两次 Tick 之间断连时
-    gauge 保持陈旧值，RedisDisconnected 告警可能漏报（审查 §八盲区 4）。
-    本循环每 15 秒 ping 一次刷新连接状态，并采集 onebot Streams 积压/死信深度。
-    """
+    """每 15 秒探活 Redis 并采集 Streams 积压与死信队列深度。"""
     from src.messaging.event_queue import DLQ_STREAM, STREAM
     from src.observability.metrics import REDIS_CONNECTED, REDIS_STREAM_MESSAGES
 
@@ -464,11 +414,7 @@ async def redis_health_loop() -> None:
 
 
 async def person_memory_heat_decay_loop() -> None:
-    """Person Memory 热度衰减后台循环
-
-    每 6 小时执行一次：超过 14 天未交互的记忆热度减半，
-    抑制历史用户长期占据检索优先级（审查 §五-P1：heat 只增不减）。
-    """
+    """每 6 小时衰减超过 14 天未交互的 Person Memory 热度（减半）。"""
     interval = 6 * 3600
     logger.info("person_memory_heat_decay_loop_started", interval=interval)
 
@@ -517,12 +463,7 @@ async def run_person_memory_heat_decay(session_factory: Any | None = None) -> in
 
 
 async def person_memory_compaction_loop() -> None:
-    """Person Memory 主档压缩循环（两层结构，审查清单 #4）
-
-    每 6 小时执行一次：未压缩事实条目 >= 阈值的 (角色, 用户) 对，
-    由 LLM 把条目合并进 person_memories.content 主档并标记 compacted。
-    条目只追加不修改（append-only），压缩后软归档保留可追溯。
-    """
+    """每 6 小时将达到阈值的未压缩事实条目合并入 Person Memory 主档并软归档。"""
 
     interval = 6 * 3600
     logger.info("person_memory_compaction_loop_started", interval=interval)
@@ -678,17 +619,7 @@ async def _delete_in_batches(
 
 
 async def expire_daily_plans(session_factory: Any | None = None, world_now: datetime | None = None) -> int:
-    """当日计划滚动过期：已过世界日期的 active daily 计划置 expired（审查清单 B2）
-
-    传 world_now 时按世界日期（plan_date < 世界日）过期——daily 计划的语义是
-    「当天有效」，世界时间推进 20x 时用真实时间 TTL（24h ≈ 20 世界天）会让
-    daily 计划滞留过长（R9 边界问题 B）。缺省（无 world_now）回落真实时间 TTL。
-    过期区别于 abandoned（主动放弃）——语义是「当日已过，自然失效」。
-
-    Args:
-        session_factory: 会话上下文工厂；缺省用全局 db.session
-        world_now: 当前世界时间（带时区）。提供时按 plan_date 过期。
-    """
+    """将已过世界日期的 active daily 计划置为 expired（无 world_now 时回落真实时间 TTL）。"""
     factory = session_factory or db.session
     async with factory() as session:
         stmt = update(Plan).where(Plan.type == "daily", Plan.status == "active")
@@ -706,20 +637,7 @@ async def expire_daily_plans(session_factory: Any | None = None, world_now: date
 
 
 async def expire_short_term_plans(world_now: datetime) -> int:
-    """短期计划按世界时间审查（R9 闭环：可补救→顺延，不可补救→过期，防膨胀）
-
-    逐角色遍历：对每个活跃角色调用 remedy_short_term_plans，完成：
-    - 事件型计划（deadline 已过）→ expired
-    - 任务型计划（deadline 已过）→ deadline 顺延（同记录不新增行）
-    - 顺延达上限 → 强制 expired
-    - 该角色 active short_term 超上限 → 最旧计划 expired
-
-    Args:
-        world_now: 当前世界时间（从 world:state 读取）
-
-    Returns:
-        处理条数
-    """
+    """按世界时间逐角色执行短期计划超期处理（可补救顺延，不可补救或超上限置 expired）。"""
     from src.core.character.plan_applier import PlanChangeApplier
 
     async with db.session() as session:
@@ -744,21 +662,7 @@ async def expire_short_term_plans(world_now: datetime) -> int:
 
 
 async def memory_retention_loop() -> None:
-    """记忆生命周期治理后台循环（审查 §七-P1）
-
-    每 MEMORY_RETENTION_INTERVAL_SECONDS 秒执行一次（默认 3600）：
-    1. 记忆两阶段治理：压缩归档 + 分级删除（importance>=7 永久保留）
-    2. 世界历史清理：超期 world_events 删除、world_snapshots 仅保留最近 N 份
-    3. 消息表清理：超期 messages 删除（三轮审查 M1：messages 无界增长）
-    4. 认知产物清理 + 终态计划修剪
-
-    memory_episodes 为 HASH 分区表，无法像 RANGE 分区那样按时间 drop，
-    膨胀治理只能在应用层定期处理。可通过 MEMORY_RETENTION_ENABLED=false 关闭。
-
-    周期此前硬编码为 24*3600（审查 §5.3）：在约 6.9 万条/日的生成速率下，
-    单周期 300 条的处理上限形成两个数量级缺口。现改为配置驱动，
-    与 MEMORY_COMPRESSION_BATCH_LIMIT 共同决定清理吞吐。
-    """
+    """定期执行记忆压缩归档、分级清理、世界历史清理、消息清理与认知产物修剪。"""
     from src.config import settings as _settings
 
     interval = _settings.memory_retention_interval_seconds
@@ -1020,7 +924,7 @@ async def run_memory_retention_cycle(
             if compression_active
             else true()
         )
-        # 复用 Repository 的分级条件，避免与压缩候选筛选漂移（审查 §4.2.6）
+        # 复用 Repository 的分级保留条件，保证筛选与清理口径一致
         low_tier, mid_tier = MemoryRepository.retention_tier_conditions(low_cutoff, mid_cutoff)
         low_stmt = (
             delete(MemoryEpisode)

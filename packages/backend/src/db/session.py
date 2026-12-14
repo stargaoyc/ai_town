@@ -23,12 +23,7 @@ class DB:
         self._register_query_metrics()
 
     def _register_query_metrics(self) -> None:
-        """将 SQL 执行耗时写入 Prometheus 直方图 DB_QUERY_DURATION
-
-        指标此前定义后从未 observe（审查 §八-P3）；挂在 sync_engine 的
-        cursor 事件上，asyncpg 驱动在 greenlet 内同样触发。
-        连接级 info 字典保存起止时间戳，天然协程安全。
-        """
+        """通过 sync_engine cursor 事件记录每条 SQL 执行耗时至 DB_QUERY_DURATION。"""
         from src.observability.metrics import DB_QUERY_DURATION
 
         @event.listens_for(self.engine.sync_engine, "before_cursor_execute")

@@ -86,9 +86,7 @@ class EventEvolution(WorldEvolution):
     name = "event"
 
     def __init__(self, calendar_path: Path | None = None) -> None:
-        # 日历在构造时而非模块导入时加载（L17a）：import 副作用会让任何
-        # 触碰本模块的单测在缺 configs/ 的环境下炸 FileNotFoundError。
-        # 引擎在 app lifespan 构造演化器，配置损坏仍在启动期 fail-fast。
+        # 构造时加载节日日历，避免模块 import 阶段触发文件 I/O
         self.festival_calendar = _load_festival_calendar(calendar_path)
 
     async def setup(self, redis: Redis) -> None:

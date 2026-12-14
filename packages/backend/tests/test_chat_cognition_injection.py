@@ -151,7 +151,9 @@ async def test_toggle_off_uses_placeholder_without_db_calls(monkeypatch: pytest.
     assert context["current_plans"] == "暂无"
 
     system_prompt = prompts.render_system("chat", **context)
-    assert system_prompt.count("暂无") >= 2
+    user_prompt = prompts.render("chat", **context, history="", user_message="你好")
+    assert "小艾" in system_prompt
+    assert user_prompt.count("暂无") >= 2
 
 
 async def test_toggle_on_injects_truncated_reflections_and_diary(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -178,7 +180,9 @@ async def test_toggle_on_injects_truncated_reflections_and_diary(monkeypatch: py
     assert fake_db.opened >= 2  # 认知注入 1 次 + 近期经历注入若干次
 
     system_prompt = prompts.render_system("chat", **context)
-    assert "- 反思一" in system_prompt and ("日" * 300) in system_prompt
+    user_prompt = prompts.render("chat", **context, history="", user_message="你好")
+    assert "- 反思一" not in system_prompt
+    assert "- 反思一" in user_prompt and ("日" * 300) in user_prompt
 
 
 async def test_reflection_failure_degrades_to_placeholder_and_logs_warning(
@@ -204,5 +208,5 @@ async def test_reflection_failure_degrades_to_placeholder_and_logs_warning(
     assert context["reflections"] == "暂无"
     assert context["diary"] == "今天很平静，给常客多拉了一朵拉花。"
 
-    system_prompt = prompts.render_system("chat", **context)
-    assert "今天很平静" in system_prompt
+    user_prompt = prompts.render("chat", **context, history="", user_message="你好")
+    assert "今天很平静" in user_prompt

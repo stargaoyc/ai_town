@@ -50,8 +50,8 @@ class RelationGraph:
     3. Redis 缓存关系快照，PG 持久化
     """
 
-    # Redis key: rel:{character_id}:{target_id} -> Hash
     RELATION_KEY = "rel:{character_id}:{target_id}"
+    RELATION_CACHE_TTL_SECONDS = 3600
 
     # 关系升级阈值（基于 strength）
     UPGRADE_THRESHOLDS: list[tuple[int, str]] = [
@@ -176,22 +176,27 @@ class RelationGraph:
         )
 
     async def get_relation(self, character_id: UUID, target_id: UUID) -> RelationSnapshot | None:
-        """查询单向关系快照（优先 Redis）"""
-        # 先查 Redis
+        """查询单向关系快照（优先读取 Redis 缓存，未命中回源 PG）。"""
         key = self.RELATION_KEY.format(character_id=character_id, target_id=target_id)
         cached = await self.redis.hgetall(key)
         if cached:
             notes_raw = cached.get("notes")
+            last_raw = cached.get("last_interaction_at")
+            last_dt: datetime | None = None
+            if last_raw:
+                try:
+                    last_dt = datetime.fromisoformat(str(last_raw))
+                except ValueError:
+                    last_dt = None
             return RelationSnapshot(
                 character_id=character_id,
                 target_id=target_id,
                 relationship_type=str(cached.get("relationship_type", "stranger")),
                 strength=int(cached.get("strength", 20)),
-                last_interaction_at=None,
+                last_interaction_at=last_dt,
                 notes=str(notes_raw) if notes_raw is not None else None,
             )
 
-        # Redis 未命中，查 PG
         rel = await self.repo.get_or_create(character_id, target_id)
         await self._cache_relation(rel)
         return self._to_snapshot(rel)
@@ -209,7 +214,7 @@ class RelationGraph:
         return "stranger"
 
     async def _cache_relation(self, relation: Relation) -> None:
-        """缓存关系到 Redis"""
+        """缓存关系快照到 Redis 并设置 TTL，防止冷门关系永久占用内存。"""
         key = self.RELATION_KEY.format(
             character_id=relation.character_id,
             target_id=relation.target_id,
@@ -220,8 +225,10 @@ class RelationGraph:
                 "relationship_type": relation.relationship_type,
                 "strength": str(relation.strength),
                 "notes": relation.notes or "",
+                "last_interaction_at": relation.last_interaction_at.isoformat() if relation.last_interaction_at else "",
             },
         )
+        await self.redis.expire(key, self.RELATION_CACHE_TTL_SECONDS)
 
     @staticmethod
     def _to_snapshot(relation: Relation) -> RelationSnapshot:

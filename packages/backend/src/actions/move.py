@@ -1,10 +1,6 @@
 """移动类 Action
 
-move: 移动到指定场景（参数 target_scene）
-- 实际耗时由 MovementSystem 按 configs/world-map.yaml 连通矩阵计算
-  （此前此处曾有从 Redis world:state:matrix 读取耗时的实现，但该键全仓无写入方，
-  属幻影数据源，已随 compute_move_duration 一并删除 —— 审查）
-- 移动消耗体力（energy_cost = -5）
+move: 移动到指定场景（参数 target_scene），耗时由 MovementSystem 结合 configs/world-map.yaml 计算。
 """
 
 from typing import Any

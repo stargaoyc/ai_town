@@ -57,13 +57,9 @@ redis.call('EXPIRE', key, ttl)
 return {0, new_tokens, new_cost, new_count}
 """
 
-# === 预留 / 结算 / 释放（审查 §4.8.2 成本-01 + 成本-02）===
-#
-# LLM 调用的费用只有调用结束后才知道，因此「调用前检查 + 调用后记账」两步
-# 天然无法原子：并发下 N 个调用可同时通过检查，实际支出可达 N × 单次成本。
-# 正确做法是「预留-结算」：调用前把预估费用计入 reserved（在途额度），
-# 使 已用 + 在途 <= 预算 成为硬不变量；调用结束按实际费用结算，
-# 失败则释放预留——不释放会让在途额度永久侵蚀预算。
+# === 预留 / 结算 / 释放 ===
+# 调用前将预估费用计入 reserved（在途额度），保证「已用 + 在途 <= 预算」；
+# 调用结束按预留时绑定的日期键结算，失败则归还预留，均钳制 reserved >= 0。
 
 # ARGV=[预估费用, 全局预算, 分域预算(<=0 表示不做分域限制), ttl]
 # KEYS[2] 在无分域时传入 KEYS[1]，配合 sbudget<=0 被跳过，保证键声明合法
@@ -111,13 +107,19 @@ local tokens = tonumber(ARGV[3])
 local sbudget = tonumber(ARGV[4])
 local ttl = tonumber(ARGV[5])
 
-redis.call('HINCRBYFLOAT', gkey, 'reserved', -estimated)
+local function deduct_reserved(key)
+  local r = tonumber(redis.call('HGET', key, 'reserved') or '0') - estimated
+  if r < 0 then r = 0 end
+  redis.call('HSET', key, 'reserved', tostring(r))
+end
+
+deduct_reserved(gkey)
 local gc = redis.call('HINCRBYFLOAT', gkey, 'cost', actual)
 redis.call('HINCRBY', gkey, 'tokens', tokens)
 redis.call('HINCRBY', gkey, 'count', 1)
 redis.call('EXPIRE', gkey, ttl)
 if sbudget > 0 then
-  redis.call('HINCRBYFLOAT', skey, 'reserved', -estimated)
+  deduct_reserved(skey)
   redis.call('HINCRBYFLOAT', skey, 'cost', actual)
   redis.call('HINCRBY', skey, 'tokens', tokens)
   redis.call('HINCRBY', skey, 'count', 1)
@@ -195,6 +197,14 @@ class BudgetManager:
         self.warning_threshold = warning_threshold
 
     @staticmethod
+    def _today_str() -> str:
+        return datetime.now(UTC).strftime("%Y-%m-%d")
+
+    @classmethod
+    def _key_for_date(cls, date_str: str | None = None) -> str:
+        return _COST_KEY_TEMPLATE.format(date=date_str or cls._today_str())
+
+    @staticmethod
     def _today_key() -> str:
         """返回当日（UTC）的 Redis key"""
         today = datetime.now(UTC).strftime("%Y-%m-%d")
@@ -268,8 +278,7 @@ class BudgetManager:
             }``
         """
         usage = await self.get_today_usage()
-        # 在途预留额度必须计入已用：否则并发调用看到的是结算前的旧值，
-        # 预留机制的意义正是让「已用 + 在途」一起参与判定（审查 §4.8.2）
+        # 在途预留计入已用额度，避免并发调用击穿日预算
         used = usage["cost"] + usage["reserved"]
         budget = self.daily_budget_usd
         remaining = budget - used
@@ -340,10 +349,10 @@ class BudgetManager:
     # === 预留 / 结算 / 释放 ===
 
     @staticmethod
-    def _scope_key(scope: str, identifier: str) -> str:
+    def _scope_key(scope: str, identifier: str, date_str: str | None = None) -> str:
         """分域计费键：llm:cost:{date}:{scope}:{identifier}"""
-        today = datetime.now(UTC).strftime("%Y-%m-%d")
-        return f"llm:cost:{today}:{scope}:{identifier}"
+        day = date_str or datetime.now(UTC).strftime("%Y-%m-%d")
+        return f"llm:cost:{day}:{scope}:{identifier}"
 
     @staticmethod
     def _scope_budget(scope: str) -> float:
@@ -359,27 +368,13 @@ class BudgetManager:
         estimated_cost: float,
         scope: str | None = None,
         identifier: str | None = None,
+        date_str: str | None = None,
     ) -> float:
-        """原子预留额度（审查 §4.8.2 成本-01 / 成本-02）
-
-        把预估费用计入 reserved，使「已用 + 在途 <= 预算」成为硬不变量。
-        分域维度（角色/用户）在同一脚本内一并校验，避免两个维度各自原子、
-        合起来仍可击穿的窗口。
-
-        Args:
-            estimated_cost: 预估费用 USD
-            scope: 分域类型，"char"（角色）/ "user"（用户）；None 表示仅校验全局
-            identifier: 分域标识（角色 ID / 用户 ID）
-
-        Returns:
-            实际预留的金额（等于 estimated_cost）
-
-        Raises:
-            BudgetExceeded: 全局或分域额度不足
-        """
-        gkey = self._today_key()
+        """原子预留额度，同时校验全局与分域预算上限。"""
+        day = date_str or self._today_str()
+        gkey = self._key_for_date(day)
         sbudget = self._scope_budget(scope) if scope else 0.0
-        skey = self._scope_key(scope, identifier or "") if (scope and sbudget > 0) else gkey
+        skey = self._scope_key(scope, identifier or "", date_str=day) if (scope and sbudget > 0) else gkey
         result = await self.redis.eval(
             _LUA_RESERVE,
             2,
@@ -406,6 +401,17 @@ class BudgetManager:
             raise BudgetExceeded(used=used, budget=budget, remaining=budget - used)
         return estimated_cost
 
+    async def reserve_with_date(
+        self,
+        estimated_cost: float,
+        scope: str | None = None,
+        identifier: str | None = None,
+    ) -> tuple[float, str]:
+        """原子预留额度并返回绑定日期串，供跨 UTC 零点结算/释放对齐。"""
+        day = self._today_str()
+        reserved = await self.reserve(estimated_cost, scope=scope, identifier=identifier, date_str=day)
+        return reserved, day
+
     async def settle(
         self,
         estimated_cost: float,
@@ -413,22 +419,13 @@ class BudgetManager:
         tokens: int,
         scope: str | None = None,
         identifier: str | None = None,
+        date_str: str | None = None,
     ) -> dict[str, Any]:
-        """结算一次调用：释放预留额度并计入实际费用
-
-        Args:
-            estimated_cost: 预留时使用的预估费用
-            actual_cost: 实际费用 USD
-            tokens: 实际消耗 token 数
-            scope: 分域类型（与 reserve 保持一致）
-            identifier: 分域标识
-
-        Returns:
-            更新后的全局 usage
-        """
-        gkey = self._today_key()
+        """结算一次调用：在预留所属日期键上扣减在途额度并计入实际费用。"""
+        day = date_str or self._today_str()
+        gkey = self._key_for_date(day)
         sbudget = self._scope_budget(scope) if scope else 0.0
-        skey = self._scope_key(scope, identifier or "") if (scope and sbudget > 0) else gkey
+        skey = self._scope_key(scope, identifier or "", date_str=day) if (scope and sbudget > 0) else gkey
         await self.redis.eval(
             _LUA_SETTLE,
             2,
@@ -447,15 +444,13 @@ class BudgetManager:
         estimated_cost: float,
         scope: str | None = None,
         identifier: str | None = None,
+        date_str: str | None = None,
     ) -> None:
-        """释放预留额度（调用失败路径）
-
-        不释放会让在途额度永久侵蚀可用预算——连续失败即耗尽预算，
-        即使实际分文未花。
-        """
-        gkey = self._today_key()
+        """归还在途预留额度（调用失败或取消时调用）。"""
+        day = date_str or self._today_str()
+        gkey = self._key_for_date(day)
         sbudget = self._scope_budget(scope) if scope else 0.0
-        skey = self._scope_key(scope, identifier or "") if (scope and sbudget > 0) else gkey
+        skey = self._scope_key(scope, identifier or "", date_str=day) if (scope and sbudget > 0) else gkey
         try:
             await self.redis.eval(
                 _LUA_RELEASE,
@@ -467,7 +462,6 @@ class BudgetManager:
                 _KEY_TTL_SECONDS,
             )
         except Exception as e:
-            # 释放失败不能掩盖原始调用异常，仅记录供对账
             logger.warning("budget_reserve_release_failed", error=str(e))
 
 

@@ -17,9 +17,8 @@ class Settings(BaseSettings):
     openai_api_key: str
     openai_base_url: str = "https://api.openai.com/v1"
     model_chat: str = "gpt-4o-mini"
-    # 图像生成模型（此前误用 model_strong 强推理模型计费）
+    # 图像/视频生成模型与异步轮询配置
     model_image: str = "agnes-image-2.1-flash"
-    # 视频生成模型（原 MODEL_FLASH 更名：该档位实际只被 generate_video 消费）
     model_video: str = "agnes-video-v2.0"
     model_embedding: str = "text-embedding-3-small"
     embedding_model_key: str | None = None
@@ -27,24 +26,22 @@ class Settings(BaseSettings):
     llm_timeout: int = 30
     llm_max_retries: int = 2
 
-    # 视频生成同步轮询：generate_video_clip 在 Tick 槽位内轮询直至完成，
-    # 上限 = max_polls × interval 秒。默认 120×5s≈10 分钟；调小可缩短角色被占用的时长，
-    # 但过小会导致长视频任务必然超时失败
     media_video_poll_interval: int = 5
     media_video_max_polls: int = 120
+    # 异步视频生成后台轮询总超时（秒），与短时工具超时解耦
+    media_video_timeout_seconds: float = 900.0
 
-    # 多模型备用源（JSON 数组，按顺序尝试；失败冷却 5 分钟后仍可作末位兜底）
-    # 每项: {"api_key": "...", "base_url": "...", "model": "可选，缺省用 model_chat"}
+    # 多模型备用源（JSON 数组，按序尝试；单源失败冷却 5 分钟后退居末尾兜底）
+    # 每项: {"api_key": "...", "base_url": "...", "model": "可选，缺省用对应主模型"}
     llm_fallback_sources: str = "[]"
 
-    # LLM 单价（USD / 1M tokens）。默认为 agnes-2.0-flash 价格；
-    # 更换模型供应商时必须同步修改，否则成本指标与日预算控制失真（审查 §八）
+    # LLM 单价（USD / 1M tokens），支持按模型名覆盖
     llm_price_input_per_mtoken: float = 0.5
     llm_price_output_per_mtoken: float = 1.5
-    # 按模型单价覆盖（USD / 1M tokens）：
-    # {"gpt-4o-mini": {"input": 0.15, "output": 0.6}, "gpt-4o": {"input": 2.5, "output": 10.0}}
-    # chat/strong/flash 常配不同价位模型，仅设全局单价时成本统计必然失真
     llm_model_prices: str = ""
+    # 图像/视频单次生成定额估价（USD），用于纳入统一预算控制
+    llm_price_image_usd: float = 0.04
+    llm_price_video_usd: float = 0.25
 
     # 与迁移 0005 的物理列 halfvec(2048) 对齐；改此值必须同步新迁移重建列与 HNSW 索引
     embedding_dim: int = 2048
@@ -56,32 +53,17 @@ class Settings(BaseSettings):
     # （boot 不硬依赖实时 API）。离线开发或本地无 embedding 服务时置 False 跳过
     embedding_probe_enabled: bool = True
 
-    # 世界历史保留（审查 §11.2：world_events/world_snapshots 此前无清理策略，长期运行持续增长）
+    # 历史数据保留策略（0 表示永久保留）
     world_events_retention_days: int = 90
     world_snapshots_keep_latest: int = 3
-
-    # RANGE 分区表保留策略（三轮审查 H9：分区此前只建不删，action_records/state_history
-    # 随 Tick 无限累积——按月分区必须配套按月丢弃才有生命周期闭环；增速量级
-    # 见 partition_scheduler 模块注释，以 ai_town_character_tick_total 实测为准）
     action_records_retention_months: int = 12
     state_history_retention_months: int = 6
-
-    # 消息表保留天数（三轮审查 M1：messages 刻意不分区却无清理任务；0 = 永久保留）
     messages_retention_days: int = 180
-
-    # 认知产物保留：reflections/diaries/PM 已压缩条目/归档行四类此前
-    # 无任何清理路径，「长期运行记忆不膨胀」对这四类不成立；0 = 对应类永久保留
-    reflection_retention_days: int = 365  # 仅 tier=1 批次反思；tier=2 元反思永久保留
+    reflection_retention_days: int = 365  # 仅清理 tier=1 批次反思；tier=2 元反思永久保留
     diary_retention_days: int = 730
-    person_memory_entry_retention_days: int = 180  # 仅清理已压缩（compacted）条目
-    archive_episode_retention_days: int = 365  # source_type=archive 的归档行
-
-    # plans 终态修剪：completed/abandoned/expired 行此前只翻状态不删除，
-    # 无界累积；0 = 永久保留
+    person_memory_entry_retention_days: int = 180  # 仅清理已压缩条目
+    archive_episode_retention_days: int = 365
     plans_retention_days: int = 90
-
-    # 保留周期单批删除行数：大积压时一次性 DELETE 是长事务，锁与 WAL
-    # 一口气生成；所有保留周期共用此旋钮分批删空
     retention_delete_batch_size: int = 5000
 
     # Observability
@@ -103,9 +85,7 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     jwt_expire_hours: int = 24
     api_key: str | None = None
-    # 静态 API Key 绑定的 RBAC 角色（审查 §6 安全-02）：静态 Key 是部署期
-    # 密钥，默认 admin 供运维使用；发放给只读监控或受限调用方时应显式下调
-    # 为 operator/viewer。取值见 src/auth/rbac.py 的 ROLE_* 常量。
+    # 静态 API Key 绑定的 RBAC 角色（取值见 src/auth/roles.py）
     api_key_role: str = "admin"
     admin_username: str = "admin"
     admin_password: str = "admin123"
@@ -130,55 +110,32 @@ class Settings(BaseSettings):
     # 需大于单次 LLM 调用的最坏耗时（超时 + 重试），默认 120s 覆盖 30s 超时 × 重试。
     llm_circuit_breaker_probe_timeout: int = 120
 
-    # 分域配额（审查 §4.8.2 成本-02）：此前只有全局+UTC 日一个维度，
-    # QQ 是公开入口，单用户高频对话即可耗尽全局预算导致整个小镇停摆。
-    # 每个角色 / 每个用户单独设上限，把影响面收敛到单一对象。
-    # <=0 表示不做该维度的限制。
+    # 分域配额（<=0 表示不限）与预留估价
     llm_daily_budget_per_character_usd: float = 1.0
     llm_daily_budget_per_user_usd: float = 0.5
-    # 预留-结算（成本-01）：LLM 费用调用后才知道，故调用前先按此值预留额度
-    # （在途额度计入预算占用），调用结束按实际费用结算、失败则释放。
-    # 取保守估计：略高于单次调用的真实上四分位即可，过大则压制并发吞吐。
     llm_reserve_estimate_usd: float = 0.02
 
     # Memory LLM Scoring
     memory_llm_scoring_enabled: bool = False
 
-    # Memory Retention（记忆生命周期治理，审查 §七-P1：HASH 分区无法按时间 drop，
-    # 必须应用层定期清理低价值老记忆，否则每角色年增百万行 + GB 级向量）
+    # 记忆生命周期治理
     memory_retention_enabled: bool = True
-    memory_retention_low_importance_days: int = 90  # importance<=3 保留天数
-    memory_retention_mid_importance_days: int = 180  # importance 4-6 保留天数
-    # 永久保留阈值（审查 §4.2.6：此前硬编码 7，且情绪加成会把 5 分动作抬到 7，
-    # 使大量普通记忆意外进入永不过期集合，外置以便按实测分布调参）
+    memory_retention_low_importance_days: int = 90
+    memory_retention_mid_importance_days: int = 180
     memory_retention_permanent_importance: int = 7
-    # 治理周期（秒）。此前在 loops.py 中硬编码为 24*3600，无法按负载调参；
-    # 配合下方批次上限共同决定清理吞吐，须 ≥ 生成速率（见 memory_write_gate 注释）
     memory_retention_interval_seconds: int = 3600
 
-    # 记忆压缩归档（retention 删除前先按角色×月份 LLM 压缩成归档行，
-    # 压缩失败则整组跳过留待下周期——绝不未压缩先删除）
+    # 记忆压缩归档（压缩失败则整组跳过留待下周期，不未压缩先删除）
     memory_compression_enabled: bool = True
-    memory_compression_min_batch: int = 5  # 单组少于该条数不压缩（摘要收益低于成本）
-    # 单周期最多处理的候选条数。审查 §5.3：原值 300 相对约 6.9 万条/日的生成速率
-    # 存在两个数量级缺口；门禁开启后生成量降到约 1/10，配合周期缩短至 1h 可覆盖。
-    # 压缩调用 LLM，提升此值会线性增加成本，须结合 llm_daily_budget_usd 评估。
+    memory_compression_min_batch: int = 5
     memory_compression_batch_limit: int = 5000
 
-    # 改写式记忆去重（向量化时与同角色近窗口记忆余弦比对，
-    # pg_trgm 对中文无效已实测证伪，向量比对是可靠信号——复审 N7）
+    # 向量化阶段语义去重
     memory_dedup_enabled: bool = True
     memory_dedup_similarity_threshold: float = 0.95
     memory_dedup_window_hours: int = 24
 
-    # 记忆基础重要度：按 Action 类型定级，作为记忆写入的初始 importance，
-    # 直接参与 retention 分级，故作为可调参数外置。
-    #
-    # 键必须与 actions/registry.py 中注册的 action id **完全一致**（审查 §5.3 发现）：
-    # 此前键为通用类别名（rest/drink/go_out/work/chat/shop/...），而 decision.action
-    # 取的是具体 id（relax/eat_at_home/chat_with/work_parttime_cafe/...），
-    # 14 个 action 中仅 wait/sleep/eat/move/study 5 个能命中，其余全部落到默认值 5，
-    # 导致分级形同虚设。改动此字典时须同步核对 action id 清单。
+    # 记忆基础重要度（键必须与 actions/registry.py 中注册的 action_id 一致）
     action_base_importance: dict[str, int] = {
         "wait": 2,
         "charge_phone": 2,
@@ -195,22 +152,12 @@ class Settings(BaseSettings):
         "work_parttime_cafe": 6,
         "work_parttime_store": 6,
     }
-    # 记忆重要度情绪加成：理由含情绪关键词时在该值基础上提升的分数（0 关闭）
     action_emotion_importance_boost: int = 2
-    # 加成后的重要度上限（审查 §5.3）：默认低于下方的永久保留阈值，
-    # 使情绪加成无法把高频动作「意外钉入」永不过期集合——社交类基础分 6，
-    # 若允许 +2 到 8 则所有带情绪词的社交记忆永久不可回收，是记忆膨胀的主因。
-    # 需要让强情绪经历永久留存时，把此值提到 >= 永久保留阈值即可。
     memory_emotion_boost_max_total: int = 6
 
-    # 记忆写入显著性门禁（审查 §5.3 / §9.1.1-③：源头减量优先于提升清理吞吐）
-    #
-    # 默认配置下每 Tick 写 1 条记忆 = 24 角色 × 2880 条/日 ≈ 6.9 万条/日，
-    # 而 retention 单周期压缩上限仅为其零头，缺口达两个数量级。压缩本身调用 LLM，
-    # 清理吞吐无法线性扩张，必须在源头拦截低信息量记忆。
-    # 门禁规则：满足「重要度达标 / 存在同场景社交情境 / 发生位置迁移」之一才落库。
+    # 记忆写入显著性门禁：满足「重要度达标 / 同场景社交 / 位置迁移」之一才落库
     memory_write_gate_enabled: bool = True
-    memory_write_min_importance: int = 4  # 低于该重要度需命中社交或位置迁移例外才写入
+    memory_write_min_importance: int = 4
 
     # Plan 层级体系：当日计划滚动过期（创建超过 TTL 的 active daily 置 expired）
     daily_plan_ttl_hours: int = 24
@@ -234,11 +181,9 @@ class Settings(BaseSettings):
     plan_auto_progress_enabled: bool = True
     plan_auto_progress_delta: int = 10
     plan_auto_progress_overlap: float = 0.34
-    # 计划自动完成（R9 闭环：Action 执行后匹配计划并完成）
+    # 计划自动完成与短期计划补救策略
     plan_auto_complete_enabled: bool = True
     plan_auto_complete_overlap: float = 0.5
-    # 短期计划补救（R9 闭环防膨胀）：deadline 已过且可补救时顺延 deadline（同一条记录
-    # 不新增行），达 extend_count 上限强制过期；事件型计划（一次性事件）直接过期。
     plan_remedy_enabled: bool = True
     plan_remedy_extend_hours: int = 24
     plan_remedy_max_extends: int = 2
@@ -276,13 +221,21 @@ class Settings(BaseSettings):
     # Person Memory 两层结构：未压缩事实条目达到阈值后合并进主档
     person_memory_compact_threshold: int = 20
 
-    # World Engine
+    # World Engine & Simulation Plane
+    # 单机模式默认 API 进程内置运行后台任务；多副本部署时 API 副本设为 False，
+    # 由独立 worker 进程（python -m src.worker）统一承载仿真与维护任务。
+    run_background_workers: bool = True
+    simulation_shard_index: int = 0
+    simulation_shard_total: int = 1
+    system1_enabled: bool = True
+    action_duration_guard_enabled: bool = True
+
     world_tick_seconds: int = 30
     world_tick_minutes: float = 10.0
-    world_initial_time: str = ""  # 虚拟世界初始时间（ISO 格式，如 "2026-07-01T08:00:00"）；留空则使用当前现实日期 08:00
+    world_initial_time: str = ""
     world_weather_interval: int = 60
-    world_snapshot_interval: int = 10  # 每 N Tick 持久化差分事件到 world_events（降低以让前端事件时间线更快有数据）
-    world_full_snapshot_interval: int = 1000  # 每 N Tick 存一次完整快照到 world_snapshots（冷启动恢复）
+    world_snapshot_interval: int = 10
+    world_full_snapshot_interval: int = 1000
     character_tick_seconds: int = 30
     character_max_concurrent: int = 10
     character_lock_ttl_seconds: int = 30

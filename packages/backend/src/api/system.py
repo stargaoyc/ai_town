@@ -216,7 +216,7 @@ async def list_modules() -> dict[str, Any]:
             "name": "llm_client",
             "type": "core",
             "status": "running" if llm else "stopped",
-            "description": "LLM 客户端（LangChain 集成）",
+            "description": "LLM 统一网关（原生 AsyncOpenAI）",
         },
         {
             "name": "embedding_worker",

@@ -18,6 +18,7 @@ from structlog import get_logger
 
 from src.db.models import Relation
 from src.memory.episode_service import EpisodeService
+from src.modules.relation.graph import RelationGraph
 
 logger = get_logger(__name__)
 
@@ -89,42 +90,60 @@ class GroupActivityService:
         return written
 
     async def _boost_relations(self, participants: list[dict[str, Any]], redis: Any | None = None) -> None:
-        """两两关系 +2（上限 100），双向同步；缺失的关系行先按默认值创建
-
-        传入 redis 时启用每对每日一次限额：反复同场的临时聚会
-        不再机械累积好感，关系增长必须由对话质量驱动。
-        """
+        """两两关系 +2（上限 100），同步关系等级并在提供 Redis 时刷新缓存。"""
         ids = [p["id"] for p in participants]
+        now = datetime.now(UTC)
         for i in range(len(ids)):
             for j in range(i + 1, len(ids)):
                 a, b = UUID(ids[i]), UUID(ids[j])
                 for src, dst in ((a, b), (b, a)):
                     if redis is not None and not await self._acquire_pair_boost_budget(redis, src, dst):
-                        logger.debug(
-                            "group_activity_pair_boost_capped",
-                            src=str(src),
-                            dst=str(dst),
-                        )
+                        logger.debug("group_activity_pair_boost_capped", src=str(src), dst=str(dst))
                         continue
                     existing = await self.session.scalar(
                         select(Relation.strength).where(Relation.character_id == src, Relation.target_id == dst)
                     )
                     if existing is None:
-                        # 陌生角色因共同活动结识：默认强度 20 起步再叠加本次加成
+                        new_strength = min(100, 20 + _RELATION_BOOST)
+                        new_type = self._tier_for_strength(new_strength)
                         self.session.add(
                             Relation(
                                 character_id=src,
                                 target_id=dst,
-                                strength=20 + _RELATION_BOOST,
+                                strength=new_strength,
+                                relationship_type=new_type,
+                                last_interaction_at=now,
                             )
                         )
                     else:
+                        new_strength = min(100, int(existing) + _RELATION_BOOST)
+                        new_type = self._tier_for_strength(new_strength)
                         stmt = (
                             update(Relation)
                             .where(Relation.character_id == src, Relation.target_id == dst)
-                            .values(strength=func.least(100, Relation.strength + _RELATION_BOOST))
+                            .values(
+                                strength=new_strength,
+                                relationship_type=new_type,
+                                last_interaction_at=now,
+                            )
                         )
                         await self.session.execute(stmt)
+                    if redis is not None:
+                        rel_key = RelationGraph.RELATION_KEY.format(character_id=src, target_id=dst)
+                        await redis.hset(
+                            rel_key,
+                            mapping={
+                                "relationship_type": new_type,
+                                "strength": str(new_strength),
+                            },
+                        )
+
+    @staticmethod
+    def _tier_for_strength(strength: int) -> str:
+        for threshold, rel_type in RelationGraph.UPGRADE_THRESHOLDS:
+            if strength >= threshold:
+                return rel_type
+        return "stranger"
 
     @staticmethod
     async def _acquire_pair_boost_budget(redis: Any, src: UUID, dst: UUID) -> bool:

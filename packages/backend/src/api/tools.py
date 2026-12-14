@@ -221,7 +221,7 @@ async def toggle_tool_server(
     mapping = {t: "true" if enabled else "false" for t in ns_tools}
     if mapping:
         await redis.hset(TOOLS_ENABLED_KEY, mapping=mapping)  # type: ignore
-    # 立即失效进程内缓存，避免决策链路最长 5s 内仍读到旧开关状态（审查二轮 N8）
+    # 立即失效进程内缓存，使工具开关状态立刻生效
     invalidate_enabled_cache()
 
     logger.info(

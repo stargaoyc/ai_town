@@ -17,22 +17,43 @@ function ChatPage() {
   const userId = useAuthStore((s) => s.userId);
   const { data: messages, isLoading } = useMessages(characterId);
   const sendMutation = useSendMessage();
-  const { status: wsStatus, send: wsSend } = useChatSocket(characterId);
+  const [wsPending, setWsPending] = useState(false);
+  const [optimisticText, setOptimisticText] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const { status: wsStatus, send: wsSend } = useChatSocket(characterId, {
+    onError: (msg) => setErrorBanner(msg),
+    onSettled: () => {
+      setWsPending(false);
+      setOptimisticText(null);
+    },
+  });
   const [input, setInput] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
 
-  // 自动滚动到底部
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+  }, [messages, optimisticText]);
+
+  const isSending = wsPending || sendMutation.isPending;
 
   const handleSend = () => {
     const text = input.trim();
-    if (!text || !userId) return;
-    // 优先走 WebSocket（实时），回退到 REST
+    if (!text || !userId || isSending) return;
+    setErrorBanner(null);
+    // 优先走 WebSocket，WS 离线时允许平滑降级至 REST
     const sent = wsSend(text);
-    if (!sent) {
-      sendMutation.mutate({ characterId, userId, content: text });
+    if (sent) {
+      setWsPending(true);
+      setOptimisticText(text);
+    } else {
+      setOptimisticText(text);
+      sendMutation.mutate(
+        { characterId, userId, content: text },
+        {
+          onError: (err) => setErrorBanner(err instanceof Error ? err.message : "发送失败"),
+          onSettled: () => setOptimisticText(null),
+        },
+      );
     }
     setInput("");
   };
@@ -44,12 +65,10 @@ function ChatPage() {
     }
   };
 
-  // 按会话分组显示消息
   const allMessages = (messages?.data ?? []).slice().reverse();
 
   return (
     <div className="flex flex-col h-[calc(100vh-6rem)] animate-fade-in-up">
-      {/* 顶部栏 */}
       <div className="flex items-center gap-3 mb-4">
         <Link to="/characters" className="p-2 rounded-xl hover:bg-white/40 transition-colors">
           <ArrowLeft className="w-5 h-5 text-twilight-500" />
@@ -57,31 +76,36 @@ function ChatPage() {
         <div className="flex-1">
           <h1 className="text-lg font-semibold text-twilight-600">与角色对话</h1>
           <p className="text-xs text-twilight-400">
-            {wsStatus === "open" ? "已连接" : wsStatus === "connecting" ? "连接中..." : "未连接"}
+            {wsStatus === "open" ? "实时连接" : wsStatus === "connecting" ? "连接中（支持 HTTP 发送）" : "离线（将通过 HTTP 发送）"}
           </p>
         </div>
         <span
           className={`px-2 py-0.5 rounded-full text-xs font-medium border ${
             wsStatus === "open"
               ? "bg-green-100 text-green-600 border-green-200"
-              : "bg-gray-100 text-gray-400 border-gray-200"
+              : "bg-amber-50 text-amber-600 border-amber-200"
           }`}
         >
-          {wsStatus === "open" ? "在线" : "离线"}
+          {wsStatus === "open" ? "在线" : "降级"}
         </span>
       </div>
 
-      {/* 消息流 */}
+      {errorBanner && (
+        <div className="mb-3 px-4 py-2 rounded-xl bg-red-50/90 border border-red-200 text-xs text-red-600">
+          {errorBanner}
+        </div>
+      )}
+
       <GlassCard hover={false} className="flex-1 overflow-y-auto mb-4 p-4">
         {isLoading && <LoadingSpinner text="加载历史消息..." />}
-        {!isLoading && allMessages.length === 0 && (
+        {!isLoading && allMessages.length === 0 && !optimisticText && (
           <div className="flex flex-col items-center justify-center h-full text-twilight-400">
             <MessageCircle className="w-12 h-12 mb-3 opacity-40" />
             <p className="text-sm">开始和角色对话吧</p>
           </div>
         )}
         <div className="space-y-4">
-          {allMessages.map((m: any) => (
+          {allMessages.map((m) => (
             <motion.div
               key={m.id}
               initial={{ opacity: 0, y: 10 }}
@@ -121,13 +145,18 @@ function ChatPage() {
               </div>
             </motion.div>
           ))}
-          {sendMutation.isPending && (
+          {optimisticText && (
             <div className="flex gap-3 flex-row-reverse">
               <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 bg-gradient-to-br from-sky-soft-300 to-sky-soft-500 text-white">
                 <User className="w-4 h-4" />
               </div>
-              <div className="px-4 py-2.5 rounded-2xl text-sm bg-gradient-to-r from-sky-soft-300 to-sky-soft-400 text-white rounded-tr-md animate-pulse">
-                发送中...
+              <div className="max-w-[75%]">
+                <div className="px-4 py-2.5 rounded-2xl text-sm bg-gradient-to-r from-sky-soft-300 to-sky-soft-400 text-white rounded-tr-md opacity-85">
+                  {optimisticText}
+                </div>
+                <span className="text-[10px] text-twilight-300 mt-1 block px-1 animate-pulse">
+                  对方正在回复...
+                </span>
               </div>
             </div>
           )}
@@ -135,7 +164,6 @@ function ChatPage() {
         </div>
       </GlassCard>
 
-      {/* 输入区 */}
       <div className="flex gap-3 items-end">
         <textarea
           value={input}
@@ -147,7 +175,7 @@ function ChatPage() {
         />
         <button
           onClick={handleSend}
-          disabled={!input.trim() || wsStatus !== "open"}
+          disabled={!input.trim() || !userId || isSending}
           className="p-3 rounded-2xl bg-gradient-to-r from-sakura-400 to-sakura-500 text-white disabled:opacity-40 disabled:cursor-not-allowed hover:shadow-lg hover:shadow-sakura-400/30 transition-all"
         >
           <Send className="w-5 h-5" />

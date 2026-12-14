@@ -67,7 +67,7 @@ class PlanRepository(BaseRepository[Plan]):
         return list(result.scalars())
 
     async def get_active_short_term(self, character_id: UUID) -> list[Plan]:
-        """获取角色所有 active short_term 计划（供 R9 补救审查与膨胀控制）"""
+        """获取角色所有进行中的短期计划（按创建时间升序）。"""
         stmt = (
             select(Plan)
             .where(
@@ -81,7 +81,7 @@ class PlanRepository(BaseRepository[Plan]):
         return list(result.scalars())
 
     async def mark_expired(self, plan_id: UUID) -> None:
-        """将计划置 expired（R9：deadline 已过且不可补救 / 顺延超限 / 超膨胀上限）"""
+        """将超期或超限计划标记为 expired。"""
         stmt = update(Plan).where(Plan.id == plan_id).values(status="expired", updated_at=func.now())
         await self.session.execute(stmt)
         await self.session.flush()

@@ -52,11 +52,10 @@ async def _finalize_video(character_id: str, prompt: str, frames: int) -> None:
 
     async def _run() -> None:
         try:
-            # 后台任务同样受 tool_timeout 纪律约束（审查 LLM-02）：视频轮询
-            # 挂死时超时取消并记失败，不让后台任务无限占用。
+            # 异步视频生成耗时 1~10 分钟，使用独立的 media_video_timeout_seconds 防止被短时工具超时误杀
             url = await asyncio.wait_for(
                 llm.generate_video(prompt=prompt, num_frames=frames),
-                timeout=settings.tool_timeout_seconds if settings.tool_timeout_seconds > 0 else 900.0,
+                timeout=settings.media_video_timeout_seconds if settings.media_video_timeout_seconds > 0 else 900.0,
             )
         except Exception as exc:
             MEDIA_GENERATION_TOTAL.labels(tool="generate_video", outcome="failed").inc()
@@ -76,8 +75,7 @@ async def _finalize_video(character_id: str, prompt: str, frames: int) -> None:
         async with db.session() as session:
             from src.db.repositories import CharacterRepository, MemoryRepository
 
-            # 校验角色仍存在（审查 LLM-02）：后台回调可能晚于角色删除/下线，
-            # 此时写入记忆会因外键失败或产生孤儿记录；显式校验并跳过。
+            # 后台回调可能晚于角色删除，写记忆前确认角色仍在
             if await CharacterRepository(session).get_by_id(UUID(character_id)) is None:
                 logger.info("generate_video_bg_character_gone", character_id=character_id)
                 return

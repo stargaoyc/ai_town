@@ -43,8 +43,12 @@ def _engine(redis: FakeRedis | None = None) -> CharacterTickEngine:
     return engine
 
 
-def _context(*nearby: dict[str, Any]) -> dict[str, Any]:
-    return {"nearby_characters": list(nearby), "character": SimpleNamespace(name="小艾")}
+def _context(*nearby: dict[str, Any], social_energy: int = 60) -> dict[str, Any]:
+    return {
+        "nearby_characters": list(nearby),
+        "character": SimpleNamespace(name="小艾"),
+        "state": {"social_energy": social_energy},
+    }
 
 
 def _wait_decision() -> DecisionResult:
@@ -142,6 +146,20 @@ class TestStructuredEncounter:
 
         out = await engine._maybe_structured_encounter(
             _CID, _wait_decision(), _context(_idle("t1", "小传")), lost=_lost()
+        )
+
+        assert out.action == "wait"
+
+    async def test_low_social_energy_suppresses_encounter(self, monkeypatch: MonkeyPatch) -> None:
+        monkeypatch.setattr(settings, "social_encounter_enabled", True)
+        monkeypatch.setattr(settings, "social_encounter_probability", 1.0)
+        engine = _engine()
+
+        out = await engine._maybe_structured_encounter(
+            _CID,
+            _wait_decision(),
+            _context(_idle("t1", "小传"), social_energy=5),
+            lost=_lost(),
         )
 
         assert out.action == "wait"

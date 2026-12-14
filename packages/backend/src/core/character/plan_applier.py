@@ -24,8 +24,7 @@ logger = get_logger(__name__)
 _PLAN_TYPE_WHITELIST = frozenset({"long_term", "short_term", "daily"})
 _PLAN_CREATE_MAX_PER_DECISION = 3
 
-# 事件型计划关键词：一次性事件（看/去/见/参加/出发等），deadline 过了即不可补救
-# （画展不会改期）。任务型计划（准备/整理/练习）可顺延。R9 闭环补救判定依据。
+# 事件型计划关键词：一次性事件，deadline 过后直接过期不可顺延
 _EVENT_PLAN_KEYWORDS = frozenset(
     {
         "看",
@@ -44,9 +43,7 @@ _EVENT_PLAN_KEYWORDS = frozenset(
     }
 )
 
-# 任务型计划关键词：持续投入直到完成，deadline 过了可顺延（准备/整理/练习…）。
-# 判定优先级高于事件关键词——「准备明天看画的草稿」含"看"但本质是任务，
-# 若只按事件关键词匹配会被误判为事件型直接过期（R9 审查发现的误伤）。
+# 任务型计划关键词（优先级高于事件词）：持续投入型任务，deadline 过后可顺延
 _TASK_PLAN_KEYWORDS = frozenset(
     {
         "准备",
@@ -96,7 +93,7 @@ def _is_event_plan(title: str) -> bool:
 
 
 class PlanChangeApplier:
-    """计划变更应用器：planChanges / createPlanChanges 落库 + 自动对账 + 补救审查"""
+    """计划变更应用器：planChanges / createPlanChanges 落库、自动对账与超期补救。"""
 
     @staticmethod
     async def apply_changes(
@@ -264,17 +261,7 @@ class PlanChangeApplier:
         changes: list[dict[str, Any]],
         world_time: datetime | None = None,
     ) -> int:
-        """将 LLM 决策的 createPlanChanges 落库为角色新计划（层级体系 B3）
-
-        R9 防膨胀：创建前与现有 active 计划做相似去重——标题 bigram 重叠超阈值
-        **且 deadline 落在同一时间窗内** 才视为重复跳过。仅标题相似但 deadline
-        不同（改期 / 不同日期的同类安排，如「明天看画展」在世界时间推进后
-        重新生成）是合法新计划，不误伤。传 world_time 时，已过期的计划不参与
-        去重（将被 remedy 清理，不在同一时间窗内构成重复）。
-
-        Returns:
-            实际创建的计划数
-        """
+        """将 LLM 决策的新建计划落库；创建前按标题重叠度与 deadline 时间窗去重。"""
         created = 0
         existing = await plan_repo.get_active_plans(character_id, world_time=world_time)
         for fields in PlanChangeApplier.normalize_creates(changes):
@@ -326,27 +313,7 @@ class PlanChangeApplier:
         location: str | None,
         world_time: datetime,
     ) -> int:
-        """Action 执行后自动完成匹配计划（R9 闭环：行动→计划反馈）
-
-        LLM 决策可能忘记显式 complete；此处用「行动证据」启发式兜底：
-        计划标题与「reason+action+location」的字符二元组重叠达到阈值即视为
-        该行动完成了此计划 → 置 completed（progress=100）。
-        计划自带 reason（0025）时，行动 reason 与计划 reason 的标题级证据
-        一并纳入匹配（双方各自取 bigram 最高重叠）。
-
-        仅对 short_term / daily 生效；long_term 不会因单次行动被自动完成
-        （长期目标需 LLM 显式判定）。
-
-        Args:
-            plan_repo: 计划仓储
-            character_id: 角色 ID
-            decision: 本次决策（含 reason/action）
-            location: 行动发生地点
-            world_time: 当前世界时间（过滤已过期计划）
-
-        Returns:
-            完成的计划数
-        """
+        """Action 执行后按行动证据启发式完成匹配的事件型短期/当日计划。"""
         if not settings.plan_auto_complete_enabled:
             return 0
         # evidence 只用自然语言（reason + location）：action id 是工程标识符
@@ -389,18 +356,7 @@ class PlanChangeApplier:
         character_id: UUID,
         world_now: datetime,
     ) -> int:
-        """短期计划补救审查（R9 闭环：可补救→顺延，不可补救→过期，防膨胀）
-
-        deadline 已过的 active short_term 计划按可补救性区分处理：
-        - 事件型计划（看画展/车站见面等一次性事件）→ 不可补救 → expired
-        - 任务型计划（整理/准备/练习等）→ 可补救 → deadline 顺延 extend_hours
-          （同一条记录 UPDATE，不新增行——数量不增长）
-        - 顺延达 max_extends 次 → 强制 expired（防无限顺延）
-        - 该角色 active short_term 总数超上限 → 最旧计划强制 expired（硬防膨胀）
-
-        Returns:
-            处理条数（过期 + 顺延合计）
-        """
+        """短期计划超期处理：事件型直接过期，任务型按上限顺延，超出总量按 FIFO 淘汰。"""
         if not settings.plan_remedy_enabled:
             return 0
         plans = await plan_repo.get_active_short_term(character_id)

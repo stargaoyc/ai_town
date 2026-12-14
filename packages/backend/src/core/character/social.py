@@ -188,9 +188,7 @@ class SocialMixin:
 
         Args:
             lock_lost: 角色 Tick 锁的失锁信号
-            resource_lost: 跨角色资源锁的失锁信号（审查 §4.1.3 并发-03）。
-                两者任一置位即中止关系写入；此前资源锁续租失败只记日志，
-                调用方无从感知，锁易主后仍会写关系。
+            resource_lost: 跨角色资源锁的失锁信号，任一锁丢失即中止关系与记忆持久化。
         """
         lost = lock_lost if lock_lost is not None else asyncio.Event()
         resource_locks_lost = resource_lost if resource_lost is not None else asyncio.Event()
@@ -308,9 +306,13 @@ class SocialMixin:
                         break
                 if conversation_ended:
                     break
-            # 2. 硬上限：推进会话轮数（记录最后发言方），达到上限即结束
+            # 推进会话轮数、记录最后发言方并持久化本轮台词
             if not conversation_ended:
-                _conv, _ended = await conv_service.advance_turn(conv, speaker=str(character_id))
+                _conv, _ended = await conv_service.advance_turn(
+                    conv,
+                    speaker=str(character_id),
+                    line="\n".join(transcript_lines),
+                )
                 if _ended:
                     conversation_ended = True
         except Exception as e:
@@ -348,9 +350,7 @@ class SocialMixin:
                     strength_delta=strength_delta,
                 )
 
-        # H10 闸口：对话生成完成后、任何持久化写入前自查——多轮 LLM 往返期间
-        # 锁可能已被他实例接走，继续写关系/记忆即 double-tick；
-        # 对话文本照常返回，其后的 ActionRecord/Redis 写入由调用方失锁闸口拦截
+        # 持久化前校验锁仍有效，避免多轮 LLM 期间失锁导致跨实例重复写入
         if lost.is_set() or resource_locks_lost.is_set():
             logger.warning(
                 "chat_with_writes_skipped_lock_lost",
@@ -591,59 +591,92 @@ class SocialMixin:
         )
         return f"{names_text}在{location}聚会：{narrative}"
 
-    async def _handle_pending_conversations(self, character_id: UUID, context: dict[str, Any]) -> None:
-        """处理待回复的对话事件（交互第二步：B 在自己的 Tick 检测并回复）
-
-        当其他角色发起的对话需要本方回应时，在本 Tick 内用 B 自己的状态/记忆
-        生成回复，写入会话记录（不额外写记忆——会话记忆由发起方统一写入）。
-        """
+    async def _handle_pending_conversations(self, character_id: UUID, context: dict[str, Any]) -> int:
+        """处理其他角色发起且等待本角色回应的活跃会话，返回已回应会话数。"""
+        replied = 0
         try:
             from src.memory.social_conversation import SocialConversationService
 
             svc = SocialConversationService()
             pending = await svc.pending_for(str(character_id))
             if not pending:
-                return
+                return 0
             character = context["character"]
             world = context["world"]
+            state = context["state"]
+
             for conv in pending:
-                # 确定对方角色
                 target_id_str = conv.char_b if conv.char_a == str(character_id) else conv.char_a
                 try:
                     target_id = UUID(target_id_str)
                 except (ValueError, TypeError):
                     continue
+
                 async with db.session() as session:
-                    char_repo = CharacterRepository(session)
-                    target_data = await char_repo.get_character_with_state(target_id)
-                if target_data is None:
-                    continue
-                target_char, _ = target_data
-                # 用 B 自己的状态生成回复
-                state = context["state"]
+                    target_data = await CharacterRepository(session).get_character_with_state(target_id)
+                    if target_data is None:
+                        continue
+                    target_char, _ = target_data
+                    rel = await RelationGraph(session, self.redis).get_relation(character_id, target_id)
+
+                relationship_desc = rel.relationship_type if rel else "stranger"
+                rel_strength = rel.strength if rel else 20
+                existing_transcript = "\n".join(conv.transcript)
+
                 line = await self._generate_chat_turn(
                     speaker=character,
                     listener=target_char,
-                    relationship_desc="",
-                    rel_strength=0,
+                    relationship_desc=relationship_desc,
+                    rel_strength=rel_strength,
                     topic_hint=conv.topic,
                     state=state,
                     world=world,
-                    transcript="",
+                    transcript=existing_transcript,
                     shared_memory_block="",
                 )
-                if line is not None:
-                    # B 回复后更新 last_speaker 防重复触发
+                if line is None:
+                    continue
+
+                formatted_line = f"{character.name}: {line}"
+                soft_ended = await svc.soft_end_if_intended(conv, line)
+                if soft_ended:
+                    conv.transcript.append(formatted_line)
                     conv.last_speaker = str(character_id)
                     await svc._save(conv)
-                    logger.info(
-                        "pending_conversation_replied",
-                        character_id=str(character_id),
-                        target_id=target_id_str,
-                        conv_id=conv.id,
-                    )
+                else:
+                    await svc.advance_turn(conv, speaker=str(character_id), line=formatted_line)
+
+                # 将异步回应沉淀到双方记忆，保证对话连续可追溯
+                try:
+                    async with db.session() as mem_session:
+                        episode_service = EpisodeService(
+                            self.llm, MemoryRepository(mem_session), prompts=self.prompts
+                        )
+                        await episode_service.create_episode(
+                            character_id=character_id,
+                            content=f"在{conv.scene}回应了{target_char.name}：{line[:_CHAT_MEMORY_MAX_CHARS]}",
+                            location=conv.scene,
+                            importance=5,
+                            character_name=character.name,
+                            reason=conv.topic,
+                            mood=state.get("mood"),
+                            related_characters=[target_id],
+                            source_type="conversation",
+                        )
+                except Exception as mem_exc:
+                    logger.warning("pending_conversation_memory_failed", error=str(mem_exc))
+
+                replied += 1
+                logger.info(
+                    "pending_conversation_replied",
+                    character_id=str(character_id),
+                    target_id=target_id_str,
+                    conv_id=conv.id,
+                    turn_count=conv.turn_count,
+                )
         except Exception as e:
             logger.warning("pending_conversation_handle_failed", character_id=str(character_id), error=str(e))
+        return replied
 
     async def _maybe_proactive_share(
         self, character_id: UUID, decision: DecisionResult, context: dict[str, Any]

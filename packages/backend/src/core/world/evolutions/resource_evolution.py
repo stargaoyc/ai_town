@@ -26,18 +26,7 @@ _GOOD_FIELDS = ("base_inventory", "base_price", "consumption", "restock_to")
 
 
 def _load_goods_config(path: Path | None = None) -> dict[str, dict[str, Any]]:
-    """从 configs/resources.yaml 加载商品配置（L17b：真相源外置 + 启动校验）
-
-    Args:
-        path: 显式配置路径；缺省经 find_project_root 定位（测试注入用）
-
-    Returns:
-        {good_id: {base_inventory, base_price, consumption, restock_to}}
-
-    Raises:
-        FileNotFoundError: configs/resources.yaml 不存在（配置挂载缺失）
-        ValueError: 商品条目缺失必填字段或数值非法
-    """
+    """从 configs/resources.yaml 加载商品配置并执行结构校验。"""
     import yaml as _yaml
 
     config_path = path if path is not None else find_project_root() / "configs" / "resources.yaml"

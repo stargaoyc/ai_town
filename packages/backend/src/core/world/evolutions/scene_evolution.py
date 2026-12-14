@@ -2,9 +2,7 @@
 
 根据当前虚拟时间判断各场景是否开放，并基于在场角色数 / 容量计算拥挤度。
 状态存储于 Redis Hash: `world:state:scenes`（field: scene_id → JSON{open, crowded, visitors, capacity}）。
-
-场景元数据（开放时段/容量）单一真相源是 configs/scenes.yaml，经 SceneLoader 注入；
-本模块不维护场景副本（审查：硬编码副本曾与 yaml 脱节，导致拥挤度只覆盖部分场景）。
+场景静态配置唯一真相源为 configs/scenes.yaml，经 SceneLoader 注入。
 """
 
 from datetime import datetime
@@ -26,8 +24,7 @@ SCENES_KEY = "world:state:scenes"
 # 各场景在场角色数（scene_id → count），由 SceneLoader.record_movement 统一维护
 VISITORS_KEY = SceneLoader.VISITORS_KEY
 
-# 开放时间判断唯一实现收敛到 schema.is_open_hours（审查 P3 双实现收敛）；
-# 此处保留 is_open 名称以维持既有导入方与测试兼容
+# 开放时间判断统一委托 schema.is_open_hours
 is_open = is_open_hours
 
 
