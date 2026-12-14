@@ -80,8 +80,13 @@ function ConversationsPage() {
 
   // 过滤后的会话列表
   const filteredConversations = useMemo(() => {
+    const toMs = (raw?: string | null) => {
+      if (!raw) return 0;
+      const ms = new Date(raw).getTime();
+      return Number.isNaN(ms) ? 0 : ms;
+    };
     const sorted = [...conversations].sort(
-      (a, b) => new Date(b.last_message_at).getTime() - new Date(a.last_message_at).getTime(),
+      (a, b) => toMs(b.last_message_at) - toMs(a.last_message_at),
     );
     if (filter === "all") return sorted;
     if (filter === "qq") {

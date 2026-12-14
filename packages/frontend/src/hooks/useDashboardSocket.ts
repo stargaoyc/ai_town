@@ -9,8 +9,10 @@ type DashboardMessage = {
     world_time: string;
     weather: string;
     temperature: number | null;
+    day_phase?: string | null;
   };
   notifications_unread: number;
+  scene_counts?: Record<string, number>;
 };
 
 const MAX_RETRIES = 10;
@@ -31,6 +33,8 @@ export function useDashboardSocket() {
   const qcRef = useRef(queryClient);
   qcRef.current = queryClient;
   const lastUnreadRef = useRef<number | null>(null);
+  const lastSceneSigRef = useRef<string | null>(null);
+  const lastTickRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!isAuthenticated || !token) return;
@@ -71,6 +75,19 @@ export function useDashboardSocket() {
         qcRef.current.invalidateQueries({ queryKey: ["notifications"] });
       }
       lastUnreadRef.current = msg.notifications_unread;
+
+      // 世界推进或场景人数变化时，自动刷新 2D 地图与场景列表缓存
+      const sceneSig = msg.scene_counts
+        ? JSON.stringify(Object.entries(msg.scene_counts).sort(([a], [b]) => a.localeCompare(b)))
+        : "";
+      const tickChanged = lastTickRef.current !== null && lastTickRef.current !== msg.world.tick_id;
+      const scenesChanged = lastSceneSigRef.current !== null && lastSceneSigRef.current !== sceneSig;
+      if (tickChanged || scenesChanged) {
+        qcRef.current.invalidateQueries({ queryKey: ["townMap"] });
+        qcRef.current.invalidateQueries({ queryKey: ["scenes"] });
+      }
+      lastTickRef.current = msg.world.tick_id;
+      lastSceneSigRef.current = sceneSig;
     };
 
     const connect = () => {

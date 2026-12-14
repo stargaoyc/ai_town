@@ -1,6 +1,10 @@
 # AI Town — AI小镇陪伴智能体
 
-> 由 LLM 驱动的多智能体虚拟小镇。AI 角色拥有独立记忆、反思、规划与社交能力，在持续运行的虚拟世界中自主生活，并可主动通过 QQ 与你建立长期陪伴关系。
+<p align="center">
+  <strong>简体中文</strong> · <strong><a href="README_EN.md">English</a></strong>
+</p>
+
+> 由 LLM 驱动的多智能体虚拟小镇。AI 角色拥有独立记忆、反思、规划与社交能力，在持续运行的虚拟世界中自主生活，并可主动通过 Web 与 QQ 与你建立长期陪伴关系。
 
 核心理念：**不做"随叫随到的AI助手"，而是做一群有自己生活的"人"**。用户的每一次对话，都来自角色在小镇中真实经历的事件，而非临时生成的人设文本。角色不仅会在被 @ 时回复，还能读懂群聊上下文、主动找你聊天、把日常经历分享给你——你不在的时候，他们也在认真生活。
 
@@ -19,7 +23,8 @@
 | 零 Key 演示模式 | 设置 `LLM_MOCK_ENABLED=true` 即可免上游 API Key 本地启动并预览完整小镇闭环 |
 | 本地工具与 ReAct | 18 个进程内 async 工具（shop/knowledge/social/world/self_info/media），支持 Redis 动态开关与参数类型/范围/枚举校验 |
 | 全链路可观测 | OpenTelemetry 尾采样 + Langfuse + Prometheus + Grafana + Jaeger + Loki，内置离线架构基准评测脚本 `scripts/eval_architecture.py` |
-| 多端触达与主动分享 | 支持 Web Dashboard（实时 WS + REST 降级）、QQ（OneBot v11/v12 反向 WS），Redis Streams 至少一次语义 + 死信隔离 |
+| 多端触达、流式聊天与主动分享 | 支持 Web Dashboard（Token 级流式 WS + SSE 接口 `POST /messages/send/stream` + REST 降级）、QQ（OneBot v11/v12 反向 WS），Redis Streams 至少一次语义 + 死信隔离 |
+| 可交互 2D 小镇实时地图 | 内置 SVG 2D 小镇画布（`/map` + `GET /api/v1/town/map`），随昼夜与天气动态换肤，实时呈现 12 场景营业/拥挤状态、连通步行耗时、角色头像/心情/动作及快捷调度 |
 | Person Memory 与群体动力学 | 两层结构（append-only 事实条目 + 主档，pgvector 语义召回）、传闻传播、共同经历标记与临时群聚 |
 | 记忆生命周期治理 | 分级保留、压缩归档、向量语义去重、三表向量维度自动同步（含重置待重算标记）与 PG advisory lock 迁移协调 |
 | 安全与 RBAC | JWT 与 API Key 同源 RBAC、集中归属校验、Prompt 注入防护与出站过滤、反向代理真实 IP 限流 |

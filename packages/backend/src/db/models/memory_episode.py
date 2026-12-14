@@ -42,10 +42,9 @@ class MemoryEpisode(Base):
     - is_reflected: 是否已被反思消化，部分索引优化未反思查询
     - source_type: 来源类型（action/conversation/reflection）
 
-    检索策略（混合排序）：
+    检索策略（混合排序 + RRF 词汇重排）：
         recency = exp(-距今天数/30)
-        final_score = (sim_score * 0.6 + importance * 0.05) * (0.25 + 0.75 * recency)
-    详见 architecture.md §5.7
+        final_score = (sim_score * 0.6 + importance * 0.25) * (0.25 + 0.75 * recency)
     """
 
     __tablename__ = "memory_episodes"
@@ -64,8 +63,7 @@ class MemoryEpisode(Base):
     )
     importance: Mapped[int] = mapped_column(Integer, default=5, comment="重要性 1-10")
     timestamp: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default="now()", comment="发生时间")
-    # M2：归档行继承原事件 timestamp（仅展示/排序语义），保留期必须按
-    # created_at 计龄——按事件时间计龄会让旧积压压缩出的归档生来即到期
+    # 归档行继承原事件 timestamp（仅展示/排序语义），保留期按 created_at 计龄
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), server_default="now()", comment="入库时间（归档保留期计龄基准）"
     )
@@ -93,7 +91,7 @@ class MemoryEpisode(Base):
         Index("idx_mem_char_time", "character_id", "timestamp"),
         # 角色重要性排序
         Index("idx_mem_char_imp", "character_id", "importance"),
-        # M5：对齐 DDL 0002 的 GIN 索引（按相关角色查记忆），缺失会造成 ORM 元数据漂移
+        # GIN 索引（按相关角色查共同经历），与迁移 DDL 保持元数据同步
         Index("idx_mem_related", "related_characters", postgresql_using="gin"),
         # 部分索引：仅索引未反思的记忆，加速反思触发检查
         Index(

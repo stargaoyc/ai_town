@@ -43,9 +43,19 @@ function WorldPage() {
               <h3 className="font-semibold text-sakura-600 mb-4 flex items-center gap-2 text-lg">
                 <Globe className="w-5 h-5" /> 当前状态
               </h3>
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                <StatCard title="虚拟时间" value={world.world_time} icon="🕐" />
+              <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+                <StatCard
+                  title="虚拟时间"
+                  value={world.world_time ? world.world_time.replace("T", " ").slice(0, 16) : "—"}
+                  icon="🕐"
+                />
                 <StatCard title="天气" value={world.weather} icon="🌤️" color="twilight" />
+                <StatCard
+                  title="气温"
+                  value={world.temperature != null ? `${world.temperature}°C` : "—"}
+                  icon="🌡️"
+                  color="sakura"
+                />
                 <StatCard title="World Tick" value={`#${world.tick_id}`} icon="⏱️" color="sky" />
                 <StatCard title="活跃角色" value={world.active_characters} icon="👥" />
               </div>

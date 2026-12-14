@@ -81,16 +81,20 @@ class RuntimeConfig(BaseModel):
 
     @staticmethod
     def _apply_component(key: str, value: Any) -> None:
-        """将热更新配置应用至已构造组件。"""
+        """将热更新配置应用至已构造组件（兼容启动期单例尚未初始化场景）。"""
         from src.observability.logging import setup_logging
 
         if key == "log_level":
-            # setup_logging 以新级别重建 handlers，幂等
             setup_logging(log_level=value, log_format=settings.log_format)
         elif key == "llm_daily_budget_usd":
             from src.cost_control import get_budget_manager
+            from src.observability.metrics import LLM_DAILY_BUDGET_USD
 
-            budget = get_budget_manager()
+            LLM_DAILY_BUDGET_USD.set(float(value))
+            try:
+                budget = get_budget_manager()
+            except RuntimeError:
+                budget = None
             if budget is not None:
                 budget.daily_budget_usd = float(value)
         # character_max_concurrent：CharacterTickEngine._ensure_semaphore 每次 Tick
@@ -150,7 +154,21 @@ async def load_runtime_config(redis: Redis) -> RuntimeConfig:
     # 通过 Pydantic 校验；损坏的配置拒绝应用（保持 Settings 默认值运行），
     # 但不静默——error 级日志供告警规则抓取
     try:
-        _instance = RuntimeConfig.model_validate(overrides)
+        prev_overrides = _instance.to_overrides_dict() if _instance is not None else {}
+        new_instance = RuntimeConfig.model_validate(overrides)
+        # 若其他副本执行了 reset，将已移除的覆盖项恢复为 Settings 默认值并同步组件
+        removed_keys = [k for k in prev_overrides if k not in overrides]
+        if removed_keys:
+            try:
+                env_defaults = Settings()  # type: ignore[call-arg]
+                for key in removed_keys:
+                    default_val = getattr(env_defaults, key)
+                    setattr(settings, key, default_val)
+                    RuntimeConfig._apply_component(key, default_val)
+            except Exception as exc:
+                logger.warning("runtime_config_reset_sync_failed", keys=removed_keys, error=str(exc))
+
+        _instance = new_instance
         _instance.apply_to_settings(settings)
         logger.info(
             "runtime_config_loaded",
@@ -253,10 +271,11 @@ async def reset_runtime_config(
     overrides = new_config.to_overrides_dict()
     await redis.set(_CONFIG_OVERRIDES_KEY, json.dumps(overrides))
 
-    # 更新全局单例 + 恢复 settings 属性 + 广播其余副本刷新
+    # 更新全局单例 + 恢复 settings 属性与运行期组件 + 广播其余副本刷新
     global _instance
     _instance = new_config
     setattr(settings, key, default_val)
+    RuntimeConfig._apply_component(key, default_val)
     await _broadcast_config_updated(redis, [key])
 
     logger.info("runtime_config_reset", key=key, value=default_val)

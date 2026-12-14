@@ -46,7 +46,11 @@ def decode_state_value(key: str, value: bytes | str) -> Any:
     else:
         text = str(value)
     if key in _NUMERIC_KEYS:
-        return int(text)
+        try:
+            return int(float(text)) if text.strip() else 0
+        except ValueError:
+            logger.warning("state_decode_numeric_failed", key=key, raw=text[:200])
+            return 0
     if key in _COMPOSITE_KEYS:
         try:
             return json.loads(text)

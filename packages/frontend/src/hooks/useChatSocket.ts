@@ -5,6 +5,17 @@ import { queryKeys } from "@/lib/queries";
 
 export type ChatSocketStatus = "idle" | "connecting" | "open" | "closed";
 
+interface ReplyStartFrame {
+  type: "reply_start";
+  character_id: string;
+}
+
+interface ReplyDeltaFrame {
+  type: "reply_delta";
+  delta: string;
+  character_id: string;
+}
+
 interface ReplyFrame {
   type: "reply";
   content: string;
@@ -27,7 +38,13 @@ interface ErrorFrame {
   message: string;
 }
 
-type IncomingFrame = ReplyFrame | ShareFrame | ErrorFrame | { type: "connected"; character_id: string };
+type IncomingFrame =
+  | ReplyStartFrame
+  | ReplyDeltaFrame
+  | ReplyFrame
+  | ShareFrame
+  | ErrorFrame
+  | { type: "connected"; character_id: string };
 
 const MAX_RETRIES = 10;
 
@@ -36,12 +53,15 @@ export function useChatSocket(
   options?: {
     onError?: (message: string) => void;
     onSettled?: () => void;
+    onStreamStart?: () => void;
+    onStreamDelta?: (delta: string) => void;
   },
 ) {
   const queryClient = useQueryClient();
   const token = useAuthStore((s) => s.token);
   const userId = useAuthStore((s) => s.userId);
   const [status, setStatus] = useState<ChatSocketStatus>("idle");
+  const [streamingContent, setStreamingContent] = useState<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const qcRef = useRef(queryClient);
   qcRef.current = queryClient;
@@ -49,6 +69,7 @@ export function useChatSocket(
   optionsRef.current = options;
 
   useEffect(() => {
+    setStreamingContent(null);
     if (!characterId || !isAuthenticatedReady(token, userId)) {
       setStatus("idle");
       return;
@@ -82,13 +103,21 @@ export function useChatSocket(
       ws.onmessage = (event) => {
         try {
           const frame = JSON.parse(event.data as string) as IncomingFrame;
-          if (frame.type === "reply" || frame.type === "share") {
+          if (frame.type === "reply_start") {
+            setStreamingContent("");
+            optionsRef.current?.onStreamStart?.();
+          } else if (frame.type === "reply_delta") {
+            setStreamingContent((prev) => (prev ?? "") + frame.delta);
+            optionsRef.current?.onStreamDelta?.(frame.delta);
+          } else if (frame.type === "reply" || frame.type === "share") {
             qcRef.current.invalidateQueries({ queryKey: queryKeys.messages(characterId) });
             qcRef.current.invalidateQueries({ queryKey: queryKeys.conversations });
             if (frame.type === "reply") {
+              setStreamingContent(null);
               optionsRef.current?.onSettled?.();
             }
           } else if (frame.type === "error") {
+            setStreamingContent(null);
             optionsRef.current?.onError?.(frame.message);
             optionsRef.current?.onSettled?.();
           }
@@ -100,6 +129,7 @@ export function useChatSocket(
       ws.onclose = () => {
         if (disposed) return;
         setStatus("closed");
+        setStreamingContent(null);
         if (retryCount < MAX_RETRIES) {
           const delay = Math.min(1000 * 2 ** retryCount, 30000);
           retryCount += 1;
@@ -128,7 +158,7 @@ export function useChatSocket(
     return true;
   };
 
-  return { status, send };
+  return { status, send, streamingContent };
 }
 
 function isAuthenticatedReady(token: string | null, userId: string | null): boolean {

@@ -52,7 +52,7 @@ class FakeRedis:
 
     eval 不执行 Lua，而是按脚本常量分派到等价的 Python 实现——
     预算的预留/结算/释放依赖 Lua 的原子性，测试替身只需还原其语义，
-    真实原子性由 Redis 本身保证（审查 §4.8.2）。
+    真实原子性由 Redis 本身保证。
     """
 
     def __init__(self) -> None:

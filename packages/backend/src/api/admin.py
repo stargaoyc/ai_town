@@ -81,7 +81,7 @@ _env_defaults: Settings | None = None
 
 
 def _get_env_defaults() -> Settings:
-    """环境默认值单例（C-3：避免每次请求重新解析 .env）"""
+    """环境默认值单例（避免每次请求重新解析 .env）。"""
     global _env_defaults
     if _env_defaults is None:
         _env_defaults = Settings()  # type: ignore[call-arg]
@@ -108,6 +108,32 @@ async def force_tick(
     """
     character_engine = get_character_engine()
     if not character_engine:
+        # API-only 拆分部署：先校验 UUID，再经 Redis Pub/Sub 派发至对应分片 Worker 执行
+        if not settings.run_background_workers:
+            if character_id:
+                try:
+                    UUID(character_id)
+                except ValueError:
+                    raise HTTPException(status_code=400, detail="Invalid UUID format") from None
+            redis = get_redis()
+            if redis is None:
+                raise HTTPException(status_code=503, detail="Redis not connected")
+            from src.messaging.event_subscriber import CHANNEL_ADMIN_COMMAND
+            from src.runtime import RUNTIME_INSTANCE_ID
+
+            payload = json.dumps(
+                {
+                    "command": "character.tick",
+                    "character_id": character_id,
+                    "origin": RUNTIME_INSTANCE_ID,
+                }
+            )
+            await redis.publish(CHANNEL_ADMIN_COMMAND, payload)
+            return {
+                "message": "Character tick command dispatched to worker shards",
+                "dispatched": True,
+                "character_id": character_id,
+            }
         raise HTTPException(
             status_code=503,
             detail="Character engine not initialized or unavailable",

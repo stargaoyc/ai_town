@@ -89,11 +89,11 @@ function CharacterDetailPage() {
     (a, b) => messageTimestampMs(a) - messageTimestampMs(b),
   );
 
-  // 依赖最后一条消息 id 而非长度：加载更多会改变长度但不应把视口拽到底部
+  // 依赖最后一条消息 id 或流式文本变化：加载更多历史不会误拉到底部
   const lastMessageId = allMessages[allMessages.length - 1]?.id;
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [lastMessageId]);
+  }, [lastMessageId, chat.streamingContent]);
 
   useEffect(() => {
     if (messageLimit > 20) {
@@ -357,6 +357,12 @@ function CharacterDetailPage() {
                 </motion.div>
               );
             })}
+            {chat.streamingContent !== null && (
+              <div className="p-3 rounded-2xl text-sm bg-gradient-to-r from-sky-soft-100 to-sky-soft-200/60 text-sky-soft-700 mr-8 rounded-tl-sm border border-sky-soft-200/60">
+                {chat.streamingContent || <span className="text-twilight-300">正在输入……</span>}
+                <span className="inline-block w-1.5 h-3.5 ml-0.5 align-middle bg-sakura-400 animate-pulse rounded-sm" />
+              </div>
+            )}
             <div ref={messagesEndRef} />
           </div>
           <div className="flex gap-2">

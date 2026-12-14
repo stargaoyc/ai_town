@@ -58,17 +58,20 @@ class WeatherEvolution(WorldEvolution):
         existing = await redis.hgetall(WEATHER_KEY)
         if not existing:
             weather = "sunny"
+            season = "spring"
+            temp = self._temperature(season, weather)
             await self.hset_json(
                 redis,
                 WEATHER_KEY,
                 {
                     "weather": weather,
-                    "season": "spring",
+                    "season": season,
+                    "temperature": temp,
                     "impact": WEATHER_IMPACT[weather],
                     "last_updated_tick": 0,
                 },
             )
-            logger.info("weather_evolution_initialized", weather=weather)
+            logger.info("weather_evolution_initialized", weather=weather, temperature=temp)
 
     async def evolve(self, redis: Redis, tick_id: int, world_state: dict[str, Any]) -> dict[str, Any]:
         """按间隔更新或保持当前天气"""
@@ -77,8 +80,14 @@ class WeatherEvolution(WorldEvolution):
 
         last_updated = state.get("last_updated_tick", 0) if state else 0
         current_weather = state.get("weather", "sunny") if state else "sunny"
+        current_season = str(state.get("season", "spring")) if state else "spring"
         current_impact = (
             state.get("impact", WEATHER_IMPACT[current_weather]) if state else WEATHER_IMPACT[current_weather]
+        )
+        current_temp = (
+            int(state["temperature"])
+            if state and state.get("temperature") is not None
+            else self._temperature(current_season, current_weather)
         )
 
         # 是否到达更新时机（首次或间隔满足）
@@ -88,9 +97,11 @@ class WeatherEvolution(WorldEvolution):
             season = await self._current_season(redis, world_state)
             weather = self._pick_weather(season)
             impact = WEATHER_IMPACT[weather]
+            temperature = self._temperature(season, weather)
             new_state = {
                 "weather": weather,
                 "season": season,
+                "temperature": temperature,
                 "impact": impact,
                 "last_updated_tick": tick_id,
             }
@@ -101,17 +112,19 @@ class WeatherEvolution(WorldEvolution):
                 tick_id=tick_id,
                 weather=weather,
                 season=season,
+                temperature=temperature,
                 impact=impact,
             )
             return {
                 "weather": weather,
-                "temperature": self._temperature(season, weather),
+                "temperature": temperature,
                 "weather_impact": impact,
             }
 
-        # 未到更新时机，保持当前天气
+        # 未到更新时机，保持当前天气与温度
         return {
             "weather": current_weather,
+            "temperature": current_temp,
             "weather_impact": current_impact,
         }
 

@@ -114,12 +114,7 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         return list(result.scalars())
 
     async def count_unreflected(self, character_id: UUID) -> int:
-        """统计角色未反思记忆数（ORM，利用 idx_mem_unreflected 部分索引）
-
-         H2：必须与 fetch_unreflected 同口径排除 is_duplicate——
-        mark_duplicate 此前不清 is_reflected，改写式重复会永久滞留在
-        「未反思」计数里，一旦 ≥20 反思每个 Tick 都会触发。
-        """
+        """统计角色未反思且非重复的记忆数（利用 idx_mem_unreflected 部分索引）。"""
         stmt = (
             select(func.count())
             .select_from(MemoryEpisode)

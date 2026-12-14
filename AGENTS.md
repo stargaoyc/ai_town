@@ -114,7 +114,7 @@
 
 | 包 | 路径 | 包管理 | 说明 |
 |----|------|--------|------|
-| 后端 | `packages/backend/` | uv (Python 3.13+) | FastAPI + LangChain + SQLAlchemy + Redis |
+| 后端 | `packages/backend/` | uv (Python 3.13+) | FastAPI + 原生 AsyncOpenAI + SQLAlchemy + PG 18 + Redis 8 |
 | 前端 | `packages/frontend/` | pnpm | React 19 + TanStack Router + Vite |
 
 ### 3.2 各包职责
@@ -159,13 +159,13 @@
 
 | 数据 | 真相源 | 说明 |
 |------|--------|------|
-| **角色实时状态** | **Redis** `char:{id}:state` | 唯一真相源，PG 仅镜像 |
-| **世界实时状态** | **Redis** `world:state` | 唯一真相源，PG 仅快照 |
-| 角色档案 | PG `characters` 表 | 静态身份信息 |
-| 行为历史 | PG `action_records` 表 | 不可变事实记录 |
-| 记忆事实 | PG `memory_episodes` + pgvector | 不可变经历事件 |
+| **角色状态与档案** | **PostgreSQL** `characters` / `character_states` | 单一事实真相源，Redis `char:{id}:state` 仅作低延迟热缓存（单向 `pg_to_redis` 投影自愈） |
+| **世界状态与快照** | **PostgreSQL** `world_snapshots` / `world_events` + Redis `world:state` | Leader 推进热态与差分事件，支持冷启动快照恢复 |
+| **跨进程领域事件** | **PostgreSQL** `outbox_events` | 与业务状态同事务写入，由 `OutboxRelay` 投递至 Redis Streams / Pub/Sub |
+| 行为历史 | PG `action_records` 表 | 不可变事实记录（月度 RANGE 分区） |
+| 记忆事实 | PG `memory_episodes` + pgvector (`halfvec`) | 不可变经历事件（16 HASH 分区 + HNSW + Hybrid RRF） |
 
-> **Redis 是实时状态真相源，PG 保存历史与可追溯记录。** Action 执行时先写 PG 事务，再写 Redis（事务提交后），失败时由 PG 镜像回灌。
+> **PostgreSQL 18 是单一事实真相源，Redis 严格收敛为热缓存、O(1) 社交索引、Lua 原子熔断/配额/限流与跨进程事件总线**（详见 [RFC-0001](docs/rfc/0001-event-driven-actor-architecture.md) 与 [RFC-0002](docs/rfc/0002-architecture-closure-and-flagship-polish.md)）。Action 执行时先在 PG 单事务内落库状态、行为、记忆与 Outbox 事件，再经 fencing 写入刷新 Redis 热缓存。
 
 ### 4.2 Action 约定
 
@@ -197,9 +197,7 @@ API 层 → Service 层 → Core 层 → Infrastructure 层 → Cross-cutting �
 - 禁止跨层调用（如 Infrastructure 直接调 API）
 - 禁止在 Repository 里写业务规则
 
-> 现状说明：通用 Service 层尚未完全落地——目前仅 `MessageService`（messaging）
-> 是完整的 Service 层组件，其余 API 路由直接查询 Repository。新增业务逻辑时
-> 应优先沉淀为 Service，不要继续在路由函数内堆积（审查 §三）。
+> 服务层已落地 `CharacterService`、`WorldService`、`MemoryService`、`ActionService` 与 `MessageService`。新增业务逻辑时应优先沉淀至对应 Service，避免在 API 路由函数内堆积编排逻辑。
 
 详见 [docs/rules/domain-design-style.md §三](docs/rules/domain-design-style.md#三分层落点)。
 

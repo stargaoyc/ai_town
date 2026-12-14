@@ -245,12 +245,6 @@ class Settings(BaseSettings):
     character_max_concurrent: int = 10
     character_lock_ttl_seconds: int = 30
 
-    # 独处动作恢复社交能量：休息/睡觉/读书等独处活动列表，
-    # 执行时恢复 social_energy（上限 100），防资源永久为 0
-    solo_recovery_actions: frozenset[str] = frozenset({"relax", "sleep", "read_book"})
-    # 单次独处动作恢复的社交能量值
-    solo_recovery_social_energy_boost: int = 10
-
     # Tools / ReAct 工具调用
     # 单次工具执行超时（秒）：0 = 禁用超时。默认 60s 兜底——挂死工具（如外部 API
     # 无响应）若任其执行会占死角色 Tick 的信号量槽位与分布式锁；工具均为本地

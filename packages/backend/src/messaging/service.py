@@ -23,6 +23,7 @@ import json
 import random
 import re
 import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -71,6 +72,74 @@ DEFAULT_ERROR_REPLY = "（角色陷入了沉思，未能给出回复，请稍后
 # 直接把 raw JSON/blob 原文透传给用户会暴露工程噪音，改用固定歉意文案；
 # 原始输出记 warning 日志供排查
 REPLY_EXTRACTION_FALLBACK = "（未能完全理解，换个说法试试）"
+
+
+class JsonFieldStreamExtractor:
+    """增量提取流式 JSON 中指定字符串字段的纯文本增量。
+
+    用于从 chat.yaml 约定的 `{"response": "...", "emotion": "...", "action": "..."}`
+    原始 token 流中实时剥离 JSON 骨架，仅吐出人类可读的回复正文增量。
+    """
+
+    def __init__(self, field: str = "response") -> None:
+        self._field_pattern = re.compile(rf'"{re.escape(field)}"\s*[:：]\s*"')
+        self._header_buf = ""
+        self._state: str = "seeking"  # seeking | reading | done
+        self._escape = False
+        self._unicode_buf: str | None = None
+
+    def feed(self, chunk: str) -> str:
+        """喂入一段原始 token，返回本段解码出的纯文本增量（无新增则返回空串）。"""
+        if not chunk or self._state == "done":
+            return ""
+
+        if self._state == "seeking":
+            self._header_buf += chunk
+            match = self._field_pattern.search(self._header_buf)
+            if match is None:
+                return ""
+            self._state = "reading"
+            remainder = self._header_buf[match.end() :]
+            self._header_buf = ""
+            return self._consume_value(remainder)
+
+        return self._consume_value(chunk)
+
+    def _consume_value(self, text: str) -> str:
+        out: list[str] = []
+        for ch in text:
+            if self._state == "done":
+                break
+            if self._unicode_buf is not None:
+                self._unicode_buf += ch
+                if len(self._unicode_buf) == 4:
+                    try:
+                        out.append(chr(int(self._unicode_buf, 16)))
+                    except ValueError:
+                        out.append("\\u" + self._unicode_buf)
+                    self._unicode_buf = None
+                continue
+            if self._escape:
+                self._escape = False
+                if ch == "n":
+                    out.append("\n")
+                elif ch == "r":
+                    out.append("\r")
+                elif ch == "t":
+                    out.append("\t")
+                elif ch == "u":
+                    self._unicode_buf = ""
+                else:
+                    out.append(ch)
+                continue
+            if ch == "\\":
+                self._escape = True
+                continue
+            if ch == '"':
+                self._state = "done"
+                break
+            out.append(ch)
+        return "".join(out)
 
 # 出站回复泄露过滤：剥离内部 UUID、字段名或残留 JSON 键
 _OUTBOUND_LEAK_PATTERNS: tuple[tuple[str, str], ...] = (
@@ -338,6 +407,7 @@ class MessageService:
         platform: str,
         content: str,
         group_context: list[dict[str, str]] | None = None,
+        on_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         """处理用户消息的完整流程
 
@@ -463,6 +533,7 @@ class MessageService:
                 context=context,
                 history=history,
                 user_message=content,
+                on_delta=on_delta,
             )
         finally:
             clear_cost_scope()
@@ -764,7 +835,12 @@ class MessageService:
                     # 语义检索优先：以「角色当前处境 + 用户当前话题」为查询线索
                     query = f"{character_name}最近在{location}的经历，{mood}，{query_hint}，相关往事与最近发生的事"
                     query_vec = await self.llm.embed(query)
-                    memories = await mem_repo.search_hybrid(character_id=character_id, query_vec=query_vec, top_k=12)
+                    memories = await mem_repo.search_hybrid(
+                        character_id=character_id,
+                        query_vec=query_vec,
+                        top_k=12,
+                        query_text=query,
+                    )
                 except Exception as e:
                     logger.warning(
                         "chat_recent_memory_semantic_failed_continue",
@@ -814,6 +890,7 @@ class MessageService:
                     error=str(e),
                 )
 
+            world: dict[str, Any] = {}
             try:
                 world = await self._read_world_state()
                 current_tick = int(str(world.get("tick_id", "0")) or 0)
@@ -865,20 +942,9 @@ class MessageService:
         context: dict[str, Any],
         history: list[Message],
         user_message: str,
+        on_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> tuple[str, int, float, str | None]:
-        """调用 LLM 生成角色回复
-
-        Args:
-            character: 角色档案
-            context: chat.yaml 模板参数字典（由 _build_context 返回）
-            history: 对话历史
-            user_message: 用户消息
-
-        Returns:
-            (reply_text, tokens, cost, error)
-            - error 非 None 时 reply_text 为默认错误回复
-        """
-        # 构造历史文本（最近 N 条）
+        """调用 LLM 生成角色回复（提供 `on_delta` 时启用 Token 级流式输出）。"""
         history_text = "\n".join(
             [
                 f"{'用户' if m.sender == 'user' else character.name}: {m.content}"
@@ -888,9 +954,7 @@ class MessageService:
         )
 
         try:
-            # 构建安全 prompt（用户消息用分隔符包裹，防止角色覆盖）
             safe_user_message = _prompt_guard.wrap_user_message(user_message)
-            # 渲染 SystemMessage（安全底线+硬约束，优先级最高）
             system_prompt: str | None = None
             if self.prompts.has_system("chat"):
                 system_prompt = self.prompts.render_system("chat", **context)
@@ -901,15 +965,24 @@ class MessageService:
                 user_message=safe_user_message,
             )
 
-            response, usage = await self.llm.chat_with_usage(prompt, system_prompt=system_prompt)
+            if on_delta is not None and hasattr(self.llm, "chat_stream_with_usage"):
+                extractor = JsonFieldStreamExtractor("response")
 
-            # chat.yaml 要求 LLM 输出 JSON：{"response", "emotion", "action"}
-            # 这里容错解析：优先提取 JSON 中的 response 字段；解析失败则直接使用原文
+                async def _on_raw_chunk(raw_chunk: str) -> None:
+                    delta = extractor.feed(raw_chunk)
+                    if delta:
+                        await on_delta(delta)
+
+                response, usage = await self.llm.chat_stream_with_usage(
+                    prompt,
+                    system_prompt=system_prompt,
+                    on_chunk=_on_raw_chunk,
+                )
+            else:
+                response, usage = await self.llm.chat_with_usage(prompt, system_prompt=system_prompt)
+
             reply_text = self._extract_chat_response(response)
-            # 出站过滤：剥离内部标识泄露（安全-05）
             reply_text = _filter_outbound_reply(reply_text)
-
-            # 持久化真实 token 用量（A-7：预算/持久化/指标单轨，杜绝估算值）
             return reply_text, usage.total_tokens, usage.cost, None
 
         except Exception as e:

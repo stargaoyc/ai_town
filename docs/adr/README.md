@@ -8,6 +8,6 @@ Proposed / Accepted / Superseded by NNNN。
 
 | 编号 | 标题 | 状态 | 日期 |
 |------|------|------|------|
-| [0001](0001-redis-as-source-of-truth.md) | Redis 作为实时状态真相源，PG 作为镜像 | Accepted | 2026-08-23 |
+| [0001](0001-redis-as-source-of-truth.md) | Redis 作为实时状态真相源，PG 作为镜像 | Superseded by [RFC-0001](../rfc/0001-event-driven-actor-architecture.md) | 2026-08-23 |
 | [0002](0002-prompt-externalization-fail-fast.md) | Prompt 全量外置 YAML，缺失即启动失败 | Accepted | 2026-08-23 |
 | [0003](0003-multi-model-fallback-cooldown.md) | 多模型源按序切换 + 失败冷却 | Accepted | 2026-08-23 |

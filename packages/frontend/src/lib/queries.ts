@@ -13,6 +13,7 @@ export const queryKeys = {
   health: ["health"] as const,
   world: ["world"] as const,
   scenes: ["scenes"] as const,
+  townMap: ["townMap"] as const,
   adminStatus: ["adminStatus"] as const,
   config: ["config"] as const,
   modules: ["modules"] as const,
@@ -117,6 +118,25 @@ export function useMessages(characterId: string, limit = 20) {
 }
 export function useScenes() {
   return useQuery({ queryKey: queryKeys.scenes, queryFn: api.getScenes });
+}
+export function useTownMap() {
+  return useQuery({
+    queryKey: queryKeys.townMap,
+    queryFn: api.getTownMap,
+    refetchInterval: 30000, // /ws/dashboard 推送变化时自动 invalidate，此处为断连兜底
+  });
+}
+export function useMoveCharacter() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ characterId, toScene }: { characterId: string; toScene: string }) =>
+      api.moveCharacter(characterId, toScene),
+    onSuccess: (_data, vars) => {
+      qc.invalidateQueries({ queryKey: queryKeys.townMap });
+      qc.invalidateQueries({ queryKey: queryKeys.scenes });
+      qc.invalidateQueries({ queryKey: queryKeys.character(vars.characterId) });
+    },
+  });
 }
 export function useAdminStatus() {
   return useQuery({

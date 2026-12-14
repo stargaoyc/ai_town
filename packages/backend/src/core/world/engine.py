@@ -29,6 +29,7 @@ from redis.asyncio import Redis
 from structlog import get_logger
 
 from src.config import settings
+from src.core.clock import parse_world_time
 from src.core.locks import release_lock, renew_lock
 from src.core.world.evolutions import default_evolutions
 from src.db.models import WorldEvent, WorldSnapshot
@@ -219,8 +220,7 @@ class WorldEngine:
         except Exception as e:
             logger.warning("world_events_baseline_restore_failed", error=str(e))
 
-        # 演化器初始化钩子（P-8：setup 此前从未被调用，演化器靠 evolve 内
-        # fallback 碰巧工作）。单个 setup 失败不阻断启动——evolve 的 fallback 仍在
+        # 执行各演化器初始化钩子，单个失败不阻断启动
         for evolution in self.evolutions:
             try:
                 await evolution.setup(self.redis)
@@ -353,10 +353,8 @@ class WorldEngine:
                 logger.error("tick_loop_error", error=str(e), exc_info=True)
 
     async def execute_tick(self) -> None:
-        """公开入口：执行一次 World Tick（管理接口 force_world_tick 使用）
-
-        调用方必须先确认本实例持有 Leader 锁（is_leader）。
-        """
+        """公开入口：推进并执行一次 World Tick（管理接口与远程指令共用）。"""
+        self.tick_id += 1
         await self._execute_tick()
 
     async def _is_still_leader(self) -> bool:
@@ -405,8 +403,27 @@ class WorldEngine:
                     result = await evolution.evolve(self.redis, self.tick_id, world_state)
                     updates[evolution.name] = result
 
-                    # 合并到 world_state（供后续 Evolution 使用）
+                    # 合并到 world_state，同时同步嵌套维度结构，避免下游读到上一 Tick 的旧嵌套快照
                     world_state.update(result)
+                    if "world_time" in result:
+                        time_bucket = world_state.get("time")
+                        if not isinstance(time_bucket, dict):
+                            time_bucket = {}
+                            world_state["time"] = time_bucket
+                        time_bucket["world_time"] = result["world_time"]
+                        if "day_phase" in result:
+                            time_bucket["day_phase"] = result["day_phase"]
+                        if "season" in result:
+                            time_bucket["season"] = result["season"]
+                        time_bucket["tick_id"] = self.tick_id
+                    if "locations" in result and isinstance(result["locations"], dict):
+                        world_state["scenes"] = result["locations"]
+                    if "active_events" in result and isinstance(result["active_events"], list):
+                        world_state["events"] = {
+                            str(ev["id"]): ev
+                            for ev in result["active_events"]
+                            if isinstance(ev, dict) and ev.get("id")
+                        }
 
                     logger.debug(
                         "evolution_completed",
@@ -497,25 +514,41 @@ class WorldEngine:
         Args:
             state: 世界状态字典
         """
-        # 主哈希存储摘要
-        time_state = state.get("time", {})
-        # weather 字段可能是 dict 或字符串
+        # 主哈希存储摘要（优先使用本 Tick 扁平演化结果，去除历史 JSON 引号）
+        time_state = state.get("time", {}) if isinstance(state.get("time"), dict) else {}
+        raw_world_time = state.get("world_time") or time_state.get("world_time", "")
+        world_time_text = str(raw_world_time or "")
+        if world_time_text.startswith('"'):
+            try:
+                decoded = json.loads(world_time_text)
+                if isinstance(decoded, str):
+                    world_time_text = decoded
+            except (json.JSONDecodeError, TypeError):
+                pass
+
         weather_raw = state.get("weather", "sunny")
+        temperature = state.get("temperature")
         if isinstance(weather_raw, dict):
             weather = str(weather_raw.get("weather", "sunny"))
-            temperature = weather_raw.get("temperature")
+            if temperature is None:
+                temperature = weather_raw.get("temperature")
         else:
             weather = str(weather_raw) if weather_raw else "sunny"
-            temperature = None
 
         mapping: dict[str, str] = {
             "tick_id": str(self.tick_id),
-            "world_time": str(time_state.get("world_time", "")),
+            "world_time": world_time_text,
             "weather": weather,
             "updated_at": datetime.now(UTC).isoformat(),
         }
         if temperature is not None:
             mapping["temperature"] = str(temperature)
+        day_phase = state.get("day_phase") or time_state.get("day_phase")
+        if day_phase:
+            mapping["day_phase"] = str(day_phase).strip('"')
+        season = state.get("season") or time_state.get("season")
+        if season:
+            mapping["season"] = str(season).strip('"')
 
         # CAS 原子写——纪元不匹配（本 leader 已被接管）时写入被拒绝，
         # 视同失锁，交由 _leader_loop 的续租失败路径完成状态收敛
@@ -590,14 +623,11 @@ class WorldEngine:
             resources_state = world_state.get("resources", {})
             events_state = world_state.get("events", {})
 
-            # 解析虚拟时间
-            world_time_str = str(time_state.get("world_time", ""))
-            world_time = None
-            if world_time_str:
-                try:
-                    world_time = datetime.fromisoformat(world_time_str)
-                except (ValueError, TypeError):
-                    pass
+            # 解析虚拟时间（兼容 ISO 与历史 JSON 引号包裹，补齐时区）
+            raw_time = world_state.get("world_time") or (
+                time_state.get("world_time") if isinstance(time_state, dict) else ""
+            )
+            world_time = parse_world_time(raw_time)
 
             snapshot = WorldSnapshot(
                 tick_id=self.tick_id,

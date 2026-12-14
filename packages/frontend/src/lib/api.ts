@@ -22,6 +22,7 @@ import type {
   ReflectionEntry,
   RelationEntry,
   Scene,
+  TownMapData,
   ShareEntry,
   SnapshotEntry,
   StateHistoryEntry,
@@ -97,7 +98,7 @@ export const api = {
   sendMessage: (characterId: string, userId: string, content: string) =>
     request<{
       data: {
-        conversation_id: string;
+        conversation_id: string | null;
         message_id: string | null;
         content: string;
         tokens: number | null;
@@ -121,6 +122,12 @@ export const api = {
 
   getScenes: () => request<{ data: Scene[] }>("/town/scenes"),
   getScene: (id: string) => request<Scene>(`/town/scenes/${id}`),
+  getTownMap: () => request<TownMapData>("/town/map"),
+  moveCharacter: (characterId: string, toScene: string) =>
+    request<{ success: boolean; from: string; to: string; duration_minutes: number; path: string[] }>(
+      `/characters/${characterId}/move?to_scene=${encodeURIComponent(toScene)}`,
+      { method: "POST" },
+    ),
 
   // ===== 扩展 API（新功能） =====
 
@@ -370,6 +377,7 @@ export type {
   Conversation,
   AdminStatus,
   Scene,
+  TownMapData,
   StateHistoryEntry,
   WorldEventEntry,
   ReflectionEntry,

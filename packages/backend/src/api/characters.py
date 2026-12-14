@@ -17,6 +17,7 @@ from structlog import get_logger
 
 from src.auth.rbac import PrincipalWithRole, is_privileged, require_role
 from src.core.clock import world_hour as _clock_world_hour
+from src.core.clock import world_time_from_state as _world_time_from_state
 from src.db.models import Character, CharacterState, CharacterStateHistory
 from src.db.repositories import (
     ActionRepository,
@@ -164,9 +165,18 @@ async def get_plans(character_id: str) -> dict[str, Any]:
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid UUID format") from None
 
+    world_now: datetime | None = None
+    redis = get_redis()
+    if redis is not None:
+        try:
+            world_state = await redis.hgetall("world:state")
+            world_now = _world_time_from_state(world_state)
+        except Exception:
+            world_now = None
+
     async with db.session() as session:
         repo = PlanRepository(session)
-        plans = await repo.get_active_plans(cid)
+        plans = await repo.get_active_plans(cid, world_time=world_now)
 
     return {
         "data": [
@@ -627,7 +637,7 @@ async def get_character_messages(
     """
     privileged = is_privileged(user)
     auth_user_id = user["user_id"]
-    limit = min(max(limit, 1), 200)
+    limit = min(max(limit, 1), 500)
 
     def _msg_sort_key(msg: Any) -> datetime:
         ts = getattr(msg, "created_at", None)

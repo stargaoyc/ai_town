@@ -31,6 +31,7 @@ import {
   useDeleteNotification,
   useClearAllNotifications,
 } from "@/lib/queries";
+import { formatRelativeTime } from "@/lib/format";
 
 export const Route = createFileRoute("/notifications")({
   component: NotificationsPage,
@@ -79,28 +80,6 @@ const typeConfig: Record<
     badge: { status: "idle", label: "QQ" },
   },
 };
-
-// 格式化为相对时间
-function formatRelativeTime(dateStr: string): string {
-  const date = new Date(dateStr);
-  const now = new Date();
-  const diff = now.getTime() - date.getTime();
-  const seconds = Math.floor(diff / 1000);
-  const minutes = Math.floor(seconds / 60);
-  const hours = Math.floor(minutes / 60);
-  const days = Math.floor(hours / 24);
-
-  if (seconds < 60) return "刚刚";
-  if (minutes < 60) return `${minutes} 分钟前`;
-  if (hours < 24) return `${hours} 小时前`;
-  if (days < 7) return `${days} 天前`;
-  return date.toLocaleString("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
 
 const container = {
   hidden: { opacity: 0 },
@@ -195,7 +174,7 @@ function NotificationsPage() {
         <EmptyState
           icon="🔔"
           title="暂无通知"
-          subtitle="角色主动分享、系统告警等事件会自动出现在这里。可点击「模拟通知」按钮测试"
+          subtitle="角色主动分享、系统告警与连接状态通知会自动出现在这里"
         />
       )}
 

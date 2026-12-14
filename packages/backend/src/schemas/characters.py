@@ -107,6 +107,10 @@ class ScheduleBlockOut(BaseModel):
 class ScheduleOut(BaseModel):
     character_id: str
     schedule_type: str
+    hour: int | None = None
+    activity_level: str | None = None
+    is_sleeping: bool | None = None
+    stamina_regen_rate: float | None = None
     blocks: list[ScheduleBlockOut] = []
 
 
@@ -115,6 +119,8 @@ class RelationOut(BaseModel):
     target_name: str | None = None
     strength: int
     relationship_type: str
+    last_interaction_at: str | None = None
+    notes: str | None = None
 
 
 class RelationsOut(BaseModel):
@@ -136,10 +142,11 @@ class NearbyCharacterOut(BaseModel):
 class NearbyOut(BaseModel):
     data: list[NearbyCharacterOut]
     total: int
+    location: str | None = None
 
 
 class StateHistoryPointOut(BaseModel):
-    """状态历史点（与端点实际返回对齐：时间戳字段为 updated_at）"""
+    """状态历史点（时间戳字段为 updated_at）"""
 
     location: str | None = None
     stamina: int | None = None
@@ -149,7 +156,7 @@ class StateHistoryPointOut(BaseModel):
     phone_battery: int | None = None
     mood: str | None = None
     action_id: str | None = None
-    updated_at: str
+    updated_at: str | None = None
 
 
 class StateHistoryOut(BaseModel):

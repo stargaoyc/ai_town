@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -482,6 +483,123 @@ class LLMClient:
             prompt_tokens, completion_tokens, total_tokens, cached_tokens, cost = _extract_openai_usage(
                 response, used_model
             )
+            usage = LLMUsage(
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=total_tokens,
+                cost=cost,
+            )
+            self._record_chat_metrics(used_model, elapsed, prompt_tokens, completion_tokens, cached_tokens, cost)
+
+            from src.observability.langfuse_tracing import trace_llm_call
+
+            trace_llm_call(
+                model=used_model,
+                prompt=prompt,
+                response=content,
+                tokens=total_tokens,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                cost_usd=cost,
+                latency_ms=int(elapsed * 1000),
+            )
+            await self._record_cost_control_success(total_tokens, cost, capability="chat")
+            return content, usage
+        except asyncio.CancelledError:
+            await self._record_cost_control_failure(capability="chat")
+            raise
+        except Exception as e:
+            await self._record_cost_control_failure(capability="chat")
+            from src.observability.metrics import LLM_CALL_TOTAL
+
+            LLM_CALL_TOTAL.labels(model=settings.model_chat, status="failed").inc()
+            from src.observability.langfuse_tracing import trace_llm_error
+
+            trace_llm_error(
+                model=settings.model_chat,
+                prompt=prompt,
+                error=e,
+                latency_ms=int((time.perf_counter() - start_perf) * 1000),
+            )
+            raise
+
+    @trace_span("llm.generate_stream")
+    async def chat_stream_with_usage(
+        self,
+        prompt: str,
+        system_prompt: str | None = None,
+        essential: bool = True,
+        on_chunk: Callable[[str], Awaitable[None]] | None = None,
+    ) -> tuple[str, LLMUsage]:
+        """流式对话并逐片回调 `on_chunk`，结束后返回完整文本与真实 token 用量。"""
+        if settings.llm_mock_enabled:
+            mock_reply = json.dumps(
+                {"response": "嗯，我刚在小镇里逛了一圈，今天天气还不错呢。", "emotion": "calm", "action": ""},
+                ensure_ascii=False,
+            )
+            if on_chunk is not None:
+                step = 6
+                for idx in range(0, len(mock_reply), step):
+                    await on_chunk(mock_reply[idx : idx + step])
+                    await asyncio.sleep(0.01)
+            return mock_reply, EMPTY_USAGE
+
+        start_perf = time.perf_counter()
+        await self._check_cost_control(essential=essential, capability="chat")
+        try:
+            messages = self._build_messages(prompt, system_prompt=system_prompt)
+
+            async def _run_stream(client: AsyncOpenAI, src: ModelSource) -> tuple[str, Any, str]:
+                try:
+                    stream = await client.chat.completions.create(
+                        model=src.model,
+                        messages=messages,  # type: ignore[arg-type]
+                        stream=True,
+                        stream_options={"include_usage": True},
+                    )
+                except Exception as exc:
+                    # 兼容不支持 stream_options 的 OpenAI 协议供应商
+                    if "stream_options" not in str(exc):
+                        raise
+                    stream = await client.chat.completions.create(
+                        model=src.model,
+                        messages=messages,  # type: ignore[arg-type]
+                        stream=True,
+                    )
+
+                parts: list[str] = []
+                last_usage: Any = None
+                async for chunk in stream:
+                    usage_obj = getattr(chunk, "usage", None)
+                    if usage_obj is not None:
+                        last_usage = usage_obj
+                    choices = getattr(chunk, "choices", None) or []
+                    if not choices:
+                        continue
+                    delta_obj = getattr(choices[0], "delta", None)
+                    piece = getattr(delta_obj, "content", None) if delta_obj is not None else None
+                    if isinstance(piece, str) and piece:
+                        parts.append(piece)
+                        if on_chunk is not None:
+                            await on_chunk(piece)
+                return "".join(parts), last_usage, src.model
+
+            (content, raw_usage, used_model), _src_idx = await invoke_with_fallback(self._source_pool, _run_stream)
+            elapsed = time.perf_counter() - start_perf
+
+            if raw_usage is not None:
+                prompt_tokens = int(getattr(raw_usage, "prompt_tokens", 0) or 0)
+                completion_tokens = int(getattr(raw_usage, "completion_tokens", 0) or 0)
+                total_tokens = int(getattr(raw_usage, "total_tokens", 0) or (prompt_tokens + completion_tokens))
+                details = getattr(raw_usage, "prompt_tokens_details", None)
+                cached_tokens = int(getattr(details, "cached_tokens", 0) or 0) if details is not None else 0
+            else:
+                prompt_tokens = max(1, (len(prompt) + len(system_prompt or "")) // 2)
+                completion_tokens = max(1, len(content) // 2)
+                total_tokens = prompt_tokens + completion_tokens
+                cached_tokens = 0
+
+            cost = estimate_cost(prompt_tokens, completion_tokens, model=used_model)
             usage = LLMUsage(
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,

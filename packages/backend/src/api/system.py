@@ -183,6 +183,7 @@ async def list_modules() -> dict[str, Any]:
     Returns:
         模块列表（含类型、状态、依赖）
     """
+    redis = get_redis()
     world_engine = get_world_engine()
     character_engine = get_character_engine()
     registry = get_registry()
@@ -195,18 +196,25 @@ async def list_modules() -> dict[str, Any]:
     movement_system = get_movement_system()
     duration_calculator = get_duration_calculator()
 
+    world_running = world_engine is not None
+    if not world_running and redis is not None:
+        try:
+            world_running = bool(await redis.hget("world:state", "tick_id"))
+        except Exception:
+            world_running = False
+
     modules = [
         {
             "name": "world_engine",
             "type": "core",
-            "status": "running" if world_engine else "stopped",
-            "description": "世界引擎（Tick 演化 + 事件系统）",
+            "status": "running" if world_running else "stopped",
+            "description": "世界引擎（虚拟时钟 + 多维度演化）",
         },
         {
             "name": "character_tick",
             "type": "core",
             "status": "running" if character_engine else "stopped",
-            "description": "角色 Tick 引擎（五阶段闭环）",
+            "description": "角色仿真引擎（Virtual Actor + System 1/2 双系统）",
         },
         {
             "name": "action_registry",
@@ -230,7 +238,7 @@ async def list_modules() -> dict[str, Any]:
             "name": "partition_scheduler",
             "type": "background",
             "status": "running" if partition_scheduler and partition_scheduler.running else "stopped",
-            "description": "数据库分区预创建调度器",
+            "description": "数据库分区预创建与回收调度器",
         },
         {
             "name": "rate_limiter",
@@ -254,7 +262,7 @@ async def list_modules() -> dict[str, Any]:
             "name": "movement_system",
             "type": "phase2",
             "status": "running" if movement_system else "stopped",
-            "description": "移动系统（路径规划 + Dijkstra）",
+            "description": "移动系统（连通矩阵 + 开放与容量校验）",
         },
         {
             "name": "duration_calculator",

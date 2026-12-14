@@ -7,6 +7,8 @@ describe("queryKeys", () => {
   it("静态 key 返回常量元组", () => {
     expect(queryKeys.health).toEqual(["health"]);
     expect(queryKeys.world).toEqual(["world"]);
+    expect(queryKeys.scenes).toEqual(["scenes"]);
+    expect(queryKeys.townMap).toEqual(["townMap"]);
     expect(queryKeys.conversations).toEqual(["conversations"]);
   });
 

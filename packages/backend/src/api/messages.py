@@ -7,11 +7,15 @@
 - 消息统计（token/cost 监控）
 """
 
+import asyncio
+import json
+from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from structlog import get_logger
 
@@ -42,8 +46,8 @@ async def send_message(
     principal: CurrentUser,
     character_id: Annotated[str, Body(...)],
     user_id: Annotated[str, Body(...)],
-    platform: str = "web",
-    content: str = "",
+    platform: Annotated[str, Body()] = "web",
+    content: Annotated[str, Body()] = "",
 ) -> dict[str, Any]:
     """发送消息给角色并获取回复
 
@@ -117,7 +121,7 @@ async def send_message(
 
     return {
         "data": {
-            "conversation_id": str(result["conversation_id"]),
+            "conversation_id": str(result["conversation_id"]) if result["conversation_id"] else None,
             "message_id": str(result["message_id"]) if result["message_id"] else None,
             "content": result["content"],
             "tokens": result["tokens"],
@@ -125,6 +129,104 @@ async def send_message(
             "error": result["error"],
         }
     }
+
+
+@router.post("/messages/send/stream", dependencies=[Depends(rate_limit("msg_send", 60, 60))])
+async def send_message_stream(
+    principal: CurrentUser,
+    character_id: Annotated[str, Body(...)],
+    user_id: Annotated[str, Body(...)],
+    platform: Annotated[str, Body()] = "web",
+    content: Annotated[str, Body()] = "",
+) -> StreamingResponse:
+    """SSE Token 级流式发送消息接口（`text/event-stream`）。
+
+    事件协议：
+    - `event: delta` -> `data: {"delta": "..."}`
+    - `event: done`  -> `data: {"conversation_id", "message_id", "content", "tokens", "cost", "error"}`
+    - `event: error` -> `data: {"message": "..."}`
+    """
+    if principal["auth_method"] == "jwt" and user_id != principal["user_id"]:
+        raise HTTPException(status_code=403, detail="user_id does not match authenticated principal")
+
+    llm = get_llm()
+    prompts = get_prompts()
+    redis = get_redis()
+    if not llm or not prompts:
+        raise HTTPException(status_code=503, detail="LLM client not initialized")
+
+    try:
+        cid = UUID(character_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid UUID format") from None
+
+    if not content.strip():
+        raise HTTPException(status_code=400, detail="Message content cannot be empty")
+    if platform not in ("web", "qq", "lark", "internal"):
+        raise HTTPException(status_code=400, detail=f"Invalid platform: {platform}")
+
+    queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+    async def _on_delta(delta: str) -> None:
+        payload = json.dumps({"delta": delta}, ensure_ascii=False)
+        await queue.put(f"event: delta\ndata: {payload}\n\n")
+
+    async def _producer() -> None:
+        try:
+            async with db.session() as session:
+                svc = MessageService(session=session, llm=llm, prompts=prompts, redis=redis)
+                result = await svc.handle_user_message(
+                    character_id=cid,
+                    user_id=user_id,
+                    platform=platform,
+                    content=content,
+                    on_delta=_on_delta,
+                )
+            done_payload = json.dumps(
+                {
+                    "conversation_id": str(result["conversation_id"]) if result["conversation_id"] else None,
+                    "message_id": str(result["message_id"]) if result["message_id"] else None,
+                    "content": result["content"],
+                    "tokens": result["tokens"],
+                    "cost": result["cost"],
+                    "error": result["error"],
+                },
+                ensure_ascii=False,
+            )
+            await queue.put(f"event: done\ndata: {done_payload}\n\n")
+        except Exception as exc:
+            logger.error(
+                "message_stream_failed",
+                character_id=character_id,
+                user_id=user_id,
+                error=str(exc),
+                exc_info=True,
+            )
+            err_payload = json.dumps({"message": "Internal server error"}, ensure_ascii=False)
+            await queue.put(f"event: error\ndata: {err_payload}\n\n")
+        finally:
+            await queue.put(None)
+
+    async def _event_stream() -> AsyncIterator[str]:
+        task = asyncio.create_task(_producer())
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                yield item
+        finally:
+            if not task.done():
+                task.cancel()
+
+    return StreamingResponse(
+        _event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/messages/history", response_model=MessageHistoryListOut)
@@ -159,6 +261,7 @@ async def get_message_history(
                 detail="Invalid 'before' datetime format (use ISO 8601)",
             ) from None
 
+    limit = min(max(limit, 1), 200)
     async with db.session() as session:
         # 会话归属校验：仅会话所属用户可读，防止任意人读取任意用户私信
         conv = await ConversationRepository(session).get_by_id(conv_id)
@@ -181,6 +284,7 @@ async def get_message_history(
         "data": [
             {
                 "id": str(m.id),
+                "conversation_id": str(m.conversation_id),
                 "sender": m.sender,
                 "content": m.content,
                 "tokens": m.tokens,

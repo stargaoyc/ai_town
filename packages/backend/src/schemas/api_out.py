@@ -258,7 +258,7 @@ class MessageOut(BaseModel):
     tokens: int | None = None
     cost: float | None = None
     created_at: str
-    share_type: str | None = None  # 主动分享标记（H1：前端区分分享消息）
+    share_type: str | None = None
 
 
 class MessagesListOut(BaseModel):
@@ -269,6 +269,7 @@ class MessagesListOut(BaseModel):
 class MessageHistoryListOut(BaseModel):
     data: list[MessageOut]
     total: int
+    has_more: bool = False
 
 
 class ConversationOut(BaseModel):
@@ -276,7 +277,8 @@ class ConversationOut(BaseModel):
     character_id: str
     user_id: str
     platform: str
-    last_message_at: str
+    last_message_at: str | None = None
+    created_at: str | None = None
 
 
 class ConversationsListOut(BaseModel):
@@ -285,7 +287,7 @@ class ConversationsListOut(BaseModel):
 
 
 class SendMessageDataOut(BaseModel):
-    conversation_id: str
+    conversation_id: str | None = None
     message_id: str | None = None
     content: str
     tokens: int | None = None
@@ -354,7 +356,10 @@ class SceneOut(BaseModel):
     name: str
     description: str | None = None
     type: str | None = None
+    open_hours: list[int] | None = None
     capacity: int | None = None
+    activities: list[str] | None = None
+    workday_only: bool | None = None
     crowdedness: float | None = None
     characters_present: list[str] | None = None
 
@@ -362,6 +367,53 @@ class SceneOut(BaseModel):
 class ScenesListOut(BaseModel):
     data: list[SceneOut]
     total: int
+
+
+class MapCharacterOut(BaseModel):
+    id: str
+    name: str
+    occupation: str | None = None
+    location: str
+    mood: str | None = None
+    stamina: int
+    satiety: int
+    current_action_id: str | None = None
+    current_action_name: str | None = None
+
+
+class MapSceneOut(BaseModel):
+    id: str
+    name: str
+    description: str | None = None
+    type: str
+    open_hours: list[int]
+    capacity: int
+    activities: list[str]
+    workday_only: bool
+    is_open: bool
+    crowdedness: float
+    characters: list[MapCharacterOut]
+
+
+class MapEdgeOut(BaseModel):
+    source: str
+    target: str
+    minutes: int
+
+
+class MapWorldSummaryOut(BaseModel):
+    tick_id: int
+    world_time: str
+    weather: str
+    temperature: int | None = None
+    day_phase: str | None = None
+
+
+class TownMapOut(BaseModel):
+    scenes: list[MapSceneOut]
+    edges: list[MapEdgeOut]
+    world: MapWorldSummaryOut
+    total_characters: int
 
 
 # ===== Action 定义（actions.py）=====

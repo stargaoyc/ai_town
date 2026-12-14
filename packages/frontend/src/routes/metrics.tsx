@@ -107,8 +107,7 @@ function MetricsPage() {
   const [error, setError] = useState<Error | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
-  // 获取 Prometheus 指标（F-2）：/metrics 公网路径已被部署加固 404（防指标泄露），
-  // 改走 admin RBAC 保护端点；返回 Prometheus 文本格式——不能用统一 request 封装（按 JSON 解析）
+  // 公网 /metrics 已由 Nginx 屏蔽，改走受 Admin RBAC 保护的端点获取原始 Prometheus 文本
   const fetchMetrics = useCallback(async () => {
     try {
       const token = useAuthStore.getState().token;

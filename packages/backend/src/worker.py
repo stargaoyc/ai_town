@@ -119,11 +119,11 @@ async def run_worker() -> None:
     register_all(registry)
     runtime.set_registry(registry)
 
-    # 所有分片订阅配置热同步，主分片（shard 0）同时承接跨进程管理指令
+    # 所有分片订阅配置热同步与管理指令（世界指令由 Leader 守卫，角色指令按分片归属路由）
     event_subscriber = DomainEventSubscriber(
         redis,
         handle_shares=False,
-        handle_admin_commands=is_primary_shard,
+        handle_admin_commands=True,
     )
     spawn_background(event_subscriber.run(), name="worker_event_subscriber")
 

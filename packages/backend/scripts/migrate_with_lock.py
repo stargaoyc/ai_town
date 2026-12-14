@@ -1,14 +1,7 @@
-"""带 PostgreSQL advisory lock 的数据库迁移执行器（OPS-02 修复）
+"""带 PostgreSQL advisory lock 的数据库迁移执行器。
 
-多副本部署时 RUN_MIGRATIONS=1 的多个实例会并发执行 alembic upgrade——
-迁移脚本非幂等（DDL/DML 冲突）。本脚本用 PG advisory lock 协调：
-同一时刻只有一个实例持有锁并执行迁移，其余阻塞等待，避免竞态。
-
-用法（替换 entrypoint 中的裸 alembic 调用）：
-    python -m scripts.migrate_with_lock
-
-依赖 DATABASE_URL（asyncpg 协议）。advisory lock 由独立连接持有，
-alembic 在持锁期间作为子进程执行。
+多副本同时启动时以会话级 advisory lock 串行化 `alembic upgrade head`，
+同一时刻仅一个实例执行迁移，其余实例等待锁释放后安全通过。
 """
 
 from __future__ import annotations

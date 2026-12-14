@@ -53,6 +53,51 @@ export interface AdminStatus {
 
 export type Scene = components["schemas"]["SceneOut"];
 
+export interface MapCharacter {
+  id: string;
+  name: string;
+  occupation?: string | null;
+  location: string;
+  mood?: string | null;
+  stamina: number;
+  satiety: number;
+  current_action_id?: string | null;
+  current_action_name?: string | null;
+}
+
+export interface MapScene {
+  id: string;
+  name: string;
+  description?: string | null;
+  type: string;
+  open_hours: number[];
+  capacity: number;
+  activities: string[];
+  workday_only: boolean;
+  is_open: boolean;
+  crowdedness: number;
+  characters: MapCharacter[];
+}
+
+export interface MapEdge {
+  source: string;
+  target: string;
+  minutes: number;
+}
+
+export interface TownMapData {
+  scenes: MapScene[];
+  edges: MapEdge[];
+  world: {
+    tick_id: number;
+    world_time: string;
+    weather: string;
+    temperature?: number | null;
+    day_phase?: string | null;
+  };
+  total_characters: number;
+}
+
 export type StateHistoryEntry = components["schemas"]["StateHistoryPointOut"];
 
 export type WorldEventEntry = components["schemas"]["WorldEventEntryOut"];

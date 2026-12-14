@@ -422,19 +422,59 @@ async def ws_chat_endpoint(
             # 解析入站消息
             content = _parse_incoming(raw)
             if content is None or not content.strip():
-                await websocket.send_json(_safe_error("Message content cannot be empty"))
+                await asyncio.wait_for(
+                    websocket.send_json(_safe_error("Message content cannot be empty")),
+                    timeout=_WS_SEND_TIMEOUT_SECONDS,
+                )
                 continue
+
+            # WebSocket 入站限流（与 REST /messages/send 保持同一配额口径）
+            from src.runtime import get_rate_limiter, get_redis
+
+            limiter = get_rate_limiter()
+            if limiter is not None:
+                try:
+                    allowed = await limiter.check(f"ws_msg:{user_id}", max_requests=60, window_seconds=60)
+                except Exception:
+                    allowed = True
+                if not allowed:
+                    await asyncio.wait_for(
+                        websocket.send_json(_safe_error("Too many messages, please slow down")),
+                        timeout=_WS_SEND_TIMEOUT_SECONDS,
+                    )
+                    continue
 
             # 获取 LLM 全局实例（启动期可能为 None）
             llm_client, prompts_obj = await _get_llm_globals()
             if llm_client is None or prompts_obj is None:
-                await websocket.send_json(_safe_error("LLM client not initialized, please retry later"))
+                await asyncio.wait_for(
+                    websocket.send_json(_safe_error("LLM client not initialized, please retry later")),
+                    timeout=_WS_SEND_TIMEOUT_SECONDS,
+                )
                 continue
 
-            # 调用 MessageService 处理用户消息（注入 Redis 以获取世界时间、天气与事件）
+            # 发送流式开始帧
             try:
-                from src.runtime import get_redis
+                await asyncio.wait_for(
+                    websocket.send_json({"type": "reply_start", "character_id": character_id}),
+                    timeout=_WS_SEND_TIMEOUT_SECONDS,
+                )
+            except Exception:
+                break
 
+            async def _push_delta(delta: str) -> None:
+                try:
+                    await asyncio.wait_for(
+                        websocket.send_json(
+                            {"type": "reply_delta", "delta": delta, "character_id": character_id}
+                        ),
+                        timeout=_WS_SEND_TIMEOUT_SECONDS,
+                    )
+                except Exception:
+                    pass
+
+            # 调用 MessageService 流式处理用户消息（注入 Redis 以获取世界时间、天气与事件）
+            try:
                 async with db.session() as session:
                     svc = MessageService(
                         session=session,
@@ -447,6 +487,7 @@ async def ws_chat_endpoint(
                         user_id=user_id,
                         platform=platform,
                         content=content,
+                        on_delta=_push_delta,
                     )
             except Exception as e:
                 logger.error(
@@ -456,10 +497,13 @@ async def ws_chat_endpoint(
                     error=str(e),
                     exc_info=True,
                 )
-                await websocket.send_json(_safe_error(f"Message handling failed: {str(e)}"))
+                await asyncio.wait_for(
+                    websocket.send_json(_safe_error("Message handling failed, please retry")),
+                    timeout=_WS_SEND_TIMEOUT_SECONDS,
+                )
                 continue
 
-            # 构造并推送回复
+            # 推送最终权威回复帧（兼容非流式客户端并携带持久化 message_id / usage）
             reply_payload = {
                 "type": "reply",
                 "content": result["content"],
@@ -469,7 +513,7 @@ async def ws_chat_endpoint(
                 "cost": result["cost"],
             }
             try:
-                await websocket.send_json(reply_payload)
+                await asyncio.wait_for(websocket.send_json(reply_payload), timeout=_WS_SEND_TIMEOUT_SECONDS)
             except Exception as e:
                 logger.warning(
                     "ws_send_reply_failed",
@@ -477,7 +521,6 @@ async def ws_chat_endpoint(
                     character_id=character_id,
                     error=str(e),
                 )
-                # 发送失败通常意味着连接已断开，跳出循环
                 break
 
     except WebSocketDisconnect:
@@ -497,16 +540,14 @@ async def ws_chat_endpoint(
         )
         try:
             if websocket.client_state == WebSocketState.CONNECTED:
-                # S-5：内部异常详情只进日志，不发给客户端
-                await websocket.send_json(_safe_error("internal error, please retry"))
+                await asyncio.wait_for(
+                    websocket.send_json(_safe_error("internal error, please retry")),
+                    timeout=_WS_SEND_TIMEOUT_SECONDS,
+                )
         except Exception:
             pass
     finally:
-        # 确保从管理器中移除连接；同 key 可能已被重连的新连接占用
-        # （connect 会关闭本会话这条旧 socket 触发本 finally），
-        # 仅移除仍是本会话的连接（同源缺陷）
         await manager._evict_if_current(user_id, character_id, websocket)
-        # 尽力关闭 socket
         try:
             if websocket.client_state == WebSocketState.CONNECTED:
                 await websocket.close(code=1000, reason="closing")
@@ -515,18 +556,16 @@ async def ws_chat_endpoint(
 
 
 # ============================================================
-# Dashboard 实时推送（F-1：替代前端 5s/10s 轮询）
+# Dashboard 实时推送（替代前端高频轮询）
 # ============================================================
 
-_DASHBOARD_PUSH_INTERVAL = 5.0  # 世界状态推送周期（秒），与原轮询频率一致
-
-# WS 发送超时：与 OneBot 侧 10s 发送超时对齐；
-# 半开连接上的 send_json 无超时会无限挂起调用方
+_DASHBOARD_PUSH_INTERVAL = 5.0
 _WS_SEND_TIMEOUT_SECONDS = 10.0
 
 
 async def _dashboard_snapshot(redis: Any, user_id: str) -> dict[str, Any]:
-    """采集一帧仪表盘数据（世界状态 + 通知未读数）。"""
+    """采集一帧仪表盘数据（世界状态 + 通知未读数 + 场景分布签名）。"""
+    from src.modules.town.loader import SceneLoader
     from src.runtime import fetch_notifications
 
     state = await redis.hgetall("world:state")
@@ -539,6 +578,13 @@ async def _dashboard_snapshot(redis: Any, user_id: str) -> dict[str, Any]:
     except (json.JSONDecodeError, TypeError):
         world_time = world_time_raw
 
+    visitors_raw = await redis.hgetall(SceneLoader.VISITORS_KEY)
+    scene_counts = {
+        (k.decode("utf-8") if isinstance(k, bytes) else str(k)): int(v)
+        for k, v in (visitors_raw or {}).items()
+        if str(v).lstrip("-").isdigit()
+    }
+
     notifications = await fetch_notifications(redis, user_id, limit=200)
     unread = sum(1 for n in notifications if not n.get("read"))
 
@@ -549,8 +595,10 @@ async def _dashboard_snapshot(redis: Any, user_id: str) -> dict[str, Any]:
             "world_time": world_time,
             "weather": str(state.get("weather", "sunny")),
             "temperature": state.get("temperature"),
+            "day_phase": str(state.get("day_phase", "")) or None,
         },
         "notifications_unread": unread,
+        "scene_counts": scene_counts,
     }
 
 

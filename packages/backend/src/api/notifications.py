@@ -44,7 +44,7 @@ async def list_notifications(
     limit = min(max(limit, 1), 200)
     redis = get_redis()
     if redis is None:
-        raise HTTPException(500, "Redis not available")
+        raise HTTPException(503, "Redis not available")
 
     notifications = await fetch_notifications(redis, user_id, limit=limit, unread_only=unread_only)
     unread_count = sum(1 for n in notifications if not n.get("read"))
@@ -79,7 +79,7 @@ async def mark_notification_read(
     user_id = user["user_id"]
     redis = get_redis()
     if redis is None:
-        raise HTTPException(500, "Redis not available")
+        raise HTTPException(503, "Redis not available")
 
     items_key = notification_items_key(user_id)
     raw = await redis.hget(items_key, notif_id)
@@ -102,7 +102,7 @@ async def mark_all_notifications_read(
     user_id = user["user_id"]
     redis = get_redis()
     if redis is None:
-        raise HTTPException(500, "Redis not available")
+        raise HTTPException(503, "Redis not available")
 
     items_key = notification_items_key(user_id)
     raw_map = await redis.hgetall(items_key)
@@ -133,7 +133,7 @@ async def delete_notification(
     user_id = user["user_id"]
     redis = get_redis()
     if redis is None:
-        raise HTTPException(500, "Redis not available")
+        raise HTTPException(503, "Redis not available")
 
     items_key = notification_items_key(user_id)
     index_key = notification_index_key(user_id)
@@ -152,6 +152,6 @@ async def clear_all_notifications(
     user_id = user["user_id"]
     redis = get_redis()
     if redis is None:
-        raise HTTPException(500, "Redis not available")
+        raise HTTPException(503, "Redis not available")
     await redis.delete(notification_items_key(user_id), notification_index_key(user_id), notification_key(user_id))
     return {"success": True}

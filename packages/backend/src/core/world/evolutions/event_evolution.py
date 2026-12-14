@@ -23,24 +23,7 @@ EVENTS_KEY = "world:state:events"
 
 # 节日日历：(month, day) → 事件定义（name / 持续天数 / 描述）
 def _load_festival_calendar(path: Path | None = None) -> dict[tuple[int, int], dict[str, Any]]:
-    """从 configs/events.yaml 加载节日日历（C-2：唯一真相源 + 启动校验）
-
-    Args:
-        path: 显式日历路径；缺省经 find_project_root 定位（测试注入用）
-
-    校验项：
-    - date 必须是 MM-DD 格式
-    - duration_days 为正整数
-    - main_scenes / activities 与 scenes.yaml 词表交叉校验在 town loader 已覆盖场景存在性；
-      此处校验结构完整性（id/name/date 必填）
-
-    Returns:
-        {(month, day): {name, duration_days, description}} 日历
-
-    Raises:
-        FileNotFoundError: configs/events.yaml 不存在（配置挂载缺失）
-        ValueError: 节目条目结构非法
-    """
+    """从 configs/events.yaml 加载节日日历并校验日期与持续天数结构。"""
     import yaml as _yaml
 
     calendar_path = path if path is not None else find_project_root() / "configs" / "events.yaml"

@@ -31,7 +31,7 @@ class ActionRecord(Base):
 
     __tablename__ = "action_records"
 
-    # M5：主键必须与 DDL 一致为 (id, timestamp)——分区表要求
+    # 主键必须与分区表 DDL 一致为 (id, timestamp)
     # 分区键进主键，仅声明 id 会让 ORM 元数据与物理 schema 漂移
     id: Mapped[UUID] = mapped_column(default=uuid7, comment="记录 ID（UUID v7）")
     character_id: Mapped[UUID] = mapped_column(ForeignKey("characters.id", ondelete="CASCADE"), comment="角色 ID")

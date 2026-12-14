@@ -19,8 +19,10 @@ import random
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import UUID, uuid4
+
+from redis.asyncio import Redis
 
 # 离线评测占位环境变量，避免 Settings 导入期校验失败
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://eval:eval@localhost/eval")
@@ -66,7 +68,7 @@ class SimulationMetrics:
 
 def _build_registry() -> ActionRegistry:
     root = find_project_root()
-    loader = SceneLoader(_NoopRedis())  # type: ignore[arg-type]
+    loader = SceneLoader(cast(Redis, _NoopRedis()))
     loader.load_configs_sync(root / "configs" / "scenes.yaml", root / "configs" / "world-map.yaml")
     registry = ActionRegistry(scene_loader=loader)
     register_all(registry)

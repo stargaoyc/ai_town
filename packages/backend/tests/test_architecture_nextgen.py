@@ -518,3 +518,279 @@ class TestAuditClosureRegressions:
         assert res["inventory_delta"] == {"flower": -1}
         assert res["recipient_inventory_delta"] == {"flower": 1}
         assert res["item_name"] == "花束"
+
+    async def test_admin_detailed_metrics_parses_prometheus_counter_samples_and_skips_created(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.api.admin as admin_module
+        from src.observability.metrics import LLM_COST_TOTAL, WORLD_TICK_TOTAL
+
+        monkeypatch.setattr(admin_module, "get_redis", lambda: None)
+        WORLD_TICK_TOTAL.inc(3)
+        LLM_COST_TOTAL.inc(0.1234)
+
+        resp = await admin_module.get_detailed_metrics({"user_id": "admin", "role": "admin"})
+        data = resp["data"]
+        assert data["world"]["tick_total"] >= 3
+        # 成本必须是真实小额美元数，绝不能被 Prometheus _created Unix 时间戳（~1.7e9）覆盖
+        assert 0.12 <= data["llm"]["cost_total_usd"] < 1_000_000.0
+
+    def test_action_registry_handles_dirty_numeric_state_safely(self) -> None:
+        reg = _populated_registry()
+        dirty_state = {
+            "location": "home",
+            "stamina": "",
+            "satiety": "60.5",
+            "money": None,
+            "phone_battery": "invalid",
+            "social_energy": "40",
+        }
+        cands = reg.get_candidates(dirty_state, scene="home")
+        assert any(a.id == "wait" for a in cands)
+
+    def test_prompt_templates_validate_all_runtime_yaml_files(self) -> None:
+        from src.llm.prompts import REQUIRED_TEMPLATES
+
+        prompts = PromptTemplates()
+        assert len(REQUIRED_TEMPLATES) == 20
+        assert REQUIRED_TEMPLATES.issubset(set(prompts.templates))
+
+    def test_json_field_stream_extractor_handles_splits_and_escapes(self) -> None:
+        from src.messaging.service import JsonFieldStreamExtractor
+
+        extractor = JsonFieldStreamExtractor("response")
+        raw_chunks = [
+            '{"emo',
+            'tion":"calm","res',
+            'ponse": "你好\\n',
+            '世界\\"朋友\\"\\u3002',
+            '","action":"wave"}',
+        ]
+        emitted = "".join(extractor.feed(chunk) for chunk in raw_chunks)
+        assert emitted == '你好\n世界"朋友"。'
+
+    async def test_world_engine_execute_tick_updates_flat_and_nested_state_with_temperature(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.core.world.engine import WorldEngine
+        from src.core.world.evolutions.base import WorldEvolution
+
+        class _FakeRedis:
+            def __init__(self) -> None:
+                self.hashes: dict[str, dict[str, str]] = {}
+
+            async def hgetall(self, key: str) -> dict[str, str]:
+                return dict(self.hashes.get(key, {}))
+
+            async def hset(self, key: str, mapping: dict[str, str] | None = None, **kwargs: Any) -> int:
+                del kwargs
+                self.hashes.setdefault(key, {}).update(mapping or {})
+                return 1
+
+        class _StubEvo(WorldEvolution):
+            def __init__(self, name: str, payload: dict[str, Any]) -> None:
+                self.name = name
+                self._payload = payload
+
+            async def evolve(self, redis: Any, tick_id: int, world_state: dict[str, Any]) -> dict[str, Any]:
+                del redis, tick_id, world_state
+                return self._payload
+
+        redis = _FakeRedis()
+        engine = WorldEngine(cast(Redis, redis))
+        engine.evolutions = [
+            _StubEvo("time", {"world_time": "2026-07-01T14:20:00", "day_phase": "afternoon", "season": "summer"}),
+            _StubEvo("weather", {"weather": "sunny", "temperature": 30}),
+        ]
+        from src.config import settings
+
+        monkeypatch.setattr(settings, "world_snapshot_interval", 999, raising=False)
+        monkeypatch.setattr(settings, "world_full_snapshot_interval", 999, raising=False)
+
+        await engine.execute_tick()
+
+        assert engine.tick_id == 1
+        saved = redis.hashes["world:state"]
+        assert saved["tick_id"] == "1"
+        assert saved["world_time"] == "2026-07-01T14:20:00"
+        assert saved["temperature"] == "30"
+        assert saved["day_phase"] == "afternoon"
+        assert saved["season"] == "summer"
+
+    async def test_world_service_events_range_reads_redis_tick_in_api_only_mode(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.services.world_service as ws_mod
+        from src.services.world_service import WorldService
+
+        class _TickRedis:
+            async def hget(self, key: str, field: str) -> str | None:
+                assert key == "world:state" and field == "tick_id"
+                return "88"
+
+        captured_sql: list[str] = []
+
+        class _FakeSession:
+            async def execute(self, stmt: Any) -> Any:
+                captured_sql.append(str(stmt))
+                return SimpleNamespace(scalars=lambda: [])
+
+        monkeypatch.setattr(ws_mod, "get_world_engine", lambda: None)
+        monkeypatch.setattr(ws_mod, "get_redis", lambda: _TickRedis())
+
+        events = await WorldService(cast(Any, _FakeSession())).get_world_events_range(start_tick=1, end_tick=0)
+        assert events == []
+        assert len(captured_sql) == 1
+
+    async def test_town_map_endpoint_returns_scenes_edges_and_characters(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.api.town as town_mod
+
+        root = find_project_root()
+        loader = SceneLoader(cast(Redis, _NoopRedis()))
+        loader.load_configs_sync(root / "configs" / "scenes.yaml", root / "configs" / "world-map.yaml")
+
+        char_id = uuid4()
+        char = SimpleNamespace(id=char_id, name="林晓", occupation="咖啡师")
+        st = SimpleNamespace(
+            location="cafe",
+            stamina=85,
+            satiety=70,
+            mood="happy",
+            current_action={"action_id": "work_parttime_cafe", "action_name": "咖啡店打工"},
+        )
+
+        class _FakeMapSession:
+            async def execute(self, stmt: Any) -> Any:
+                del stmt
+                return SimpleNamespace(all=lambda: [(char, st)])
+
+        @asynccontextmanager
+        async def _fake_db_session() -> Any:
+            yield _FakeMapSession()
+
+        class _FakeMapRedis:
+            async def hgetall(self, key: str) -> dict[str, str]:
+                if key == "world:state":
+                    return {
+                        "tick_id": "12",
+                        "world_time": "2026-07-01T10:30:00",
+                        "weather": "sunny",
+                        "temperature": "28",
+                        "day_phase": "morning",
+                    }
+                return {}
+
+            def pipeline(self, transaction: bool = False) -> Any:
+                del transaction
+
+                class _Pipe:
+                    def hgetall(self, key: str) -> None:
+                        del key
+
+                    async def execute(self) -> list[dict[str, str]]:
+                        return [{}]
+
+                return _Pipe()
+
+        monkeypatch.setattr(town_mod, "get_scene_loader", lambda: loader)
+        monkeypatch.setattr(town_mod, "get_redis", lambda: _FakeMapRedis())
+        monkeypatch.setattr(town_mod.db, "session", _fake_db_session)
+
+        payload = await town_mod.get_town_map()
+        assert payload["total_characters"] == 1
+        assert len(payload["scenes"]) == 12
+        assert len(payload["edges"]) > 0
+        assert payload["world"]["temperature"] == 28
+        cafe = next(s for s in payload["scenes"] if s["id"] == "cafe")
+        assert cafe["is_open"] is True
+        assert len(cafe["characters"]) == 1
+        assert cafe["characters"][0]["name"] == "林晓"
+
+    async def test_load_runtime_config_budget_override_before_budget_manager_init(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import json
+
+        import src.config_runtime as cr_mod
+        import src.cost_control.budget_manager as bm_mod
+        from src.config import settings
+
+        class _CfgRedis:
+            async def get(self, key: str) -> str | None:
+                del key
+                return json.dumps({"llm_daily_budget_usd": 25.0, "character_tick_seconds": 45})
+
+        monkeypatch.setattr(bm_mod, "_budget_manager", None)
+        monkeypatch.setattr(cr_mod, "_instance", None)
+        old_budget = settings.llm_daily_budget_usd
+        old_tick = settings.character_tick_seconds
+        try:
+            loaded = await cr_mod.load_runtime_config(cast(Redis, _CfgRedis()))
+            assert loaded.llm_daily_budget_usd == 25.0
+            assert loaded.character_tick_seconds == 45
+            assert settings.llm_daily_budget_usd == 25.0
+            assert settings.character_tick_seconds == 45
+        finally:
+            settings.llm_daily_budget_usd = old_budget
+            settings.character_tick_seconds = old_tick
+            monkeypatch.setattr(cr_mod, "_instance", None)
+
+    def test_send_message_endpoints_bind_content_and_platform_to_body(self) -> None:
+        import inspect
+        from typing import get_args, get_origin
+
+        from fastapi.params import Body
+
+        from src.api.messages import send_message, send_message_stream
+
+        for fn in (send_message, send_message_stream):
+            sig = inspect.signature(fn)
+            for param_name in ("character_id", "user_id", "platform", "content"):
+                ann = sig.parameters[param_name].annotation
+                assert get_origin(ann) is not None, f"{fn.__name__}.{param_name} must be Annotated[..., Body(...)]"
+                assert any(isinstance(meta, Body) for meta in get_args(ann)[1:])
+
+    def test_state_codec_decodes_dirty_numeric_values_safely(self) -> None:
+        from src.core.state_codec import decode_state_value
+
+        assert decode_state_value("stamina", "80") == 80
+        assert decode_state_value("stamina", "60.5") == 60
+        assert decode_state_value("money", "") == 0
+        assert decode_state_value("money", "bad") == 0
+
+    async def test_admin_command_character_tick_routes_by_shard(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import json
+
+        import src.messaging.event_subscriber as sub_module
+        from src.config import settings
+        from src.messaging.event_subscriber import CHANNEL_ADMIN_COMMAND, DomainEventSubscriber
+
+        ticked: list[UUID] = []
+
+        class _FakeCharEngine:
+            async def tick_character(self, cid: UUID, *, has_interrupt: bool = False) -> None:
+                assert has_interrupt is True
+                ticked.append(cid)
+
+        target_id = uuid4()
+        owner_shard = 0 if owns_character_shard(target_id, 0, 2) else 1
+        other_shard = 1 - owner_shard
+
+        monkeypatch.setattr(sub_module, "get_character_engine", lambda: _FakeCharEngine())
+        monkeypatch.setattr(settings, "simulation_shard_total", 2, raising=False)
+        sub = DomainEventSubscriber(cast(Redis, _NoopRedis()), handle_shares=False, handle_admin_commands=True)
+
+        # 非归属分片忽略，不重复执行
+        monkeypatch.setattr(settings, "simulation_shard_index", other_shard, raising=False)
+        msg = json.dumps({"command": "character.tick", "character_id": str(target_id), "origin": "api-1"})
+        assert await sub.handle_message(CHANNEL_ADMIN_COMMAND, msg) is False
+        assert ticked == []
+
+        # 归属分片精确执行
+        monkeypatch.setattr(settings, "simulation_shard_index", owner_shard, raising=False)
+        assert await sub.handle_message(CHANNEL_ADMIN_COMMAND, msg) is True
+        assert ticked == [target_id]

@@ -56,11 +56,18 @@ class WorldService:
         except Exception as e:
             logger.warning("world_state_active_characters_failed", error=str(e))
 
+        parsed_temp: int | None = None
+        if temperature is not None and str(temperature).strip() != "":
+            try:
+                parsed_temp = int(float(str(temperature)))
+            except (TypeError, ValueError):
+                parsed_temp = None
+
         return {
             "tick_id": tick_id,
             "world_time": self._parse_world_time(world_time_raw),
             "weather": weather,
-            "temperature": int(temperature) if temperature is not None else None,
+            "temperature": parsed_temp,
             "active_characters": active_characters,
         }
 
@@ -91,6 +98,16 @@ class WorldService:
             world_engine = get_world_engine()
             if world_engine:
                 end_tick = world_engine.tick_id
+            else:
+                # 拆分部署下 API 进程无本地 WorldEngine，从 Redis world:state 获取最新全局 tick_id
+                redis = get_redis()
+                if redis is not None:
+                    try:
+                        raw_tick = await redis.hget("world:state", "tick_id")
+                        if raw_tick:
+                            end_tick = int(raw_tick)
+                    except Exception:
+                        pass
 
         stmt = (
             select(WorldEvent)

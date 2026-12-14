@@ -20,7 +20,11 @@ function ChatPage() {
   const [wsPending, setWsPending] = useState(false);
   const [optimisticText, setOptimisticText] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const { status: wsStatus, send: wsSend } = useChatSocket(characterId, {
+  const {
+    status: wsStatus,
+    send: wsSend,
+    streamingContent,
+  } = useChatSocket(characterId, {
     onError: (msg) => setErrorBanner(msg),
     onSettled: () => {
       setWsPending(false);
@@ -32,7 +36,7 @@ function ChatPage() {
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, optimisticText]);
+  }, [messages, optimisticText, streamingContent]);
 
   const isSending = wsPending || sendMutation.isPending;
 
@@ -163,9 +167,24 @@ function ChatPage() {
                 <div className="px-4 py-2.5 rounded-2xl text-sm bg-gradient-to-r from-sky-soft-300 to-sky-soft-400 text-white rounded-tr-md opacity-85">
                   {optimisticText}
                 </div>
-                <span className="text-[10px] text-twilight-300 mt-1 block px-1 animate-pulse">
-                  对方正在回复...
-                </span>
+                {streamingContent === null && (
+                  <span className="text-[10px] text-twilight-300 mt-1 block px-1 animate-pulse">
+                    对方正在思考...
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+          {streamingContent !== null && (
+            <div className="flex gap-3">
+              <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 bg-gradient-to-br from-sakura-300 to-sakura-500 text-white">
+                <Bot className="w-4 h-4" />
+              </div>
+              <div className="max-w-[75%]">
+                <div className="px-4 py-2.5 rounded-2xl text-sm leading-relaxed bg-white/80 text-twilight-600 rounded-tl-md border border-sakura-200/60 shadow-sm">
+                  {streamingContent || <span className="text-twilight-300">正在输入……</span>}
+                  <span className="inline-block w-1.5 h-4 ml-0.5 align-middle bg-sakura-400 animate-pulse rounded-sm" />
+                </div>
               </div>
             </div>
           )}
