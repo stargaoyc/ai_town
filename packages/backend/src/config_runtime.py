@@ -38,6 +38,7 @@ class RuntimeConfig(BaseModel):
     character_tick_seconds: int | None = Field(default=None, description="角色 Tick 间隔（秒）")
     character_max_concurrent: int | None = Field(default=None, description="角色并发上限")
     llm_daily_budget_usd: float | None = Field(default=None, description="LLM 日预算（美元）")
+    idle_autopause_minutes: int | None = Field(default=None, description="空闲自动降频阈值（分钟，0=禁用）")
     log_level: str | None = Field(default=None, description="日志级别")
 
     @model_validator(mode="after")
@@ -64,6 +65,8 @@ class RuntimeConfig(BaseModel):
             raise ValueError("character_max_concurrent 不能小于 1")
         if self.llm_daily_budget_usd is not None and self.llm_daily_budget_usd < 0:
             raise ValueError("llm_daily_budget_usd 不能为负数")
+        if self.idle_autopause_minutes is not None and self.idle_autopause_minutes < 0:
+            raise ValueError("idle_autopause_minutes 不能为负数")
         if self.log_level is not None and self.log_level not in ("debug", "info", "warning", "error"):
             raise ValueError("log_level 必须是 debug/info/warning/error")
         return self

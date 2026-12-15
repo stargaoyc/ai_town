@@ -233,16 +233,29 @@ async def run_reconciliation(redis: Redis, session_factory: SessionFactory) -> d
                 if fresh_version is None or int(fresh_version) != int(pg_state.version):
                     logger.debug("reconcile_skip_stale_snapshot", character_id=str(character.id))
                     continue
-                from src.core.locks import fenced_state_write
+                from src.core.locks import fenced_state_delete, fenced_state_write
                 from src.core.state_codec import encode_state_mapping
 
-                written = await fenced_state_write(
-                    redis,
-                    tick_lock_key,
-                    repair_token,
-                    key,
-                    encode_state_mapping({f: getattr(pg_state, f) for f in drift}),
-                )
+                non_null_fields = {f: getattr(pg_state, f) for f in drift if getattr(pg_state, f) is not None}
+                null_fields = [f for f in drift if getattr(pg_state, f) is None]
+
+                written = True
+                if non_null_fields:
+                    written = await fenced_state_write(
+                        redis,
+                        tick_lock_key,
+                        repair_token,
+                        key,
+                        encode_state_mapping(non_null_fields),
+                    )
+                if written and null_fields:
+                    written = await fenced_state_delete(
+                        redis,
+                        tick_lock_key,
+                        repair_token,
+                        key,
+                        null_fields,
+                    )
                 if not written:
                     logger.warning("reconcile_repair_fenced_rejected", character_id=str(character.id))
                     continue

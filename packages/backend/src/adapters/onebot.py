@@ -750,7 +750,7 @@ class OneBotAdapter:
                     self._record_action_response(action_resp)
                     continue
 
-                if event.get("post_type") == "message":
+                if (event.get("type") or event.get("post_type")) == "message":
                     # 消息事件先持久化到 Streams（断连兜底），随后交给
                     # 会话任务链异步执行，接收循环立即回到下一帧——慢回复不再
                     # 阻塞同连接的心跳与后续事件。XACK+XDEL 移至派发任务成功后
@@ -1053,6 +1053,10 @@ class OneBotAdapter:
         # 映射到内部用户标识
         internal_user_id = f"qq_{user_id}" if user_id is not None else "qq_unknown"
 
+        from src.core.idle_monitor import record_human_activity
+
+        await record_human_activity(redis_client)
+
         # 调用 MessageService 处理用户消息
         try:
             async with db.session() as session:
@@ -1115,7 +1119,9 @@ class OneBotAdapter:
                 message=reply_text,
             )
         except Exception as e:
-            # 发送失败必须释放槽位，否则重放被去重挡住、回复永久丢失
+            # 发送失败必须释放槽位并向上抛出：
+            # 1) 释放槽位避免重放被去重挡住；
+            # 2) 向上抛出使 _spawn_dispatch 不执行 XACK+XDEL，交由 _recovery_loop 断连恢复重投。
             if message_id:
                 await self._release_reply_slot(self_id, character_id, message_id)
             logger.error(
@@ -1124,6 +1130,7 @@ class OneBotAdapter:
                 error=str(e),
                 exc_info=True,
             )
+            raise
 
     async def _claim_reply_slot(self, self_id: str | None, character_id: UUID, message_id: str) -> bool:
         """认领回复槽位：SETNX 成功者才获得发送资格
@@ -1247,7 +1254,7 @@ class OneBotAdapter:
 
         流程：
         1. 获取 LLM 全局实例
-        2. 解析角色 ID 和角色名（A-6：判定与回复必须解析到同一角色）
+        2. 解析角色 ID 和角色名（判定与回复必须解析到同一角色）
         3. 调用 MessageService.should_reply_in_group 判断是否回复
 
         Args:
@@ -1263,8 +1270,7 @@ class OneBotAdapter:
         if llm_client is None or prompts_obj is None:
             return False, "llm_not_ready"
 
-        # 解析角色 ID（群聊场景）：必须带 group_id，否则群-角色映射永远失效，
-        # 判定角色与实际回复角色可能不一致（A-6）
+        # 解析角色 ID（群聊场景）：必须带 group_id，否则群-角色映射失效导致判定与回复角色不一致
         character_id = _resolve_character_id(is_group=True, group_id=group_id)
         if character_id is None:
             return False, "character_not_configured"

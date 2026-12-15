@@ -603,7 +603,7 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
         }
 
         # 分层渲染决策 Prompt：静态前缀走 system_prompt 激活 Prefix Caching，动态上下文走 user prompt
-        personality_text = ", ".join(character.traits.get("personality", [])) or "无"
+        personality_text = ", ".join((character.traits or {}).get("personality", [])) or "无"
         backstory_text = character.backstory or "无"
         output_example = _schema_example(schema)
         system_prompt: str | None = None
@@ -1225,6 +1225,36 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
             if executor_changes:
                 new_state.update(executor_changes)
 
+        # 连续二维情绪演化（Valence-Arousal）：赋予情绪惯性与自然回落（零额外 LLM 调用）
+        if settings.continuous_emotion_enabled:
+            from src.core.character.emotion import evolve_emotion, mood_to_vector, personality_baseline
+
+            character_obj = context.get("character")
+            baseline = personality_baseline(getattr(character_obj, "traits", None))
+            cur_v_raw = new_state.get("mood_valence")
+            cur_a_raw = new_state.get("mood_arousal")
+            if cur_v_raw is None or cur_a_raw is None:
+                cur_v, cur_a = mood_to_vector(new_state.get("mood"))
+            else:
+                cur_v, cur_a = float(cur_v_raw), float(cur_a_raw)
+
+            # 若本轮工具已显式改写 mood，则先将向量锚定到该 mood 再叠加自然演进
+            if new_state.get("mood") != context["state"].get("mood"):
+                cur_v, cur_a = mood_to_vector(new_state.get("mood"))
+
+            next_v, next_a, next_mood = evolve_emotion(
+                cur_v,
+                cur_a,
+                baseline=baseline,
+                action_id=decision.action,
+                stamina=int(new_state.get("stamina", 80) or 0),
+                satiety=int(new_state.get("satiety", 60) or 0),
+                relation_delta=int(context.get("last_relation_delta", 0) or 0),
+            )
+            new_state["mood_valence"] = next_v
+            new_state["mood_arousal"] = next_a
+            new_state["mood"] = next_mood
+
         # 动作截止时刻严格锚定在虚拟时钟轴上，供后续忙碌门控使用
         world_now = self._world_time_from_context(context) or datetime.now(UTC)
         action_end = compute_action_end_time(world_now, duration)
@@ -1275,6 +1305,12 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
                     stamina=int(new_state["stamina"]) if new_state.get("stamina") is not None else None,
                     satiety=int(new_state["satiety"]) if new_state.get("satiety") is not None else None,
                     mood=new_state.get("mood"),
+                    mood_valence=float(new_state["mood_valence"])
+                    if new_state.get("mood_valence") is not None
+                    else None,
+                    mood_arousal=float(new_state["mood_arousal"])
+                    if new_state.get("mood_arousal") is not None
+                    else None,
                     money=int(new_state["money"]) if new_state.get("money") is not None else None,
                     phone_battery=int(new_state["phone_battery"])
                     if new_state.get("phone_battery") is not None
@@ -1400,9 +1436,11 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
                 if scene_loader is not None:
                     await scene_loader.record_movement(str(character_id), str(old_location), str(new_location))
                 else:
-                    # loader 缺失时退化为仅维护计数缓存（拥挤度数据源不能断）
+                    # loader 缺失时退化为仅维护计数缓存（防负值漂移）
                     if old_location:
-                        await self.redis.hincrby(VISITORS_KEY, str(old_location), -1)
+                        remaining = await self.redis.hincrby(VISITORS_KEY, str(old_location), -1)
+                        if remaining <= 0:
+                            await self.redis.hdel(VISITORS_KEY, str(old_location))
                     await self.redis.hincrby(VISITORS_KEY, str(new_location), 1)
 
             ACTION_EXECUTION_TOTAL.labels(action_id=decision.action, status="success").inc()

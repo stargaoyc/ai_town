@@ -240,6 +240,11 @@ MEMORY_WRITE_GATED_TOTAL = Counter(
     "记忆写入被显著性门禁拦截的次数",
     ["action_id"],
 )
+MEMORY_ADMISSION_REJECTED_TOTAL = Counter(
+    "ai_town_memory_admission_rejected_total",
+    "记忆写前准入防线拦截的潜在注入次数",
+    ["trust_level", "reason"],
+)
 LLM_SCORE_TOTAL = Counter(
     "ai_town_llm_score_total",
     "LLM 记忆评分调用次数",
@@ -269,6 +274,10 @@ LLM_CIRCUIT_STATE = Gauge(
     "ai_town_circuit_breaker_state",
     "熔断器当前状态（0=CLOSED, 1=HALF_OPEN, 2=OPEN）",
     ["capability"],
+)
+TOWN_IDLE_MODE = Gauge(
+    "ai_town_town_idle_mode",
+    "小镇是否处于空闲自动降频模式（1=Eco 降频, 0=正常运行）",
 )
 
 

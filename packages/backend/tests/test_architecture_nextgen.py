@@ -370,7 +370,7 @@ class TestPrePerceptionFastPathAndCrossProcessBus:
         monkeypatch.setattr(system_module, "get_world_engine", lambda: None)
         monkeypatch.setattr(system_module, "get_llm", lambda: object())
         monkeypatch.setattr(system_module, "get_registry", lambda: object())
-        monkeypatch.setattr(system_module, "get_character_engine", lambda: object())
+        monkeypatch.setattr(system_module, "get_character_engine", lambda: None)
         monkeypatch.setattr(system_module, "get_embedding_worker", lambda: None)
         monkeypatch.setattr(system_module, "get_partition_scheduler", lambda: None)
         monkeypatch.setattr(system_module, "get_onebot_adapter", lambda: None)
@@ -794,3 +794,370 @@ class TestAuditClosureRegressions:
         monkeypatch.setattr(settings, "simulation_shard_index", owner_shard, raising=False)
         assert await sub.handle_message(CHANNEL_ADMIN_COMMAND, msg) is True
         assert ticked == [target_id]
+
+    def test_system1_handles_none_and_dirty_stats_without_false_emergency(self) -> None:
+        reg = _populated_registry()
+        now = datetime(2026, 7, 1, 14, 0, tzinfo=WORLD_TIMEZONE)
+        end = compute_action_end_time(now, 60)
+        state = {
+            "location": "cafe",
+            "stamina": None,
+            "satiety": "",
+            "phone_battery": "80.5",
+            "money": 100,
+            "social_energy": 60,
+            "current_action": {"action_id": "work_parttime_cafe", "virtual_end_time": end.isoformat()},
+        }
+        cands = reg.get_candidates(state, scene="cafe")
+        outcome = evaluate_fast_path(state=state, candidates=cands, world_now=now + timedelta(minutes=10))
+        # None / 空串按默认值 50 处理，不误判生理危机打断正在进行的动作
+        assert outcome.path == DecisionPath.SKIP_BUSY
+
+    async def test_plan_applier_attaches_world_timezone_on_update_deadline(self) -> None:
+        from src.core.character.plan_applier import PlanChangeApplier
+
+        captured: dict[str, Any] = {}
+
+        class _FakePlanRepo:
+            async def update_plan_scoped(self, plan_id: UUID, character_id: UUID, **updates: Any) -> bool:
+                del plan_id, character_id
+                captured.update(updates)
+                return True
+
+        await PlanChangeApplier.apply_changes(
+            cast(Any, _FakePlanRepo()),
+            uuid4(),
+            [{"planId": str(uuid4()), "deadline": "2026-07-10T18:00:00"}],
+        )
+        assert isinstance(captured["deadline"], datetime)
+        assert captured["deadline"].tzinfo == WORLD_TIMEZONE
+
+    def test_character_service_serialize_detail_handles_none_traits(self) -> None:
+        from src.services.character_service import CharacterService
+
+        char = SimpleNamespace(
+            id=uuid4(),
+            name="小雪",
+            age=20,
+            occupation="学生",
+            traits=None,
+            backstory="",
+            is_active=True,
+        )
+        st = SimpleNamespace(
+            location="home",
+            stamina=80,
+            satiety=70,
+            mood="calm",
+            money=100,
+            phone_battery=90,
+            social_energy=60,
+            current_action=None,
+            version=1,
+        )
+        detail = CharacterService.serialize_detail(cast(Any, char), cast(Any, st))
+        assert detail["character"]["personality"] == []
+        assert detail["character"]["traits"] == {}
+
+    async def test_domain_event_subscriber_invalidates_tool_cache_on_tools_scope(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import json
+
+        import src.tools.registry as tool_reg
+        from src.messaging.event_subscriber import CHANNEL_CONFIG_UPDATED, DomainEventSubscriber
+
+        invalidated = 0
+
+        def _fake_invalidate() -> None:
+            nonlocal invalidated
+            invalidated += 1
+
+        monkeypatch.setattr(tool_reg, "invalidate_enabled_cache", _fake_invalidate)
+        sub = DomainEventSubscriber(cast(Redis, _NoopRedis()), handle_shares=False)
+
+        handled = await sub.handle_message(
+            CHANNEL_CONFIG_UPDATED,
+            json.dumps({"scope": "tools", "namespace": "shop", "enabled": False, "origin": "remote-api"}),
+        )
+        assert handled is True
+        assert invalidated == 1
+
+    def test_world_event_schema_accepts_list_payload_for_festivals(self) -> None:
+        from src.schemas.world import WorldEventEntryOut, WorldEventOut
+
+        ev = WorldEventOut(
+            event_type="event",
+            payload=[{"id": "2026-07-07", "name": "夏日祭"}],
+            created_at="2026-07-07T08:00:00+08:00",
+        )
+        entry = WorldEventEntryOut(
+            id=str(uuid4()),
+            tick_id=42,
+            event_type="event",
+            payload=[{"id": "2026-07-07", "name": "夏日祭"}],
+        )
+        assert isinstance(ev.payload, list)
+        assert isinstance(entry.payload, list)
+
+    async def test_diary_service_generate_diary_returns_iso_strings(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.memory.diary_service import DiaryService
+        from src.schemas.api_out import DiaryOut
+
+        class _FakeMemRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def get_by_character_and_time_range(self, *args: Any, **kwargs: Any) -> list[Any]:
+                del args, kwargs
+                return [SimpleNamespace(content="在咖啡店喝了拿铁")]
+
+        class _PlainSession:
+            async def execute(self, *args: Any, **kwargs: Any) -> None:
+                del args, kwargs
+
+            async def commit(self) -> None:
+                return None
+
+        @asynccontextmanager
+        async def _factory() -> Any:
+            yield _PlainSession()
+
+        class _StubLLM:
+            async def structured_output(self, prompt: str, schema: Any) -> dict[str, str]:
+                del prompt, schema
+                return {"title": "晴朗的一天", "content": "喝了拿铁很开心。", "mood": "happy"}
+
+        class _StubPrompts:
+            def render(self, name: str, **kwargs: Any) -> str:
+                del kwargs
+                return name
+
+        monkeypatch.setattr("src.db.repositories.memory_repo.MemoryRepository", _FakeMemRepo)
+        svc = DiaryService(session_factory=_factory, llm_client=_StubLLM(), prompts=_StubPrompts())
+        world_now = datetime(2026, 7, 1, 22, 30, tzinfo=WORLD_TIMEZONE)
+        diary = await svc.generate_diary(uuid4(), "小艾", "week", world_now=world_now)
+        assert diary is not None
+        validated = DiaryOut.model_validate(diary)
+        assert validated.diary_date == world_now.isoformat()
+        assert validated.diary_end_date is not None
+
+    async def test_get_enabled_tools_disabling_one_namespace_keeps_others_enabled(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.tools.registry as reg_mod
+
+        class _PartialToolsRedis:
+            async def hgetall(self, key: str) -> dict[str, str]:
+                del key
+                return {"media.draw_image": "false", "media.generate_video": "false"}
+
+        reg_mod.invalidate_enabled_cache()
+        monkeypatch.setattr(reg_mod, "_get_redis", lambda: _PartialToolsRedis())
+        try:
+            enabled = await reg_mod.get_enabled_tools()
+            assert "media.draw_image" not in enabled
+            assert "media.generate_video" not in enabled
+            # 其余未写入 Redis 的工具必须保持默认启用
+            assert "shop.buy_item" in enabled
+            assert "world.get_world_info" in enabled
+        finally:
+            reg_mod.invalidate_enabled_cache()
+
+    def test_apply_cost_fields_handles_none_and_string_state_values(self) -> None:
+        from src.actions.base import Action, ActionCategory, apply_cost_fields
+
+        act = Action(
+            id="work",
+            name="打工",
+            category=ActionCategory.WORK,
+            energy_cost=-15,
+            satiety_cost=-10,
+            money_gain=100,
+        )
+        changes = apply_cost_fields({"stamina": None, "satiety": "50.5", "money": ""}, act)
+        assert changes["stamina"] == 0
+        assert changes["satiety"] == 40
+        assert changes["money"] == 100
+
+    async def test_message_service_redis_overlay_isolates_dirty_fields(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.memory.person_memory_service import PersonMemoryService
+        from src.messaging.service import MessageService
+
+        class _DirtyStateRedis:
+            async def hgetall(self, key: str) -> dict[str, str]:
+                if key.startswith("char:"):
+                    return {"location": "cafe", "stamina": "not-a-number", "mood": "excited"}
+                return {"world_time": '"2026-07-01T15:00:00+08:00"', "weather": "sunny"}
+
+        svc = MessageService(
+            session=cast(Any, object()),
+            llm=cast(Any, None),
+            prompts=cast(Any, None),
+            redis=cast(Redis, _DirtyStateRedis()),
+        )
+
+        async def _fake_pm(*_args: Any, **_kwargs: Any) -> str:
+            return "（初次与该用户交流）"
+
+        async def _fake_cognition(_cid: UUID) -> tuple[str, str]:
+            return ("无", "无")
+
+        async def _fake_recent(*_args: Any, **_kwargs: Any) -> tuple[str, str, str, str]:
+            return ("无", "无", "无", "无")
+
+        monkeypatch.setattr(PersonMemoryService, "get_relevant_context", _fake_pm)
+        monkeypatch.setattr(svc, "_load_cognition_texts", _fake_cognition)
+        monkeypatch.setattr(svc, "_load_recent_context", _fake_recent)
+
+        conv = SimpleNamespace(user_id="u1", context=None)
+        char = SimpleNamespace(id=uuid4(), name="小艾", traits={"personality": ["温柔"]}, backstory="咖啡店员")
+        st = SimpleNamespace(location="home", stamina=77, mood="calm")
+        ctx = await svc._build_context(
+            conversation=cast(Any, conv),
+            character=cast(Any, char),
+            state=cast(Any, st),
+            history=[],
+        )
+        assert ctx["location"] == "cafe"
+        assert ctx["mood"] == "excited"
+        # stamina 为脏值时回退 PG 原值，且不阻断后续 mood 叠加
+        assert ctx["energy"] == 77
+
+    async def test_fenced_state_delete_clears_stale_null_fields_with_lock_check(self) -> None:
+        from src.core.locks import _FENCED_STATE_DELETE_LUA, fenced_state_delete
+
+        class _LuaRedis:
+            def __init__(self) -> None:
+                self.lock = "tok-1"
+                self.state = {"current_action": '{"action_id":"sleep"}', "location": "home"}
+
+            async def eval(self, script: str, numkeys: int, *args: Any) -> int:
+                assert script == _FENCED_STATE_DELETE_LUA and numkeys == 2
+                token = str(args[2])
+                if token != self.lock:
+                    return 0
+                for f in args[3:]:
+                    self.state.pop(str(f), None)
+                return 1
+
+        r = _LuaRedis()
+        assert await fenced_state_delete(cast(Redis, r), "lock", "wrong-tok", "state", ["current_action"]) is False
+        assert "current_action" in r.state
+
+        assert await fenced_state_delete(cast(Redis, r), "lock", "tok-1", "state", ["current_action"]) is True
+        assert "current_action" not in r.state
+        assert r.state["location"] == "home"
+
+    async def test_dashboard_snapshot_returns_integer_temperature(self) -> None:
+        from src.messaging.websocket import _dashboard_snapshot
+
+        class _DashRedis:
+            async def hgetall(self, key: str) -> dict[str, str]:
+                if key == "world:state":
+                    return {
+                        "tick_id": "12",
+                        "world_time": '"2026-07-01T14:00:00+08:00"',
+                        "weather": "sunny",
+                        "temperature": "26",
+                        "day_phase": "afternoon",
+                    }
+                return {"cafe": "2"}
+
+            async def zrevrange(self, *args: Any, **kwargs: Any) -> list[str]:
+                del args, kwargs
+                return []
+
+            async def lrange(self, *args: Any, **kwargs: Any) -> list[str]:
+                del args, kwargs
+                return []
+
+        snap = await _dashboard_snapshot(_DashRedis(), "u1")
+        assert snap["world"]["temperature"] == 26
+        assert isinstance(snap["world"]["temperature"], int)
+
+    async def test_trace_span_masks_sensitive_args_and_skips_self(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.observability.tracing as tracing_mod
+
+        attrs: dict[str, Any] = {}
+
+        class _RecordingSpan:
+            def is_recording(self) -> bool:
+                return True
+
+            def set_attribute(self, k: str, v: Any) -> None:
+                attrs[k] = v
+
+            def record_exception(self, exc: Exception) -> None:
+                del exc
+
+        class _RecordingTracer:
+            def start_as_current_span(self, name: str) -> Any:
+                del name
+                from contextlib import contextmanager
+
+                @contextmanager
+                def _cm() -> Any:
+                    yield _RecordingSpan()
+
+                return _cm()
+
+        monkeypatch.setattr(tracing_mod, "get_tracer", lambda name="ai-town": _RecordingTracer())
+
+        class _Svc:
+            @tracing_mod.trace_span("test.op")
+            async def do_work(self, api_key: str, user_id: str) -> str:
+                del api_key
+                return user_id
+
+        assert await _Svc().do_work("sk-super-secret", "u-42") == "u-42"
+        assert "args.self" not in attrs
+        assert attrs["args.api_key"] == "***"
+        assert "u-42" in str(attrs["args.user_id"])
+
+    async def test_person_memory_append_embeds_outside_db_transaction(self) -> None:
+        from src.memory.person_memory_service import PersonMemoryService
+
+        events: list[str] = []
+
+        class _EmbedLLM:
+            async def embed(self, text: str) -> list[float]:
+                events.append(f"embed:{text}")
+                return [0.1, 0.2]
+
+        class _TrackedSession:
+            def add(self, obj: Any) -> None:
+                events.append(f"add:{obj.content}")
+
+            async def commit(self) -> None:
+                events.append("commit")
+
+        @asynccontextmanager
+        async def _factory() -> Any:
+            events.append("session_open")
+            yield _TrackedSession()
+            events.append("session_close")
+
+        svc = PersonMemoryService(session_factory=_factory, llm_client=_EmbedLLM())
+        await svc._append_entries(uuid4(), "u1", "web", ["喜欢拿铁", "养了一只橘猫"])
+
+        assert events[:2] == ["embed:喜欢拿铁", "embed:养了一只橘猫"]
+        assert events[2] == "session_open"
+        assert "commit" in events
+
+    def test_person_memory_bigram_fallback_keeps_recent_when_no_overlap(self) -> None:
+        from src.memory.person_memory_service import PersonMemoryService
+
+        rows = [("用户养了一只橘猫", None), ("用户在准备考研", None)]
+        # 无词汇重叠的日常寒暄不应丢弃全部用户记忆，需回退最近条目
+        selected = PersonMemoryService._bigram_select(rows, "早安呀")
+        assert selected == ["用户养了一只橘猫", "用户在准备考研"]
+        # 有重叠时优先返回命中的相关事实
+        matched = PersonMemoryService._bigram_select(rows, "橘猫今天怎么样")
+        assert matched == ["用户养了一只橘猫"]

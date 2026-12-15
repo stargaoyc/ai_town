@@ -45,6 +45,10 @@ class FakeRedis:
         self.hincrby_calls.append((key, field, amount))
         return amount
 
+    async def hdel(self, key: str, *fields: str) -> int:
+        del key
+        return len(fields)
+
     async def sadd(self, key: str, member: str) -> int:
         return 1
 

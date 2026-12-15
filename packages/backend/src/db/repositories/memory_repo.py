@@ -18,9 +18,9 @@ from src.db.repositories.base import BaseRepository
 
 logger = get_logger()
 
-# 混合排序公式：语义相似度 + 重要性 + 指数时间衰减（25% 保底，钳制时钟回拨）
+# 混合排序公式：语义相似度 + 重要性 + 高频召回抗衰减加成 + 指数时间衰减（25% 保底，钳制时钟回拨）
 _HYBRID_SCORE_SQL = (
-    "(sim_score * 0.6 + importance * 0.25)"
+    "(sim_score * 0.6 + importance * 0.25 + LEAST(0.15, LN(1 + COALESCE(access_count, 0)) * 0.05))"
     " * (0.25 + 0.75 * exp(- GREATEST(0,"
     " EXTRACT(EPOCH FROM (now() - timestamp)) / 86400.0) / 30.0))"
 )
@@ -446,6 +446,23 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         )
         return fused[:top_k]
 
+    async def record_access(self, character_id: UUID, episode_ids: list[UUID]) -> None:
+        """更新被检索召回记忆的引用计数与最近访问时间，支持高频记忆抗衰减。"""
+        if not episode_ids:
+            return
+        stmt = (
+            update(MemoryEpisode)
+            .where(
+                MemoryEpisode.character_id == character_id,
+                MemoryEpisode.id.in_(episode_ids),
+            )
+            .values(
+                access_count=MemoryEpisode.access_count + 1,
+                last_accessed_at=datetime.now(UTC),
+            )
+        )
+        await self.session.execute(stmt)
+
     async def search_hybrid(
         self,
         character_id: UUID,
@@ -454,7 +471,7 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         *,
         query_text: str | None = None,
     ) -> list[dict[str, Any]]:
-        """混合检索：单分区 HNSW 向量召回 + 重要性/时间衰减 + 可选 RRF 词汇重排。"""
+        """混合检索：单分区 HNSW 向量召回 + 重要性/引用抗衰减/时间衰减 + 可选 RRF 词汇重排。"""
         connection = await self.session.connection()
         raw_conn = await connection.get_raw_connection()
         dbapi_conn = raw_conn.driver_connection
@@ -467,6 +484,7 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         query_sql = f"""
             WITH candidates AS (
                 SELECT id, content, importance, timestamp, source_type, is_reflected,
+                       COALESCE(access_count, 0) AS access_count,
                        1 - (embedding <=> $2::halfvec) AS sim_score
                 FROM memory_episodes
                 WHERE character_id = $1 AND materialized = TRUE
@@ -491,6 +509,12 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         rows = [dict(row) for row in result]
         if query_text:
             rows = self.rerank_with_rrf(rows, query_text, top_k)
+        if rows:
+            try:
+                hit_ids = [row["id"] for row in rows if row.get("id") is not None]
+                await self.record_access(character_id, hit_ids)
+            except Exception as exc:
+                logger.debug("memory_record_access_failed", error=str(exc))
         logger.info(
             "memory_search_hybrid",
             character_id=str(character_id),
@@ -505,34 +529,23 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         top_k: int = 10,
         *,
         allow_cross_character: bool,
+        query_text: str | None = None,
     ) -> list[dict[str, Any]]:
-        """跨角色全局混合检索（无 character_id 谓词，探测全部 HASH 分区）
-
-        与 search_hybrid 完全同一评分公式（含 GREATEST(0, ·) 时钟回拨钳制）；
-        无分区键谓词时 planner 对每个分区的 HNSW 做有序扫描再 MergeAppend。
-        JOIN characters 带出角色名，供管理端调试展示归属。
-
-        ⚠️ 跨角色检索仅限管理面：调用方必须显式传 allow_cross_character=True
-        声明范围扩张，并自行确保上游有 admin 鉴权（当前唯一调用方
-        admin.vector_search 由 Admin RBAC 依赖守护）；缺省不传即 TypeError，
-        防止未来非管理调用方无意识越过角色边界。
-        Tick 主流程必须走带角色过滤的 search_hybrid，
-        避免跨角色记忆串扰污染决策上下文。
-        """
-        # 1. 获取底层 asyncpg 连接
+        """跨角色全局混合检索（无 character_id 谓词，探测全部 HASH 分区，支持可选 RRF 词汇重排）。"""
         connection = await self.session.connection()
         raw_conn = await connection.get_raw_connection()
         dbapi_conn = raw_conn.driver_connection
         assert dbapi_conn is not None
 
-        # 2. 设置 HNSW 检索参数（事务内生效；int 插值防注入）
         await dbapi_conn.execute(f"SET LOCAL hnsw.ef_search = {int(settings.hnsw_ef_search)}")
 
-        # 3. 向量召回 + 混合排序（评分公式与 search_hybrid 共享单一真相源）
+        pool_limit = top_k * settings.retrieval_candidate_multiplier
+        fetch_limit = pool_limit if query_text else top_k
         query_sql = f"""
             WITH candidates AS (
                 SELECT m.id, m.character_id, c.name AS character_name,
                        m.content, m.importance, m.timestamp, m.source_type, m.is_reflected,
+                       COALESCE(m.access_count, 0) AS access_count,
                        1 - (m.embedding <=> $1::halfvec) AS sim_score
                 FROM memory_episodes m
                 JOIN characters c ON c.id = m.character_id
@@ -552,9 +565,11 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         result = await dbapi_conn.fetch(
             query_sql,
             vec_str,
-            top_k * settings.retrieval_candidate_multiplier,
-            top_k,
+            pool_limit,
+            fetch_limit,
         )
         rows = [dict(row) for row in result]
+        if query_text:
+            rows = self.rerank_with_rrf(rows, query_text, top_k)
         logger.info("memory_search_hybrid_global", top_k=top_k, returned=len(rows))
         return rows

@@ -124,6 +124,12 @@ class DomainEventSubscriber:
             return False
 
         if channel == CHANNEL_CONFIG_UPDATED:
+            if payload.get("scope") == "tools":
+                from src.tools.registry import invalidate_enabled_cache
+
+                invalidate_enabled_cache()
+                logger.info("tool_enabled_cache_invalidated_from_event", origin=payload.get("origin"))
+                return True
             await load_runtime_config(self.redis)
             logger.info("runtime_config_synced_from_event", origin=payload.get("origin"))
             return True

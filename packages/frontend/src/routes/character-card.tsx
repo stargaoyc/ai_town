@@ -18,23 +18,30 @@ export const Route = createFileRoute("/character-card")({
   component: CharacterCardPage,
 });
 
+// 安全转义双引号 YAML 字符串标量，防止反斜杠、引号与换行破坏导出的角色卡
+function yamlString(val: string): string {
+  const escaped = val
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\r/g, "\\r")
+    .replace(/\n/g, "\\n")
+    .replace(/\t/g, "\\t");
+  return `"${escaped}"`;
+}
+
 // 将值转换为 YAML 友好的字符串表示
 function yamlValue(val: unknown, indent = 0): string {
   const pad = "  ".repeat(indent);
   if (val === null || val === undefined) return '""';
   if (typeof val === "string") {
-    // 含特殊字符的字符串加引号
-    if (/[:#[\]{}&*!|>'"%@`]/.test(val) || val.includes("\n")) {
-      return `"${val.replace(/"/g, '\\"')}"`;
-    }
-    return `"${val}"`;
+    return yamlString(val);
   }
   if (typeof val === "number" || typeof val === "boolean") return String(val);
   if (Array.isArray(val)) {
     if (val.length === 0) return "[]";
     return val
       .map((v) => {
-        if (typeof v === "string") return `${pad}  - "${v}"`;
+        if (typeof v === "string") return `${pad}  - ${yamlString(v)}`;
         return `${pad}  - ${yamlValue(v, indent + 1)}`;
       })
       .join("\n");
@@ -51,36 +58,40 @@ function yamlValue(val: unknown, indent = 0): string {
       })
       .join("\n");
   }
-  return String(val);
+  return yamlString(String(val));
 }
 
-// 将角色对象转换为 YAML 格式字符串
+// 将角色对象转换为符合后端 CharacterCard (extra="forbid") 契约的 YAML 字符串
 function characterToYaml(char: Omit<Character, "state">): string {
   const lines: string[] = [];
   lines.push(`# AI Town 角色卡`);
-  lines.push(`name: "${char.name}"`);
-  lines.push(`id: "${char.id}"`);
-  lines.push(`age: ${char.age ?? '""'}`);
-  lines.push(`occupation: "${char.occupation ?? ""}"`);
+  lines.push(`# id: ${char.id}`);
+  lines.push(`name: ${yamlString(char.name)}`);
+  lines.push(`age: ${char.age ?? "null"}`);
+  lines.push(`occupation: ${char.occupation ? yamlString(char.occupation) : "null"}`);
   lines.push(`is_active: ${char.is_active}`);
-  lines.push(`avatar_url: "${char.avatar_url ?? ""}"`);
+  lines.push(`avatar_url: ${char.avatar_url ? yamlString(char.avatar_url) : "null"}`);
 
   // traits 处理
   if (char.traits && Object.keys(char.traits).length > 0) {
     lines.push("traits:");
     for (const [key, value] of Object.entries(char.traits)) {
       if (Array.isArray(value)) {
-        lines.push(`  ${key}:`);
-        for (const item of value) {
-          lines.push(`    - "${String(item)}"`);
+        if (value.length === 0) {
+          lines.push(`  ${key}: []`);
+        } else {
+          lines.push(`  ${key}:`);
+          for (const item of value) {
+            lines.push(`    - ${yamlString(String(item))}`);
+          }
         }
       } else if (typeof value === "object" && value !== null) {
         lines.push(`  ${key}:`);
         for (const [subKey, subVal] of Object.entries(value as Record<string, unknown>)) {
-          lines.push(`    ${subKey}: ${yamlValue(subVal)}`);
+          lines.push(`    ${subKey}: ${yamlValue(subVal, 2)}`);
         }
       } else {
-        lines.push(`  ${key}: ${yamlValue(value)}`);
+        lines.push(`  ${key}: ${yamlValue(value, 1)}`);
       }
     }
   } else {

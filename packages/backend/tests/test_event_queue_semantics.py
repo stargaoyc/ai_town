@@ -363,17 +363,38 @@ async def test_reply_claim_happens_between_generation_and_send(reply_harness: Re
 
 
 async def test_send_failure_releases_reply_slot(reply_harness: ReplyHarness) -> None:
-    """H4：发送失败后槽位被释放，同一条消息可重新认领"""
+    """发送失败后释放去重槽位并向上抛错（使派发链保留 Stream 条目交由恢复循环重投）"""
     h = reply_harness
     h.fail_send = True
 
-    await h.bot.handle_event(dict(PRIVATE_EVENT), _cast_ws())
+    with pytest.raises(RuntimeError, match="send failed"):
+        await h.bot.handle_event(dict(PRIVATE_EVENT), _cast_ws())
     assert await h.bot._claim_reply_slot(_DEDUP_SELF, _DEDUP_CHARACTER, "m1") is True
 
     assert h.sent_messages == []
     # 生成后认领；发送失败即释放；随后重放可再次认领（最后的 set 即重试成功）
     assert h.order == ["generate", f"set:{_DEDUP_KEY}", f"del:{_DEDUP_KEY}", f"set:{_DEDUP_KEY}"]
     assert _DEDUP_KEY in h.redis.keys
+
+
+async def test_spawn_dispatch_keeps_stream_entry_when_send_fails(reply_harness: ReplyHarness) -> None:
+    """发送失败上抛后，_spawn_dispatch 不得移除 Stream 条目，且去重槽位已释放可供重放"""
+    h = reply_harness
+    h.fail_send = True
+
+    class _RecordingQueue:
+        def __init__(self) -> None:
+            self.removed: list[str] = []
+
+        async def remove(self, entry_id: str) -> None:
+            self.removed.append(entry_id)
+
+    queue = _RecordingQueue()
+    h.bot._spawn_dispatch(dict(PRIVATE_EVENT), _cast_ws(), (cast(Any, queue), "entry-1"))
+    await h.bot._chat_chains["u:42"]
+
+    assert queue.removed == []
+    assert _DEDUP_KEY not in h.redis.keys
 
 
 async def test_duplicate_reply_skipped_when_slot_taken(reply_harness: ReplyHarness) -> None:

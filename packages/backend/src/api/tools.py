@@ -7,13 +7,14 @@
 
 from __future__ import annotations
 
+import json
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 from structlog import get_logger
 
 from src.auth.rbac import require_role
-from src.runtime import get_redis
+from src.runtime import RUNTIME_INSTANCE_ID, get_redis
 from src.schemas.api_out import (
     ServerDetailOut,
     ServersHealthOut,
@@ -208,14 +209,26 @@ async def toggle_tool_server(
     enabled = bool(payload.get("enabled", True))
     redis = get_redis()
     if redis is None:
-        raise HTTPException(500, "Redis not available")
+        raise HTTPException(503, "Redis not available")
 
     ns_tools = _namespace_tools(server_name)
     mapping = {t: "true" if enabled else "false" for t in ns_tools}
     if mapping:
-        await redis.hset(TOOLS_ENABLED_KEY, mapping=mapping)  # type: ignore
-    # 立即失效进程内缓存，使工具开关状态立刻生效
+        await redis.hset(TOOLS_ENABLED_KEY, mapping=mapping)  # type: ignore[arg-type]
+    # 立即失效本地缓存，并经 Pub/Sub 通知所有 API 与 Worker 副本同步失效工具开关缓存
     invalidate_enabled_cache()
+    try:
+        from src.messaging.event_subscriber import CHANNEL_CONFIG_UPDATED
+
+        await redis.publish(
+            CHANNEL_CONFIG_UPDATED,
+            json.dumps(
+                {"scope": "tools", "namespace": server_name, "enabled": enabled, "origin": RUNTIME_INSTANCE_ID},
+                ensure_ascii=False,
+            ),
+        )
+    except Exception as exc:
+        logger.warning("tool_toggle_broadcast_failed", namespace=server_name, error=str(exc))
 
     logger.info(
         "tool_namespace_toggled",

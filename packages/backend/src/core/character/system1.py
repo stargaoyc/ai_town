@@ -51,10 +51,26 @@ def _pick_candidate(candidates: list[Action], *preferred_ids: str) -> Action | N
     return None
 
 
+def _safe_stat(state: dict[str, Any], key: str, default: int = 50) -> int:
+    """安全解析状态数值，避免 None、空串或浮点字符串误触生理危机或抛异常。"""
+    raw = state.get(key)
+    if raw is None or isinstance(raw, bool):
+        return default
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, float):
+        return int(raw)
+    try:
+        text = str(raw).strip()
+        return int(float(text)) if text else default
+    except (TypeError, ValueError):
+        return default
+
+
 def _has_physiological_emergency(state: dict[str, Any]) -> bool:
     """是否存在需要立即打断当前动作的生理危机。"""
-    stamina = int(state.get("stamina", 50) or 0)
-    satiety = int(state.get("satiety", 50) or 0)
+    stamina = _safe_stat(state, "stamina", 50)
+    satiety = _safe_stat(state, "satiety", 50)
     return stamina <= _CRITICAL_STAMINA or satiety <= _CRITICAL_SATIETY
 
 
@@ -96,9 +112,9 @@ def evaluate_fast_path(
     if not settings.system1_enabled or has_interrupt:
         return FastPathOutcome(path=DecisionPath.SYSTEM2, reason="interrupt_or_system1_disabled")
 
-    stamina = int(state.get("stamina", 50) or 0)
-    satiety = int(state.get("satiety", 50) or 0)
-    battery = int(state.get("phone_battery", 50) or 0)
+    stamina = _safe_stat(state, "stamina", 50)
+    satiety = _safe_stat(state, "satiety", 50)
+    battery = _safe_stat(state, "phone_battery", 50)
 
     # 2. 极端疲劳：优先睡眠，非居住场景就地休息
     if stamina <= _CRITICAL_STAMINA:

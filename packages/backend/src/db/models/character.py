@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, Text, func
+from sqlalchemy import Boolean, Float, ForeignKey, Index, Integer, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB, TIMESTAMP
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from uuid6 import uuid7
@@ -46,6 +46,8 @@ class CharacterState(Base):
     stamina: Mapped[int] = mapped_column(Integer, default=80)
     satiety: Mapped[int] = mapped_column(Integer, default=60)
     mood: Mapped[str | None] = mapped_column(String(20))
+    mood_valence: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    mood_arousal: Mapped[float] = mapped_column(Float, default=0.35, nullable=False)
     money: Mapped[int] = mapped_column(Integer, default=500)
     inventory: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     current_action: Mapped[dict[str, Any] | None] = mapped_column(JSONB)

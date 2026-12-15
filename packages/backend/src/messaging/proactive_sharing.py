@@ -268,7 +268,7 @@ class ProactiveSharingService:
             return False, "location_change_skip"
 
         # 规则 4：日常行为偶尔分享
-        if action and action.action_id in ("read_book", "relax", "use_phone", "eat_at_home"):
+        if action and action.action_id in ("relax", "use_phone", "eat_at_home"):
             if random.random() < settings.share_probability_routine:
                 return True, f"routine_{action.action_id}"
             return False, f"routine_{action.action_id}_skip"
@@ -475,27 +475,30 @@ class ProactiveSharingService:
 
         seen_users: set[str] = set()
         qq_numbers: set[str] = set()
+        char_id_str = str(character_id)
+        char_name = character.name
         for conv in conversations:
             try:
-                await self.message_repo.add(
-                    conversation_id=conv.id,
-                    sender="character",
-                    content=content,
-                    extra_data={
-                        "share_type": "proactive",
-                        "share_id": share_id,
-                        "character_id": str(character_id),
-                        "character_name": character.name,
-                        "sent_at": now.isoformat(),
-                    },
-                )
+                # 单条会话使用 SAVEPOINT，避免某条失败回滚前面已成功写入的会话消息
+                async with self.session.begin_nested():
+                    await self.message_repo.add(
+                        conversation_id=conv.id,
+                        sender="character",
+                        content=content,
+                        extra_data={
+                            "share_type": "proactive",
+                            "share_id": share_id,
+                            "character_id": char_id_str,
+                            "character_name": char_name,
+                            "sent_at": now.isoformat(),
+                        },
+                    )
                 seen_users.add(conv.user_id)
                 if getattr(conv, "platform", None) == "qq":
                     uid_str = str(conv.user_id or "")
                     if uid_str.startswith("qq_") and uid_str[3:].isdigit():
                         qq_numbers.add(uid_str[3:])
             except Exception as e:
-                await self.session.rollback()
                 logger.error(
                     "share_delivery_failed",
                     conversation_id=str(conv.id),
@@ -510,11 +513,11 @@ class ProactiveSharingService:
                 OutboxEvent(
                     event_type="share.created",
                     aggregate_type="character",
-                    aggregate_id=str(character_id),
+                    aggregate_id=char_id_str,
                     payload={
                         "share_id": share_id,
-                        "character_id": str(character_id),
-                        "character_name": character.name,
+                        "character_id": char_id_str,
+                        "character_name": char_name,
                         "content": content,
                         "user_ids": sorted(seen_users),
                         "qq_numbers": sorted(qq_numbers),
@@ -528,17 +531,17 @@ class ProactiveSharingService:
         # 先 commit 落库，再触发本进程推送，避免消息回滚导致幽灵投递
         await self.session.commit()
 
-        # 受管后台任务：裸 create_task 无强引用，可能被 GC 静默回收
+        # 受管后台任务：传递纯字符串值，避免跨会话持有 ORM 实体引用
         from src.core.background import spawn_background
 
         for user_id in seen_users:
             spawn_background(
-                self._push_ws_share(user_id, character, content, now),
-                name=f"share_ws:{character_id}:{user_id}",
+                self._push_ws_share(user_id, char_id_str, char_name, content, now),
+                name=f"share_ws:{char_id_str}:{user_id}",
             )
             spawn_background(
-                self._push_share_notification(user_id, character.name, content),
-                name=f"share_notif:{character_id}:{user_id}",
+                self._push_share_notification(user_id, char_name, content),
+                name=f"share_notif:{char_id_str}:{user_id}",
             )
 
         return len(seen_users)
@@ -546,26 +549,23 @@ class ProactiveSharingService:
     async def _push_ws_share(
         self,
         user_id: str,
-        character: Character,
+        character_id: str,
+        character_name: str,
         content: str,
         now: datetime,
     ) -> None:
-        """后台推送 WebSocket 分享消息
-
-        连接表 key 均为 str：character_id 必须显式转 str，UUID 类型会导致
-        key 永不相等、Web 端推送静默失败。
-        """
+        """后台推送 WebSocket 分享消息。"""
         if self.ws_manager is None:
             return
         try:
             await self.ws_manager.send_to_user(
                 user_id=user_id,
-                character_id=str(character.id),
+                character_id=character_id,
                 message={
                     "type": "share",
                     "content": content,
-                    "character_name": character.name,
-                    "character_id": str(character.id),
+                    "character_name": character_name,
+                    "character_id": character_id,
                     "timestamp": now.isoformat(),
                 },
             )

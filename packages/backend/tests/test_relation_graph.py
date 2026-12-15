@@ -25,12 +25,17 @@ _CHAR_B = UUID("01964000-0000-7000-8000-000000000002")
 class FakeRedis:
     def __init__(self) -> None:
         self.store: dict[str, dict[str, str]] = {}
+        self.ttls: dict[str, int] = {}
 
     async def hset(self, key: str, mapping: dict[str, str] | None = None, **kwargs: object) -> None:
         self.store[key] = {k: str(v) for k, v in (mapping or {}).items()}
 
     async def hgetall(self, key: str) -> dict[str, str]:
         return dict(self.store.get(key, {}))
+
+    async def expire(self, key: str, ttl: int) -> bool:
+        self.ttls[key] = ttl
+        return True
 
 
 class FakeRelationRepo:
@@ -90,3 +95,24 @@ async def test_no_upgrade_log_when_type_unchanged() -> None:
         await graph.update_on_interaction(_CHAR_A, _CHAR_B, strength_delta=+1)
 
     assert not _upgrade_events(logs)
+
+
+async def test_interaction_without_notes_preserves_existing_notes_and_sets_cache_ttl() -> None:
+    redis = FakeRedis()
+    repo = FakeRelationRepo()
+    repo.relations[(_CHAR_A, _CHAR_B)].notes = "老同学"
+    repo.relations[(_CHAR_B, _CHAR_A)].notes = "老同学"
+    graph = RelationGraph(cast(AsyncSession, object()), cast(Redis, redis))
+    graph.repo = cast(RelationRepository, repo)
+
+    snap_ab, _snap_ba = await graph.update_on_interaction(_CHAR_A, _CHAR_B, strength_delta=+2)
+    assert snap_ab.notes == "老同学"
+    assert repo.relations[(_CHAR_A, _CHAR_B)].notes == "老同学"
+
+    key_ab = RelationGraph.RELATION_KEY.format(character_id=_CHAR_A, target_id=_CHAR_B)
+    assert redis.store[key_ab]["notes"] == "老同学"
+    assert redis.ttls[key_ab] == RelationGraph.RELATION_CACHE_TTL_SECONDS
+
+    snap_ab2, _ = await graph.update_on_interaction(_CHAR_A, _CHAR_B, strength_delta=+1, notes="一起喝了拿铁")
+    assert snap_ab2.notes == "一起喝了拿铁"
+    assert redis.store[key_ab]["notes"] == "一起喝了拿铁"

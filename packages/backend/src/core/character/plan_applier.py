@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -11,6 +11,7 @@ from structlog import get_logger
 
 from src.actions import DecisionResult
 from src.config import settings
+from src.core.clock import parse_world_time
 from src.db.models import Plan
 from src.db.repositories import PlanRepository
 
@@ -132,9 +133,10 @@ class PlanChangeApplier:
                 updates["priority"] = max(1, min(5, new_priority))
             raw_deadline = change.get("deadline")
             if isinstance(raw_deadline, str) and raw_deadline.strip():
-                try:
-                    updates["deadline"] = datetime.fromisoformat(raw_deadline.strip())
-                except ValueError:
+                parsed_deadline = parse_world_time(raw_deadline.strip())
+                if parsed_deadline is not None:
+                    updates["deadline"] = parsed_deadline
+                else:
                     logger.warning("plan_change_invalid_deadline", deadline=raw_deadline)
             if not updates:
                 continue
@@ -168,14 +170,10 @@ class PlanChangeApplier:
             deadline: datetime | None = None
             raw_deadline = change.get("deadline")
             if isinstance(raw_deadline, str) and raw_deadline.strip():
-                try:
-                    parsed_deadline = datetime.fromisoformat(raw_deadline.strip())
-                    # LLM 输出的 deadline 通常不带时区（与 world_time 同为 +08 墙钟语义），
-                    # 补 +08:00 使 Python 层与 DB 读出的 aware datetime 可安全比较
-                    if parsed_deadline.tzinfo is None:
-                        parsed_deadline = parsed_deadline.replace(tzinfo=timezone(timedelta(hours=8)))
+                parsed_deadline = parse_world_time(raw_deadline.strip())
+                if parsed_deadline is not None:
                     deadline = parsed_deadline
-                except ValueError:
+                else:
                     logger.warning("plan_create_invalid_deadline", deadline=raw_deadline)
             description = change.get("description")
             # 0025：制定理由（与 action_records.reason 同源语义，供 auto_complete 对照）

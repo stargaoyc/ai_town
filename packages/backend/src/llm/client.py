@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -28,7 +29,7 @@ from src.cost_control import (
     get_circuit_breaker,
 )
 from src.llm.fallback import ModelSource, ModelSourcePool, invoke_with_fallback
-from src.observability.tracing import trace_span
+from src.observability.tracing import set_genai_span_attributes, trace_span
 
 logger = get_logger(__name__)
 
@@ -163,18 +164,30 @@ class LLMClient:
             base_url=settings.openai_base_url,
             model=settings.model_chat,
         )
+        utility_model = settings.model_utility.strip()
+        self._utility_pool: ModelSourcePool | None = (
+            ModelSourcePool(
+                api_key=settings.openai_api_key,
+                base_url=settings.openai_base_url,
+                model=utility_model,
+            )
+            if utility_model and utility_model != settings.model_chat
+            else None
+        )
         embed_api_key = settings.embedding_model_key or settings.openai_api_key
         embed_base_url = settings.embedding_model_url or settings.openai_base_url
+        # Embedding 源池显式隔离 fallback_sources，避免主源故障时误把向量请求打向 chat 专用备用模型
         self._embed_pool = ModelSourcePool(
             api_key=embed_api_key,
             base_url=embed_base_url,
             model=settings.model_embedding,
+            fallback_sources="[]",
         )
         # 复用主源持久化客户端，避免额外连接池
         self.openai: AsyncOpenAI = self._source_pool.get_client(0)
         self._embedding_client: AsyncOpenAI = self._embed_pool.get_client(0)
 
-        self._embed_cache: dict[str, list[float]] = {}
+        self._embed_cache: OrderedDict[str, list[float]] = OrderedDict()
         self._embed_cache_max = 512
         self._http_client: httpx.AsyncClient | None = None
 
@@ -183,11 +196,19 @@ class LLMClient:
             self._http_client = httpx.AsyncClient(timeout=60.0)
         return self._http_client
 
+    def _pool_for_model(self, model: str = "chat") -> ModelSourcePool:
+        """按逻辑档位路由模型源池：utility 档优先走轻量工具模型，未配置则回退 chat 主池。"""
+        if model == "utility" and self._utility_pool is not None:
+            return self._utility_pool
+        return self._source_pool
+
     async def close(self) -> None:
         """关闭所有持久 HTTP 客户端与连接池。"""
         if self._http_client and not self._http_client.is_closed:
             await self._http_client.aclose()
         await self._source_pool.close()
+        if self._utility_pool is not None:
+            await self._utility_pool.close()
         await self._embed_pool.close()
 
     # === Embedding ===
@@ -249,12 +270,14 @@ class LLMClient:
             )
         return out
 
+    @trace_span("llm.embed")
     async def embed(self, text: str) -> list[float]:
-        """生成文本嵌入向量（带进程内缓存、多源降级与 embed 独立熔断）。"""
+        """生成文本嵌入向量（带进程内 LRU 缓存、多源降级与 embed 独立熔断）。"""
         if settings.llm_mock_enabled:
             return self._mock_embedding(text)
         cached = self._embed_cache.get(text)
         if cached is not None:
+            self._embed_cache.move_to_end(text)
             return cached
         await self._check_cost_control(capability="embed")
         start_perf = time.perf_counter()
@@ -280,10 +303,12 @@ class LLMClient:
             est_tokens = max(1, len(text) // 2)
             est_cost = estimate_cost(est_tokens, 0, model=used_model)
             self._record_embedding_metrics(elapsed, est_tokens, est_cost, model=used_model)
+            set_genai_span_attributes(operation="embeddings", model=used_model, input_tokens=est_tokens)
             await self._record_cost_control_success(est_tokens, est_cost, capability="embed")
-            if len(self._embed_cache) >= self._embed_cache_max:
-                self._embed_cache.clear()
             self._embed_cache[text] = embedding
+            self._embed_cache.move_to_end(text)
+            while len(self._embed_cache) > self._embed_cache_max:
+                self._embed_cache.popitem(last=False)
             logger.debug("embedding_created", dim=len(embedding), model=used_model)
             return embedding
         except asyncio.CancelledError:
@@ -296,8 +321,11 @@ class LLMClient:
             LLM_CALL_TOTAL.labels(model=settings.model_embedding, status="failed").inc()
             raise
 
+    @trace_span("llm.embed_batch")
     async def embed_batch(self, texts: list[str]) -> list[list[float]]:
         """批量生成文本嵌入向量（单次数组往返）。"""
+        if not texts:
+            return []
         if settings.llm_mock_enabled:
             return [self._mock_embedding(t) for t in texts]
         await self._check_cost_control(capability="embed")
@@ -328,6 +356,7 @@ class LLMClient:
             est_tokens = sum(max(1, len(t) // 2) for t in texts)
             est_cost = estimate_cost(est_tokens, 0, model=used_model)
             self._record_embedding_metrics(elapsed, est_tokens, est_cost, model=used_model)
+            set_genai_span_attributes(operation="embeddings", model=used_model, input_tokens=est_tokens)
             await self._record_cost_control_success(est_tokens, est_cost, capability="embed")
             logger.debug("embedding_batch_created", count=len(texts), dim=len(embeddings[0]), model=used_model)
             return embeddings
@@ -445,9 +474,8 @@ class LLMClient:
                 LLM_PROMPT_CACHE_TOKENS.labels(model=model, kind="uncached").inc(uncached)
 
     async def chat(self, prompt: str, model: str = "chat", system_prompt: str | None = None) -> str:
-        """文本对话（后台非关键路径默认受预算拦截）。"""
-        del model
-        content, _ = await self.chat_with_usage(prompt, system_prompt=system_prompt, essential=False)
+        """文本对话（后台非关键路径默认受预算拦截；model='utility' 走轻量工具模型）。"""
+        content, _ = await self.chat_with_usage(prompt, system_prompt=system_prompt, essential=False, model=model)
         return content
 
     @trace_span("llm.generate")
@@ -456,8 +484,9 @@ class LLMClient:
         prompt: str,
         system_prompt: str | None = None,
         essential: bool = True,
+        model: str = "chat",
     ) -> tuple[str, LLMUsage]:
-        """对话并返回真实 token 用量（支持 Prefix Cache 指标采集）。"""
+        """对话并返回真实 token 用量（支持 Prefix Cache 指标采集与 utility 档位分流）。"""
         if settings.llm_mock_enabled:
             mock_reply = json.dumps(
                 {"response": "嗯，我刚在小镇里逛了一圈，今天天气还不错呢。", "emotion": "calm", "action": ""},
@@ -466,6 +495,7 @@ class LLMClient:
             return mock_reply, EMPTY_USAGE
         start_perf = time.perf_counter()
         await self._check_cost_control(essential=essential, capability="chat")
+        pool = self._pool_for_model(model)
         try:
             messages = self._build_messages(prompt, system_prompt=system_prompt)
 
@@ -475,8 +505,8 @@ class LLMClient:
                     messages=messages,  # type: ignore[arg-type]
                 )
 
-            response, source_idx = await invoke_with_fallback(self._source_pool, _run_chat)
-            used_model = self._source_pool.source(source_idx).model
+            response, source_idx = await invoke_with_fallback(pool, _run_chat)
+            used_model = pool.source(source_idx).model
             content = str(response.choices[0].message.content or "")
             elapsed = time.perf_counter() - start_perf
 
@@ -490,6 +520,13 @@ class LLMClient:
                 cost=cost,
             )
             self._record_chat_metrics(used_model, elapsed, prompt_tokens, completion_tokens, cached_tokens, cost)
+            set_genai_span_attributes(
+                operation="chat",
+                model=used_model,
+                input_tokens=prompt_tokens,
+                output_tokens=completion_tokens,
+                cached_tokens=cached_tokens,
+            )
 
             from src.observability.langfuse_tracing import trace_llm_call
 
@@ -607,6 +644,13 @@ class LLMClient:
                 cost=cost,
             )
             self._record_chat_metrics(used_model, elapsed, prompt_tokens, completion_tokens, cached_tokens, cost)
+            set_genai_span_attributes(
+                operation="chat",
+                model=used_model,
+                input_tokens=prompt_tokens,
+                output_tokens=completion_tokens,
+                cached_tokens=cached_tokens,
+            )
 
             from src.observability.langfuse_tracing import trace_llm_call
 
@@ -858,16 +902,19 @@ class LLMClient:
         model: str = "chat",
         system_prompt: str | None = None,
     ) -> dict[str, Any]:
-        """结构化输出（基于原生 JSON Mode + 递归 Pydantic 校验）。"""
-        del model
-        result, _ = await self.structured_output_with_usage(prompt, schema, system_prompt=system_prompt)
+        """结构化输出（基于原生 JSON Mode + 递归 Pydantic 校验，支持 utility 档位分流）。"""
+        result, _ = await self.structured_output_with_usage(
+            prompt, schema, system_prompt=system_prompt, model=model
+        )
         return result
 
+    @trace_span("llm.structured_output")
     async def structured_output_with_usage(
         self,
         prompt: str,
         schema: dict[str, Any],
         system_prompt: str | None = None,
+        model: str = "chat",
     ) -> tuple[dict[str, Any], LLMUsage]:
         """结构化输出并返回真实 token 用量。"""
         pydantic_model = self._schema_to_pydantic(schema)
@@ -875,6 +922,7 @@ class LLMClient:
             mock_data = self._mock_structured_payload(schema)
             return pydantic_model.model_validate(mock_data).model_dump(), EMPTY_USAGE
         messages = self._build_messages(prompt, system_prompt=system_prompt)
+        pool = self._pool_for_model(model)
 
         start_perf = time.perf_counter()
         await self._check_cost_control(capability="chat")
@@ -895,10 +943,10 @@ class LLMClient:
                 return parsed, resp, src.model
 
             try:
-                (parsed_model, raw_resp, used_model), _src = await invoke_with_fallback(self._source_pool, _invoke)
+                (parsed_model, raw_resp, used_model), _src = await invoke_with_fallback(pool, _invoke)
             except RuntimeError as parse_error:
                 logger.warning("structured_output_parse_retry", error=str(parse_error))
-                (parsed_model, raw_resp, used_model), _src = await invoke_with_fallback(self._source_pool, _invoke)
+                (parsed_model, raw_resp, used_model), _src = await invoke_with_fallback(pool, _invoke)
 
             elapsed = time.perf_counter() - start_perf
             prompt_tokens, completion_tokens, total_tokens, cached_tokens, cost = _extract_openai_usage(
@@ -911,6 +959,13 @@ class LLMClient:
                 cost=cost,
             )
             self._record_chat_metrics(used_model, elapsed, prompt_tokens, completion_tokens, cached_tokens, cost)
+            set_genai_span_attributes(
+                operation="chat",
+                model=used_model,
+                input_tokens=prompt_tokens,
+                output_tokens=completion_tokens,
+                cached_tokens=cached_tokens,
+            )
 
             from src.observability.langfuse_tracing import trace_llm_call
 

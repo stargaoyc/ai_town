@@ -264,14 +264,18 @@ async def get_enabled_tools() -> set[str]:
         if not raw:
             enabled = frozenset(all_tools)
         else:
-            result: set[str] = set()
+            # 默认全量启用，仅按 Redis 中显式记录的 false/0/no 禁用，
+            # 避免管理员禁用单个命名空间时未写入键的其余工具被误判为禁用
+            result: set[str] = set(all_tools)
             for name, enabled_flag in raw.items():
                 name_str = name.decode("utf-8") if isinstance(name, (bytes, bytearray)) else str(name)
+                if name_str not in all_tools:
+                    continue
                 enabled_str = (
                     enabled_flag.decode("utf-8") if isinstance(enabled_flag, (bytes, bytearray)) else str(enabled_flag)
                 )
-                if enabled_str.lower() in ("true", "1", "yes"):
-                    result.add(name_str)
+                if enabled_str.strip().lower() in ("false", "0", "no"):
+                    result.discard(name_str)
             enabled = frozenset(result)
         _enabled_cache = (now, enabled)
         return set(enabled)

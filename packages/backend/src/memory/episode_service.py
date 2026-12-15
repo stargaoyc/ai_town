@@ -22,6 +22,7 @@ from src.db.models import MemoryEpisode
 from src.db.repositories import MemoryRepository
 from src.llm import LLMClient
 from src.llm.prompts import PromptTemplates
+from src.memory.admission import admit_memory_text, infer_episode_trust_level
 from src.observability.metrics import LLM_SCORE_TOTAL, MEMORY_DEDUP_TOTAL, MEMORY_WRITE_TOTAL
 
 logger = get_logger(__name__)
@@ -87,7 +88,10 @@ class EpisodeService:
         )
 
         try:
-            response = await self.llm.chat(prompt)
+            try:
+                response = await self.llm.chat(prompt, model="utility")
+            except TypeError:
+                response = await self.llm.chat(prompt)
             # 提取数字（容错：LLM 可能返回 "7" 或 "7分" 或 "重要性：7"）
             match = re.search(r"\b(\d+)\b", response.strip())
             if match:
@@ -121,6 +125,7 @@ class EpisodeService:
         mood: str | None = None,
         related_characters: list[UUID] | None = None,
         source_type: str = "action",
+        trust_level: str | None = None,
     ) -> MemoryEpisode | None:
         """创建记忆片段
 
@@ -151,7 +156,12 @@ class EpisodeService:
         Returns:
             MemoryEpisode 实体；重复内容返回 None
         """
-        normalized_content = " ".join(content.split())
+        resolved_trust = trust_level or infer_episode_trust_level(source_type)
+        admitted, sanitized_content, _rejected = admit_memory_text(content, trust_level=resolved_trust)
+        if not admitted:
+            return None
+
+        normalized_content = " ".join(sanitized_content.split())
         if await self.repo.exists_recent_duplicate(character_id, normalized_content):
             MEMORY_DEDUP_TOTAL.labels(kind="exact").inc()
             logger.info(
@@ -167,7 +177,7 @@ class EpisodeService:
         if settings.memory_llm_scoring_enabled and character_name:
             final_importance = await self.score_importance_with_llm(
                 character_name=character_name,
-                content=content,
+                content=sanitized_content,
                 action_id=action_id,
                 reason=reason,
                 mood=mood,
@@ -183,7 +193,7 @@ class EpisodeService:
 
         episode = MemoryEpisode(
             character_id=character_id,
-            content=content,
+            content=sanitized_content,
             embedding=None,  # 异步 worker 生成
             materialized=False,  # 标记为未向量化
             importance=final_importance,
@@ -192,6 +202,7 @@ class EpisodeService:
             location=location,
             related_characters=related_characters or [],
             source_type=source_type,
+            trust_level=resolved_trust,
         )
 
         saved = await self.repo.add(episode)

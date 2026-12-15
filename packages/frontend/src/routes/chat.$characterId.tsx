@@ -12,6 +12,13 @@ export const Route = createFileRoute("/chat/$characterId")({
   loader: ({ params }) => ({ characterId: params.characterId }),
 });
 
+const CQ_CODE_PATTERN = /\[CQ:[^\]]+\]/g;
+
+function cleanCQCodes(text: string): string {
+  if (!text) return "";
+  return text.replace(CQ_CODE_PATTERN, "").trim();
+}
+
 function ChatPage() {
   const { characterId } = Route.useParams();
   const userId = useAuthStore((s) => s.userId);
@@ -63,7 +70,7 @@ function ChatPage() {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       handleSend();
     }
@@ -150,7 +157,7 @@ function ChatPage() {
                       分享
                     </span>
                   )}
-                  {m.content}
+                  {cleanCQCodes(m.content) || m.content}
                 </div>
                 <span className="text-[10px] text-twilight-300 mt-1 block px-1">
                   {formatMessageTime(m as { created_at?: string | null; timestamp?: string | null })}

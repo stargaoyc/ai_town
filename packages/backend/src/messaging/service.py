@@ -651,24 +651,33 @@ class MessageService:
         if conversation.context:
             context_summary = conversation.context.get("summary", "")
 
-        # 优先叠加 Redis 实时状态缓存，未命中时使用 PG 状态
+        # 优先叠加 Redis 实时状态缓存（按字段独立容错，避免单字段脏值阻断其余字段）
         live_location = state.location or "未知"
         live_stamina = state.stamina
         live_mood = state.mood or "calm"
         if self.redis:
-            try:
-                from src.core.state_codec import decode_state_value
+            from src.core.state_codec import decode_state_value
 
+            try:
                 cached_char = await self.redis.hgetall(f"char:{character.id}:state")
-                if cached_char:
-                    if cached_char.get("location"):
-                        live_location = str(decode_state_value("location", cached_char["location"]))
-                    if cached_char.get("stamina"):
-                        live_stamina = int(decode_state_value("stamina", cached_char["stamina"]))
-                    if cached_char.get("mood"):
-                        live_mood = str(decode_state_value("mood", cached_char["mood"]))
             except Exception:
-                pass
+                cached_char = {}
+            if cached_char:
+                raw_loc = cached_char.get("location")
+                if raw_loc is not None:
+                    decoded_loc = decode_state_value("location", raw_loc)
+                    if isinstance(decoded_loc, str) and decoded_loc.strip():
+                        live_location = decoded_loc
+                raw_stamina = cached_char.get("stamina")
+                if raw_stamina is not None:
+                    decoded_stamina = decode_state_value("stamina", raw_stamina)
+                    if isinstance(decoded_stamina, int) and not isinstance(decoded_stamina, bool):
+                        live_stamina = decoded_stamina
+                raw_mood = cached_char.get("mood")
+                if raw_mood is not None:
+                    decoded_mood = decode_state_value("mood", raw_mood)
+                    if isinstance(decoded_mood, str) and decoded_mood.strip():
+                        live_mood = decoded_mood
 
         # 读取世界状态（虚拟时间/天气）
         world_time = "未知"

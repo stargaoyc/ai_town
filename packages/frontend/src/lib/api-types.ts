@@ -45,7 +45,12 @@ export type Conversation = components["schemas"]["ConversationOut"];
 
 export interface AdminStatus {
   redis: string;
-  world_engine: { running: boolean; tick_id: number; is_leader: boolean };
+  world_engine: {
+    running: boolean;
+    tick_id: number;
+    is_leader: boolean;
+    current_world_time?: string | null;
+  };
   character_engine: { available: boolean; tick_interval: number };
   action_registry: { initialized: boolean; action_count: number };
   llm: { initialized: boolean; model: string };
@@ -159,6 +164,7 @@ export interface DetailedMetrics {
     tick_total?: number;
     by_character?: Record<string, number>;
     errors_by_character?: Record<string, number>;
+    decision_paths?: Record<string, number>;
   };
   actions: {
     by_action?: Record<string, { success: number; failed: number }>;
@@ -169,6 +175,8 @@ export interface DetailedMetrics {
     calls_total?: number;
     calls?: Record<string, { success: number; failed: number }>;
     tokens?: Record<string, { prompt: number; completion: number }>;
+    prompt_cache?: { cached: number; uncached: number };
+    circuit_breakers?: Record<string, number>;
   };
   messages: {
     by_platform?: Record<string, { success: number; failed: number }>;

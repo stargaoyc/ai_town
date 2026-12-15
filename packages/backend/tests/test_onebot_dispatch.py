@@ -355,3 +355,60 @@ async def test_outbound_pacing_disabled_when_zero(monkeypatch: pytest.MonkeyPatc
 
     assert len(ws.sent) == 2
     assert elapsed < 0.5
+
+
+async def test_send_reply_failure_releases_slot_and_leaves_stream_pending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """发送回复失败时必须释放去重槽位并上抛，避免 _spawn_dispatch 误执行 XACK+XDEL。"""
+    fake_kv = FakeKVRedis()
+    monkeypatch.setattr(runtime, "_redis", fake_kv)
+    monkeypatch.setattr(settings, "onebot_rate_limit_per_minute", 0)
+    monkeypatch.setattr(onebot_module, "_resolve_character_id", lambda is_group, group_id: UUID(int=3))
+    monkeypatch.setattr(onebot_module, "_get_llm_globals", lambda: ("llm", "prompts", None))
+
+    class _StubCtx:
+        async def __aenter__(self) -> object:
+            return object()
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    class _StubDB:
+        def session(self) -> _StubCtx:
+            return _StubCtx()
+
+    class _StubMsgSvc:
+        def __init__(self, **kwargs: Any) -> None:
+            del kwargs
+
+        async def handle_user_message(self, **kwargs: Any) -> dict[str, Any]:
+            del kwargs
+            return {"content": "你好呀"}
+
+    monkeypatch.setattr(onebot_module, "db", _StubDB())
+    monkeypatch.setattr(onebot_module, "MessageService", _StubMsgSvc)
+
+    adapter = OneBotAdapter()
+    fq = FakeQueue()
+
+    async def failing_send(*args: Any, **kwargs: Any) -> None:
+        del args, kwargs
+        raise RuntimeError("ws disconnected mid-send")
+
+    monkeypatch.setattr(adapter, "send_message", failing_send)
+
+    event = {
+        "type": "message",
+        "detail_type": "private",
+        "user_id": 42,
+        "self_id": 999,
+        "message_id": "m-fail",
+        "raw_message": "在吗",
+    }
+    adapter._spawn_dispatch(event, _key(FakeWS()), (cast(EventQueue, fq), "e-fail"))
+    await adapter._chat_chains["u:42"]
+
+    # 发送失败必须保留流条目交由恢复循环重投，并释放去重槽位
+    assert fq.removed == []
+    assert _reply_dedup_key("999", UUID(int=3), "m-fail") not in fake_kv.kv

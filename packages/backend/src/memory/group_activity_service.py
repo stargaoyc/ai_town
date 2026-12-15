@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select, update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from structlog import get_logger
 
@@ -135,8 +135,10 @@ class GroupActivityService:
                             mapping={
                                 "relationship_type": new_type,
                                 "strength": str(new_strength),
+                                "last_interaction_at": now.isoformat(),
                             },
                         )
+                        await redis.expire(rel_key, RelationGraph.RELATION_CACHE_TTL_SECONDS)
 
     @staticmethod
     def _tier_for_strength(strength: int) -> str:

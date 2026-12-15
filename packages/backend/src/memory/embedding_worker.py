@@ -211,6 +211,9 @@ async def main() -> None:
         await worker.run()
     except KeyboardInterrupt:
         await worker.stop()
+    finally:
+        await llm.close()
+        await db.engine.dispose()
 
 
 if __name__ == "__main__":

@@ -75,6 +75,10 @@ class PerceptionMixin:
                 state[key] = getattr(char_state, key, 50)
         if "mood" not in state and char_state:
             state["mood"] = getattr(char_state, "mood", "calm")
+        if "mood_valence" not in state and char_state and getattr(char_state, "mood_valence", None) is not None:
+            state["mood_valence"] = float(char_state.mood_valence)
+        if "mood_arousal" not in state and char_state and getattr(char_state, "mood_arousal", None) is not None:
+            state["mood_arousal"] = float(char_state.mood_arousal)
         if "current_action" not in state and char_state and char_state.current_action:
             state["current_action"] = char_state.current_action
 
@@ -197,11 +201,11 @@ class PerceptionMixin:
                     error=str(e),
                 )
 
-            # 加载近期传闻作为社交话题提示注入
+            # 加载近期传闻作为社交话题提示注入（以 <hearsay> 标记低可信二手来源，防延迟提示注入）
             try:
                 gossips = await MemoryRepository(session).fetch_recent_gossip(character_id, hours=24, limit=2)
                 if gossips:
-                    gossips_text = "\n".join(f"- {g}" for g in gossips)
+                    gossips_text = "\n".join(f"- <hearsay>{g}</hearsay>" for g in gossips)
             except Exception as e:
                 await session.rollback()
                 logger.warning(

@@ -13,7 +13,7 @@ from datetime import datetime
 from uuid import UUID
 
 from pgvector.sqlalchemy import HALFVEC
-from sqlalchemy import Boolean, ForeignKey, Index, String, Text
+from sqlalchemy import Boolean, ForeignKey, Index, String, Text, Uuid, text
 from sqlalchemy.dialects.postgresql import TIMESTAMP
 from sqlalchemy.orm import Mapped, mapped_column
 from uuid6 import uuid7
@@ -42,6 +42,27 @@ class PersonMemoryEntry(Base):
         comment="语义向量（NULL 时回退二元组重叠）",
     )
     compacted: Mapped[bool] = mapped_column(Boolean, default=False, comment="是否已合并进主档")
+    # 双时态与来源可信分级（0027 迁移）：支持新事实自动失效旧冲突事实，消除自相矛盾
+    valid_from: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True),
+        server_default="now()",
+        comment="事实生效时间",
+    )
+    invalidated_at: Mapped[datetime | None] = mapped_column(
+        TIMESTAMP(timezone=True),
+        nullable=True,
+        comment="事实被新事实推翻/失效的时间（NULL 表示仍有效）",
+    )
+    superseded_by: Mapped[UUID | None] = mapped_column(
+        Uuid,
+        nullable=True,
+        comment="替代本条目的新条目 ID",
+    )
+    trust_level: Mapped[str] = mapped_column(
+        String(24),
+        default="user_claimed",
+        comment="来源可信度分级（system_verified/agent_observed/user_claimed/gossip_hearsay）",
+    )
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True),
         server_default="now()",
@@ -51,4 +72,12 @@ class PersonMemoryEntry(Base):
     __table_args__ = (
         # 未压缩查询（组合主档装配）：(角色, 用户, 压缩态) + 时间倒序
         Index("idx_pmem_entries_lookup", "character_id", "user_id", "compacted", "created_at"),
+        # 有效未压缩条目部分索引（双时态检索热路径）
+        Index(
+            "idx_pmem_entries_valid",
+            "character_id",
+            "user_id",
+            "created_at",
+            postgresql_where=text("compacted = FALSE AND invalidated_at IS NULL"),
+        ),
     )

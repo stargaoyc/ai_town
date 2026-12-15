@@ -183,15 +183,6 @@ class WorldEventsRangeOut(BaseModel):
     total: int
 
 
-class HealthOut(BaseModel):
-    status: str
-    world_tick: int
-    redis: str
-    must_modules: dict[str, bool]
-    optional_modules: dict[str, bool]
-    current_world_time: dict[str, Any] | None = None
-
-
 # ===== 记忆（memory.py）=====
 
 
@@ -424,7 +415,15 @@ class ActionDefOut(BaseModel):
     name: str
     description: str | None = None
     category: str | None = None
+    scene: str | None = None
     duration_minutes: int | None = None
+    allow_dynamic_duration: bool | None = None
+    energy_cost: int | None = None
+    satiety_cost: int | None = None
+    social_cost: int | None = None
+    money_cost: int | None = None
+    money_gain: int | None = None
+    phone_battery_cost: int | None = None
 
 
 class ActionDefsListOut(BaseModel):
@@ -438,6 +437,7 @@ class ActionDefsListOut(BaseModel):
 class LoginOut(BaseModel):
     token: str
     user_id: str
+    expires_in: int | None = None
 
 
 class ModuleEntryOut(BaseModel):

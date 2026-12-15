@@ -268,6 +268,64 @@ function MonitoringPage() {
             </div>
           </motion.div>
 
+          {/* 双系统决策分流 / Prompt Cache / 按能力隔离熔断器 */}
+          {(metrics.characters?.decision_paths ||
+            metrics.llm?.prompt_cache ||
+            metrics.llm?.circuit_breakers) && (
+            <motion.div variants={item}>
+              <div className="grid md:grid-cols-3 gap-4">
+                {metrics.characters?.decision_paths && (
+                  <GlassCard hover={false} className="space-y-2">
+                    <div className="text-sm font-semibold text-sakura-600">双系统决策分流</div>
+                    <div className="flex flex-wrap gap-2 text-xs">
+                      {Object.entries(metrics.characters.decision_paths).map(([path, count]) => (
+                        <span
+                          key={path}
+                          className="px-2.5 py-1 rounded-xl bg-white/60 border border-white/60 text-twilight-600 font-mono"
+                        >
+                          {path}: <strong>{count}</strong>
+                        </span>
+                      ))}
+                    </div>
+                  </GlassCard>
+                )}
+                {metrics.llm?.prompt_cache && (
+                  <GlassCard hover={false} className="space-y-2">
+                    <div className="text-sm font-semibold text-sky-soft-600">Prompt Prefix Cache</div>
+                    {(() => {
+                      const cached = metrics.llm.prompt_cache?.cached ?? 0;
+                      const uncached = metrics.llm.prompt_cache?.uncached ?? 0;
+                      const total = cached + uncached;
+                      const rate = total > 0 ? ((cached / total) * 100).toFixed(1) : "0.0";
+                      return (
+                        <div className="text-xs text-twilight-500 space-y-1">
+                          <div className="text-xl font-bold text-sky-soft-600">{rate}%</div>
+                          <div>
+                            命中 {formatNum(cached)} / 未命中 {formatNum(uncached)} tokens
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </GlassCard>
+                )}
+                {metrics.llm?.circuit_breakers && (
+                  <GlassCard hover={false} className="space-y-2">
+                    <div className="text-sm font-semibold text-twilight-600">分能力熔断状态</div>
+                    <div className="flex flex-wrap gap-2">
+                      {Object.entries(metrics.llm.circuit_breakers).map(([cap, stateVal]) => (
+                        <StatusBadge
+                          key={cap}
+                          status={stateVal === 0 ? "ok" : stateVal === 1 ? "warning" : "error"}
+                          label={`${cap}: ${stateVal === 0 ? "CLOSED" : stateVal === 1 ? "HALF_OPEN" : "OPEN"}`}
+                        />
+                      ))}
+                    </div>
+                  </GlassCard>
+                )}
+              </div>
+            </motion.div>
+          )}
+
           {/* Action 执行统计 */}
           {actionChartData.length > 0 && (
             <motion.div variants={item}>

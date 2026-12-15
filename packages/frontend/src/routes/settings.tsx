@@ -441,15 +441,15 @@ function SettingsPage() {
                           toggleMcpServer.mutate(
                             { serverName: srv.name, enabled: !isEnabled },
                             {
-                              onError: () => toast.error(`切换插件 ${srv.name} 失败`),
+                              onError: () => toast.error(`切换本地工具组 ${srv.name} 失败`),
                             },
                           )
                         }
                         disabled={toggleMcpServer.isPending}
                         role="switch"
                         aria-checked={isEnabled}
-                        aria-label={`${isEnabled ? "禁用" : "启用"}插件 ${srv.name}`}
-                        title={isEnabled ? "点击禁用此 MCP 插件" : "点击启用此 MCP 插件"}
+                        aria-label={`${isEnabled ? "禁用" : "启用"}本地工具组 ${srv.name}`}
+                        title={isEnabled ? "点击禁用此本地工具组" : "点击启用此本地工具组"}
                         className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
                           isEnabled ? "bg-sakura-400" : "bg-gray-300"
                         } ${toggleMcpServer.isPending ? "opacity-50 cursor-wait" : "cursor-pointer"}`}

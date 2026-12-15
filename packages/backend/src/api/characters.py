@@ -133,6 +133,7 @@ async def get_reflections(character_id: str, limit: int = 10) -> dict[str, Any]:
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid UUID format") from None
 
+    limit = min(max(limit, 1), 100)
     async with db.session() as session:
         repo = ReflectionRepository(session)
         reflections = await repo.get_by_character(cid, limit)
@@ -214,6 +215,7 @@ async def get_action_history(character_id: str, limit: int = 50) -> dict[str, An
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid UUID format") from None
 
+    limit = min(max(limit, 1), 200)
     async with db.session() as session:
         repo = ActionRepository(session)
         actions = await repo.get_by_character(cid, limit)

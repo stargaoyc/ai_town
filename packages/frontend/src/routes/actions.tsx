@@ -156,7 +156,7 @@ function ActionLogItem({
               <span className="font-semibold text-twilight-500 ml-1">{duration}</span>
               {typeof duration === "number" && duration >= 60
                 ? ` 分钟（约 ${(duration / 60).toFixed(1)} 小时）`
-                : " 秒"}
+                : " 分钟"}
             </span>
           </div>
         )}

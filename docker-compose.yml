@@ -65,8 +65,7 @@ services:
     volumes:
       - ./data/redis:/data
     # requirepass 强制密码访问（:? 缺失即启动失败）；同时开启 AOF 持久化。
-    # maxmemory 显式对齐 mem_limit 512m；noeviction：Redis 是实时状态真相源，
-    # 内存写满必须显性报错而非静默淘汰 key（淘汰=状态丢失，比 OOM 更难排查）
+    # maxmemory 显式对齐 mem_limit 512m；noeviction 避免静默淘汰分布式锁、限流与事件队列键
     command:
       - redis-server
       - --appendonly
@@ -200,7 +199,7 @@ services:
     ports:
       # 回环绑定与其余服务一致——frontend 是唯一公网入口面，
       # 生产经反代/网关暴露时由网关转发到该回环端口
-      - "127.0.0.1:80:8080" # 容器内 nginx 以非 root 用户监听 8080（审查 §10.1）
+      - "127.0.0.1:80:8080" # 容器内 nginx 以非 root 用户监听 8080
     logging: *default-logging
     networks:
       - aitown-net
@@ -228,7 +227,7 @@ services:
     networks:
       - aitown-net
 
-  # Redis 定时快照（实时状态真相源纳入备份；redis 镜像自带 redis-cli）
+  # Redis 定时快照（热态缓存、通知与流队列备份；redis 镜像自带 redis-cli）
   redis-backup:
     image: redis:8-alpine
     container_name: aitown-redis-backup

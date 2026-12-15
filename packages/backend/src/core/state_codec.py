@@ -19,6 +19,9 @@ logger = get_logger(__name__)
 # 数值字段：Redis 读回时转回 int
 _NUMERIC_KEYS = frozenset({"stamina", "satiety", "money", "phone_battery", "social_energy"})
 
+# 浮点字段：连续二维情绪向量（Valence-Arousal）
+_FLOAT_KEYS = frozenset({"mood_valence", "mood_arousal"})
+
 # 复合字段：JSON 编码/解码
 _COMPOSITE_KEYS = frozenset({"inventory", "current_action"})
 
@@ -51,6 +54,12 @@ def decode_state_value(key: str, value: bytes | str) -> Any:
         except ValueError:
             logger.warning("state_decode_numeric_failed", key=key, raw=text[:200])
             return 0
+    if key in _FLOAT_KEYS:
+        try:
+            return float(text) if text.strip() else (0.0 if key == "mood_valence" else 0.35)
+        except ValueError:
+            logger.warning("state_decode_float_failed", key=key, raw=text[:200])
+            return 0.0 if key == "mood_valence" else 0.35
     if key in _COMPOSITE_KEYS:
         try:
             return json.loads(text)

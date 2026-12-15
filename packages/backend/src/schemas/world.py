@@ -17,7 +17,7 @@ class WorldStateOut(BaseModel):
 
 class WorldEventOut(BaseModel):
     event_type: str
-    payload: dict[str, Any] | None = None
+    payload: dict[str, Any] | list[Any] | None = None
     created_at: str
 
 
@@ -26,7 +26,7 @@ class WorldEventEntryOut(BaseModel):
     tick_id: int
     event_type: str
     event_key: str | None = None
-    payload: dict[str, Any] | None = None
+    payload: dict[str, Any] | list[Any] | None = None
     created_at: str | None = None
 
 

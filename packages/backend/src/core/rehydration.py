@@ -19,19 +19,24 @@ logger = get_logger(__name__)
 
 def character_state_mapping(st: CharacterState) -> dict[str, str]:
     """将 PG CharacterState 行编码为 Redis 哈希映射（回灌用）"""
-    return encode_state_mapping(
-        {
-            "location": st.location,
-            "stamina": st.stamina,
-            "satiety": st.satiety,
-            "mood": st.mood,
-            "money": st.money,
-            "inventory": st.inventory,
-            "current_action": st.current_action,
-            "phone_battery": st.phone_battery,
-            "social_energy": st.social_energy,
-        }
-    )
+    data: dict[str, object] = {
+        "location": st.location,
+        "stamina": st.stamina,
+        "satiety": st.satiety,
+        "mood": st.mood,
+        "money": st.money,
+        "inventory": st.inventory,
+        "current_action": st.current_action,
+        "phone_battery": st.phone_battery,
+        "social_energy": st.social_energy,
+    }
+    valence = getattr(st, "mood_valence", None)
+    arousal = getattr(st, "mood_arousal", None)
+    if valence is not None:
+        data["mood_valence"] = float(valence)
+    if arousal is not None:
+        data["mood_arousal"] = float(arousal)
+    return encode_state_mapping(data)
 
 
 async def restore_character_to_redis(redis: Redis, state: CharacterState) -> None:
@@ -63,17 +68,37 @@ async def rehydrate_states(redis: Redis) -> None:
     if restored_chars:
         logger.info("rehydrated_character_states", count=restored_chars)
 
-    # 世界状态回灌（主哈希摘要；各演化器哈希由演化器在下次 Tick 重建）
+    # 世界状态回灌（主哈希摘要 + world:state:time 维度恢复，确保冷启动首 Tick 前时钟与昼夜相位立即可用）
     async with db.session() as session:
         snapshot_repo = WorldSnapshotRepository(session)
         snapshot = await snapshot_repo.get_latest()
         if snapshot is not None and not await redis.exists("world:state"):
-            mapping = {
+            from src.core.world.evolutions.time_evolution import TIME_KEY, compute_day_phase, compute_season
+
+            wt_iso = snapshot.world_time.isoformat() if snapshot.world_time else ""
+            mapping: dict[str, str] = {
                 "tick_id": str(snapshot.tick_id),
-                "world_time": snapshot.world_time.isoformat() if snapshot.world_time else "",
+                "world_time": wt_iso,
                 "weather": snapshot.weather or "sunny",
                 "updated_at": datetime.now(UTC).isoformat(),
             }
+            if snapshot.world_time is not None:
+                day_phase = compute_day_phase(snapshot.world_time.hour)
+                season = compute_season(snapshot.world_time.month)
+                mapping["day_phase"] = day_phase
+                mapping["season"] = season
+                if not await redis.exists(TIME_KEY):
+                    pipe = redis.pipeline(transaction=False)
+                    pipe.hset(
+                        TIME_KEY,
+                        mapping={
+                            "world_time": wt_iso,
+                            "tick_id": str(snapshot.tick_id),
+                            "day_phase": day_phase,
+                            "season": season,
+                        },  # type: ignore[arg-type]
+                    )
+                    await pipe.execute()
             await redis.hset("world:state", mapping=mapping)  # type: ignore[arg-type]
             logger.info("rehydrated_world_state", tick_id=snapshot.tick_id)
 

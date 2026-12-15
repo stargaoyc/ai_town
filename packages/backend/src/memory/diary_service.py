@@ -224,7 +224,7 @@ class DiaryService:
                 "mood": result.get("mood", ""),
             }
 
-            # 保存到数据库
+            # 保存到数据库（asyncpg 需 datetime 对象）
             await self._save_diary(diary_data)
             logger.info(
                 "diary_generated",
@@ -232,7 +232,11 @@ class DiaryService:
                 period=period,
                 title=diary_data["title"],
             )
-            return diary_data
+            return {
+                **diary_data,
+                "diary_date": effective_world_now.isoformat(),
+                "diary_end_date": diary_end_date.isoformat() if diary_end_date is not None else None,
+            }
 
         except Exception as e:
             logger.error(

@@ -213,7 +213,11 @@ async def list_modules() -> dict[str, Any]:
         {
             "name": "character_tick",
             "type": "core",
-            "status": "running" if character_engine else "stopped",
+            "status": (
+                "running"
+                if (character_engine is not None or (not settings.run_background_workers and world_running))
+                else "stopped"
+            ),
             "description": "角色仿真引擎（Virtual Actor + System 1/2 双系统）",
         },
         {

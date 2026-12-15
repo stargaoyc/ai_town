@@ -55,27 +55,28 @@ class DailyPlanService:
             backstory=char.backstory or "无",
             world_time=world_now.isoformat(),
         )
-        try:
-            result = await self.llm.structured_output(
-                prompt,
-                schema={
-                    "type": "object",
-                    "properties": {
-                        "plans": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "title": {"type": "string"},
-                                    "description": {"type": "string"},
-                                    "reason": {"type": "string"},
-                                },
-                                "required": ["title"],
-                            },
-                        }
+        schema = {
+            "type": "object",
+            "properties": {
+                "plans": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string"},
+                            "description": {"type": "string"},
+                            "reason": {"type": "string"},
+                        },
+                        "required": ["title"],
                     },
-                },
-            )
+                }
+            },
+        }
+        try:
+            try:
+                result = await self.llm.structured_output(prompt, schema, model="utility")
+            except TypeError:
+                result = await self.llm.structured_output(prompt, schema)
         except Exception as e:
             logger.warning("daily_plan_llm_failed", character_id=str(char.id), error=str(e))
             return 0

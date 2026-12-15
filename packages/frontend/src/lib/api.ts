@@ -80,7 +80,10 @@ export const api = {
     }>,
 
   getCharacters: (params?: { limit?: number; active_only?: boolean }) => {
-    const qs = params ? "?" + new URLSearchParams(params as Record<string, string>).toString() : "";
+    const search = new URLSearchParams();
+    if (params?.limit !== undefined) search.set("limit", String(params.limit));
+    if (params?.active_only !== undefined) search.set("active_only", String(params.active_only));
+    const qs = search.toString() ? `?${search.toString()}` : "";
     return request<{ data: Character[]; total: number }>(`/characters${qs}`);
   },
   getCharacter: (id: string) =>
@@ -222,7 +225,17 @@ export const api = {
 
   // 消息统计
   getMessageStats: (params?: { character_id?: string; start_date?: string; end_date?: string }) => {
-    const qs = params ? "?" + new URLSearchParams(params as Record<string, string>).toString() : "";
+    const search = new URLSearchParams();
+    if (params?.character_id !== undefined && params.character_id !== "") {
+      search.set("character_id", params.character_id);
+    }
+    if (params?.start_date !== undefined && params.start_date !== "") {
+      search.set("start_date", params.start_date);
+    }
+    if (params?.end_date !== undefined && params.end_date !== "") {
+      search.set("end_date", params.end_date);
+    }
+    const qs = search.toString() ? `?${search.toString()}` : "";
     return request<MessageStats>(`/messages/stats${qs}`);
   },
 

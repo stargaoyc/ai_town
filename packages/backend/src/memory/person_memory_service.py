@@ -6,16 +6,18 @@
 """
 
 import json
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import cast, func, select, text
+from sqlalchemy import cast, func, select, text, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from structlog import get_logger
 
 from src.config import settings
 from src.db.models import PersonMemory, PersonMemoryEntry
+from src.memory.admission import TrustLevel, admit_memory_text
 from src.runtime import get_llm
 
 logger = get_logger(__name__)
@@ -100,6 +102,33 @@ class PersonMemoryService:
         existing = await self.get_memory(character_id, user_id)
         existing_content = existing.get("content", "") if existing else "（初次交流）"
 
+        # 拉取当前有效未压缩条目用于双时态冲突检测（最多 12 条，控制 Prompt 长度）
+        active_entries: list[tuple[UUID, str]] = []
+        try:
+            async with self.session_factory() as session:
+                entry_rows = (
+                    await session.execute(
+                        select(PersonMemoryEntry.id, PersonMemoryEntry.content)
+                        .where(
+                            PersonMemoryEntry.character_id == character_id,
+                            PersonMemoryEntry.user_id == user_id,
+                            PersonMemoryEntry.compacted.is_(False),
+                            PersonMemoryEntry.invalidated_at.is_(None),
+                        )
+                        .order_by(PersonMemoryEntry.created_at.desc())
+                        .limit(12)
+                    )
+                ).all()
+                active_entries = [(row[0], str(row[1])) for row in entry_rows]
+        except Exception as exc:
+            logger.debug("person_memory_active_entries_load_failed", error=str(exc))
+
+        existing_entries_text = (
+            "\n".join(f"{idx}. {fact}" for idx, (_eid, fact) in enumerate(active_entries, start=1))
+            if active_entries
+            else "（暂无）"
+        )
+
         from src.runtime import get_prompts
 
         prompts = self._prompts or get_prompts()
@@ -111,28 +140,51 @@ class PersonMemoryService:
             character_name=character_name,
             user_id=user_id,
             existing_content=existing_content,
+            existing_entries=existing_entries_text,
             user_message=user_message,
             character_reply=character_reply,
         )
 
         try:
-            response = await llm.chat(prompt)
-            facts, preferences = self._parse_memory_response(response)
+            try:
+                response = await llm.chat(prompt, model="utility")
+            except TypeError:
+                response = await llm.chat(prompt)
+            facts, preferences, raw_invalidate = self._parse_memory_response_v2(response)
 
             if not facts:
                 # 抽取为空也要留下交互痕迹：回退单条事实（截断防膨胀）
                 facts = [f"用户提到：{user_message[:120]}"]
 
-            await self._append_entries(character_id, user_id, platform, facts)
+            # 写前记忆准入控制：拦截可能携带延迟提示注入的事实条目
+            admitted_facts: list[str] = []
+            for fact in facts:
+                ok, cleaned, _reason = admit_memory_text(fact, trust_level=TrustLevel.USER_CLAIMED.value)
+                if ok and cleaned:
+                    admitted_facts.append(cleaned)
+
+            if not admitted_facts:
+                logger.info("person_memory_all_facts_rejected", character_id=str(character_id), user_id=user_id)
+                return {"appended": 0, "invalidated": 0}
+
+            invalidate_uuids = self._resolve_invalidate_ids(raw_invalidate, active_entries)
+            created_ids = await self._append_entries(
+                character_id,
+                user_id,
+                platform,
+                admitted_facts,
+                invalidate_ids=invalidate_uuids,
+            )
             await self._upsert_memory(character_id, user_id, platform, preferences)
             logger.info(
                 "person_memory_updated",
                 character_id=str(character_id),
                 user_id=user_id,
-                appended=len(facts),
+                appended=len(created_ids),
+                invalidated=len(invalidate_uuids),
                 has_preferences=bool(preferences),
             )
-            return {"appended": len(facts)}
+            return {"appended": len(created_ids), "invalidated": len(invalidate_uuids)}
 
         except Exception as e:
             logger.error(
@@ -144,10 +196,13 @@ class PersonMemoryService:
 
     @staticmethod
     def _parse_memory_response(raw: str) -> tuple[list[str], dict[str, Any]]:
-        """解析 LLM 抽取输出
+        """解析 LLM 抽取输出（向后兼容接口）。"""
+        facts, preferences, _invalidate = PersonMemoryService._parse_memory_response_v2(raw)
+        return facts, preferences
 
-        优先解析 JSON {"facts": [...], "preferences": {...}}；失败回退整段文本作为单条事实。
-        """
+    @staticmethod
+    def _parse_memory_response_v2(raw: str) -> tuple[list[str], dict[str, Any], list[Any]]:
+        """解析双时态抽取输出：{"facts": [...], "invalidate_ids": [...], "preferences": {...}}。"""
         text = raw.strip()
         if text.startswith("```"):
             lines = [ln for ln in text.split("\n") if not ln.startswith("```")]
@@ -165,11 +220,43 @@ class PersonMemoryService:
                     else []
                 )
                 preferences = parsed.get("preferences")
-                return facts, preferences if isinstance(preferences, dict) else {}
+                invalidate_raw = parsed.get("invalidate_ids")
+                invalidate = invalidate_raw if isinstance(invalidate_raw, list) else []
+                return facts, preferences if isinstance(preferences, dict) else {}, invalidate
         except (ValueError, json.JSONDecodeError):
             pass
-        # 解析失败：返回空事实，由调用方回退为「用户提到：<消息>」，不丢交互痕迹
-        return [], {}
+        return [], {}, []
+
+    @staticmethod
+    def _resolve_invalidate_ids(raw_ids: list[Any], active_entries: list[tuple[UUID, str]]) -> list[UUID]:
+        """将 LLM 返回的 1-based 短编号或 UUID 字符串解析为本会话内的真实条目 UUID（防越权）。"""
+        if not raw_ids or not active_entries:
+            return []
+        valid_uuids = {eid for eid, _ in active_entries}
+        resolved: list[UUID] = []
+        seen: set[UUID] = set()
+        for item in raw_ids:
+            candidate: UUID | None = None
+            if isinstance(item, int) and not isinstance(item, bool):
+                if 1 <= item <= len(active_entries):
+                    candidate = active_entries[item - 1][0]
+            elif isinstance(item, str):
+                cleaned = item.strip()
+                if cleaned.isdigit():
+                    idx = int(cleaned)
+                    if 1 <= idx <= len(active_entries):
+                        candidate = active_entries[idx - 1][0]
+                else:
+                    try:
+                        parsed_id = UUID(cleaned)
+                        if parsed_id in valid_uuids:
+                            candidate = parsed_id
+                    except ValueError:
+                        candidate = None
+            if candidate is not None and candidate not in seen:
+                seen.add(candidate)
+                resolved.append(candidate)
+        return resolved
 
     async def _append_entries(
         self,
@@ -177,20 +264,41 @@ class PersonMemoryService:
         user_id: str,
         platform: str,
         facts: list[str],
-    ) -> None:
-        """追加事实条目（append-only，只写不改）"""
+        *,
+        invalidate_ids: list[UUID] | None = None,
+    ) -> list[UUID]:
+        """追加事实条目并在同事务内将冲突旧条目标记失效（先在事务外生成向量，释放 DB 连接）。"""
+        embedded: list[tuple[str, list[float] | None]] = [(fact, await self._embed_fact(fact)) for fact in facts]
+        now = datetime.now(UTC)
+        created_entries: list[PersonMemoryEntry] = []
         async with self.session_factory() as session:
-            for fact in facts:
-                session.add(
-                    PersonMemoryEntry(
-                        character_id=character_id,
-                        user_id=user_id,
-                        platform=platform,
-                        content=fact,
-                        embedding=await self._embed_fact(fact),
+            for fact, vec in embedded:
+                entry = PersonMemoryEntry(
+                    character_id=character_id,
+                    user_id=user_id,
+                    platform=platform,
+                    content=fact,
+                    embedding=vec,
+                    valid_from=now,
+                    trust_level=TrustLevel.USER_CLAIMED.value,
+                )
+                session.add(entry)
+                created_entries.append(entry)
+            if invalidate_ids:
+                await session.flush()
+                superseded_by = created_entries[0].id if created_entries else None
+                await session.execute(
+                    update(PersonMemoryEntry)
+                    .where(
+                        PersonMemoryEntry.id.in_(invalidate_ids),
+                        PersonMemoryEntry.character_id == character_id,
+                        PersonMemoryEntry.user_id == user_id,
+                        PersonMemoryEntry.invalidated_at.is_(None),
                     )
+                    .values(invalidated_at=now, superseded_by=superseded_by)
                 )
             await session.commit()
+        return [e.id for e in created_entries if e.id is not None]
 
     async def _embed_fact(self, fact: str) -> list[float] | None:
         """为单条事实生成语义向量；失败返回 None 不阻断写入，检索侧回退二元组重叠。"""
@@ -276,6 +384,7 @@ class PersonMemoryService:
                     PersonMemoryEntry.character_id == character_id,
                     PersonMemoryEntry.user_id == user_id,
                     PersonMemoryEntry.compacted.is_(False),
+                    PersonMemoryEntry.invalidated_at.is_(None),
                 )
                 .order_by(PersonMemoryEntry.created_at.desc())
                 .limit(50)
@@ -326,7 +435,8 @@ class PersonMemoryService:
             key=lambda pair: pair[0],
             reverse=True,
         )
-        return [c for score, c in scored[:8] if score > 0]
+        matched = [c for score, c in scored[:8] if score > 0]
+        return matched if matched else candidates[:8]
 
     @staticmethod
     def _cosine(a: list[float], b: list[float]) -> float:

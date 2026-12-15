@@ -317,3 +317,42 @@ async def test_budget_settle_across_utc_midnight_clamps_reserved_non_negative() 
     assert float(redis.data[day_key]["cost"]) == pytest.approx(0.02)
     today_key = f"llm:cost:{datetime.now(UTC).strftime('%Y-%m-%d')}"
     assert float(redis.data.get(today_key, {}).get("reserved", "0")) >= 0.0
+
+
+async def test_embed_pool_does_not_inherit_chat_fallback_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.config import settings
+
+    monkeypatch.setattr(
+        settings,
+        "llm_fallback_sources",
+        json.dumps([{"api_key": "sk-chat-fb", "base_url": "https://chat-fb.example/v1", "model": "gpt-chat-fb"}]),
+        raising=False,
+    )
+    client = LLMClient()
+    try:
+        assert len(client._source_pool) == 2
+        assert len(client._embed_pool) == 1
+    finally:
+        await client.close()
+
+
+async def test_embed_batch_empty_returns_empty_without_api_call() -> None:
+    fake = FakeOpenAIClient()
+    client = _make_client(fake)
+    assert await client.embed_batch([]) == []
+    assert fake.calls == 0
+
+
+async def test_embed_lru_cache_evicts_least_recently_used() -> None:
+    fake = FakeOpenAIClient()
+    client = _make_client(fake)
+    client._embed_cache_max = 2
+
+    await client.embed("a")
+    await client.embed("b")
+    # 命中 "a" 刷新其 LRU 顺序，"b" 成为最久未使用项
+    await client.embed("a")
+    await client.embed("c")
+
+    assert list(client._embed_cache.keys()) == ["a", "c"]
+    assert fake.calls == 3

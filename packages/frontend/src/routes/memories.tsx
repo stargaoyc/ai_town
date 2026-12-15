@@ -45,6 +45,16 @@ const sourceTypeMap: Record<string, { label: string; color: string; emoji: strin
     color: "bg-twilight-100 text-twilight-500 border-twilight-200/50",
     emoji: "💭",
   },
+  gossip: {
+    label: "传闻",
+    color: "bg-amber-100 text-amber-700 border-amber-200/50",
+    emoji: "🗣️",
+  },
+  archive: {
+    label: "归档",
+    color: "bg-emerald-100 text-emerald-700 border-emerald-200/50",
+    emoji: "📦",
+  },
 };
 
 // 格式化时间

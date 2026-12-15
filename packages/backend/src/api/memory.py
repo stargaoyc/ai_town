@@ -16,9 +16,11 @@ from src.auth.rbac import (
     assert_owner_or_privileged,
     require_role,
 )
+from src.core.clock import world_time_from_state
 from src.db.session import db
 from src.memory.diary_service import DiaryService
 from src.memory.person_memory_service import PersonMemoryService
+from src.runtime import get_redis
 from src.schemas.api_out import (
     DiariesListOut,
     DiaryGeneratedOut,
@@ -93,11 +95,21 @@ async def generate_diary(
             if not character_name:
                 raise HTTPException(status_code=404, detail="Character not found") from None
 
+    world_now = None
+    redis = get_redis()
+    if redis is not None:
+        try:
+            world_state = await redis.hgetall("world:state")
+            world_now = world_time_from_state(world_state)
+        except Exception:
+            world_now = None
+
     service = _get_diary_service()
     diary = await service.generate_diary(
         character_id=cid,
         character_name=character_name,
         period=period,
+        world_now=world_now,
     )
     if diary is None:
         raise HTTPException(
@@ -175,6 +187,7 @@ async def get_memories(character_id: str, limit: int = 20) -> dict[str, Any]:
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid UUID format") from None
 
+    limit = min(max(limit, 1), 200)
     async with db.session() as session:
         from src.services.memory_service import MemoryService
 

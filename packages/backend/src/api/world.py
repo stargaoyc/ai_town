@@ -72,6 +72,7 @@ async def get_world_events_range(
     Returns:
         世界事件列表（按 tick_id, created_at 排序）
     """
+    limit = min(max(limit, 1), 500)
     async with db.session() as session:
         from src.services.world_service import WorldService
 

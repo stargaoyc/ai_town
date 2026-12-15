@@ -10,6 +10,7 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
@@ -21,6 +22,7 @@ from structlog import get_logger
 
 from src.auth import get_current_user
 from src.auth.rbac import require_role
+from src.core.idle_monitor import record_human_activity
 from src.db.models import Character, Conversation, Message
 from src.db.repositories import ConversationRepository, MessageRepository
 from src.db.session import db
@@ -89,6 +91,8 @@ async def send_message(
             status_code=400,
             detail=f"Invalid platform: {platform}",
         )
+
+    await record_human_activity(redis)
 
     async with db.session() as session:
         svc = MessageService(
@@ -165,7 +169,9 @@ async def send_message_stream(
     if platform not in ("web", "qq", "lark", "internal"):
         raise HTTPException(status_code=400, detail=f"Invalid platform: {platform}")
 
-    queue: asyncio.Queue[str | None] = asyncio.Queue()
+    await record_human_activity(redis)
+
+    queue: asyncio.Queue[str | None] = asyncio.Queue(maxsize=256)
 
     async def _on_delta(delta: str) -> None:
         payload = json.dumps({"delta": delta}, ensure_ascii=False)
@@ -218,6 +224,8 @@ async def send_message_stream(
         finally:
             if not task.done():
                 task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
 
     return StreamingResponse(
         _event_stream(),
@@ -321,6 +329,7 @@ async def list_conversations(
     if user_id is not None and user_id != auth_user_id:
         raise HTTPException(status_code=403, detail="Forbidden: cannot access other user's conversations")
 
+    limit = min(max(limit, 1), 200)
     async with db.session() as session:
         repo = ConversationRepository(session)
 

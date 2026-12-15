@@ -336,9 +336,10 @@ async def ws_chat_endpoint(
         - {"type":"reply","content":"...","conversation_id":"...","message_id":"...","tokens":0,"cost":0.0}
         - {"type":"error","message":"..."}
     """
-    # === 参数校验 ===
+    subprotocol_token = _extract_bearer_subprotocol(websocket)
+    chosen_subprotocol = "bearer" if subprotocol_token else None
     if not user_id or not user_id.strip():
-        await websocket.accept()
+        await websocket.accept(subprotocol=chosen_subprotocol)
         await websocket.send_json(_safe_error("user_id query parameter is required"))
         await websocket.close(code=1008, reason="missing user_id")
         return
@@ -349,7 +350,6 @@ async def ws_chat_endpoint(
     # 防止任何人用任意 user_id 冒充用户连接并读取其对话历史。
     # JWT 优先级与 dashboard 端点一致；查询参数仅为旧客户端
     # 兼容保留——token 会进访问日志，新客户端必须走 subprotocol 或头
-    subprotocol_token = _extract_bearer_subprotocol(websocket)
     if not token and subprotocol_token:
         token = subprotocol_token
     if not token:
@@ -357,7 +357,7 @@ async def ws_chat_endpoint(
         if auth_header.startswith("Bearer "):
             token = auth_header[7:]
     if not token:
-        await websocket.accept()
+        await websocket.accept(subprotocol=chosen_subprotocol)
         await websocket.send_json(_safe_error("authentication required"))
         await websocket.close(code=1008, reason="missing token")
         return
@@ -366,12 +366,12 @@ async def ws_chat_endpoint(
 
         payload = decode_token(token)
     except Exception:
-        await websocket.accept()
+        await websocket.accept(subprotocol=chosen_subprotocol)
         await websocket.send_json(_safe_error("invalid token"))
         await websocket.close(code=1008, reason="invalid token")
         return
     if payload.get("sub") != user_id:
-        await websocket.accept()
+        await websocket.accept(subprotocol=chosen_subprotocol)
         await websocket.send_json(_safe_error("token subject mismatch"))
         await websocket.close(code=1008, reason="token subject mismatch")
         return
@@ -379,7 +379,7 @@ async def ws_chat_endpoint(
     try:
         cid = UUID(character_id)
     except ValueError:
-        await websocket.accept()
+        await websocket.accept(subprotocol=chosen_subprotocol)
         await websocket.send_json(_safe_error(f"Invalid character_id UUID: {character_id}"))
         await websocket.close(code=1008, reason="invalid character_id")
         return
@@ -429,7 +429,10 @@ async def ws_chat_endpoint(
                 continue
 
             # WebSocket 入站限流（与 REST /messages/send 保持同一配额口径）
+            from src.core.idle_monitor import record_human_activity
             from src.runtime import get_rate_limiter, get_redis
+
+            await record_human_activity(get_redis())
 
             limiter = get_rate_limiter()
             if limiter is not None:
@@ -588,13 +591,21 @@ async def _dashboard_snapshot(redis: Any, user_id: str) -> dict[str, Any]:
     notifications = await fetch_notifications(redis, user_id, limit=200)
     unread = sum(1 for n in notifications if not n.get("read"))
 
+    temp_raw = state.get("temperature")
+    temperature: int | None = None
+    if temp_raw is not None and str(temp_raw).strip() != "":
+        try:
+            temperature = int(float(str(temp_raw)))
+        except (TypeError, ValueError):
+            temperature = None
+
     return {
         "type": "dashboard",
         "world": {
             "tick_id": tick_id,
             "world_time": world_time,
             "weather": str(state.get("weather", "sunny")),
-            "temperature": state.get("temperature"),
+            "temperature": temperature,
             "day_phase": str(state.get("day_phase", "")) or None,
         },
         "notifications_unread": unread,
@@ -620,6 +631,7 @@ async def ws_dashboard_endpoint(
     - 入站消息被忽略（纯推送通道）
     """
     subprotocol_token = _extract_bearer_subprotocol(websocket)
+    chosen_subprotocol = "bearer" if subprotocol_token else None
     if not token and subprotocol_token:
         token = subprotocol_token
     if not token:
@@ -627,7 +639,7 @@ async def ws_dashboard_endpoint(
         if auth_header.startswith("Bearer "):
             token = auth_header[7:]
     if not token:
-        await websocket.accept()
+        await websocket.accept(subprotocol=chosen_subprotocol)
         await websocket.send_json(_safe_error("authentication required"))
         await websocket.close(code=1008, reason="missing token")
         return
@@ -636,7 +648,7 @@ async def ws_dashboard_endpoint(
 
         payload = decode_token(token)
     except Exception:
-        await websocket.accept()
+        await websocket.accept(subprotocol=chosen_subprotocol)
         await websocket.send_json(_safe_error("invalid token"))
         await websocket.close(code=1008, reason="invalid token")
         return
@@ -647,12 +659,12 @@ async def ws_dashboard_endpoint(
 
     redis = get_redis()
     if redis is None:
-        await websocket.accept()
+        await websocket.accept(subprotocol=chosen_subprotocol)
         await websocket.send_json(_safe_error("redis not available"))
         await websocket.close(code=1011, reason="service unavailable")
         return
 
-    await websocket.accept(subprotocol="bearer" if subprotocol_token else None)
+    await websocket.accept(subprotocol=chosen_subprotocol)
     logger.info("ws_dashboard_connected", user_id=user_id)
 
     async def _push_frames() -> None:

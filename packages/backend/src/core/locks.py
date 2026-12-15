@@ -96,6 +96,17 @@ return 1
 """
 
 
+_FENCED_STATE_DELETE_LUA = """
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then
+  return 0
+end
+for i = 2, #ARGV do
+  redis.call('HDEL', KEYS[2], ARGV[i])
+end
+return 1
+"""
+
+
 async def fenced_state_write(
     redis: Redis,
     lock_key: str,
@@ -115,10 +126,26 @@ async def fenced_state_write(
     Returns:
         True 表示写入生效；False 表示锁已易主，调用方**必须**中止后续写入
     """
+    if not mapping:
+        return True
     args: list[str] = [token]
     for field, value in mapping.items():
         args.extend((field, value))
     result = await redis.eval(_FENCED_STATE_WRITE_LUA, 2, lock_key, state_key, *args)
+    return int(result) == 1
+
+
+async def fenced_state_delete(
+    redis: Redis,
+    lock_key: str,
+    token: str,
+    state_key: str,
+    fields: list[str],
+) -> bool:
+    """带 fencing 的状态字段删除：仅当仍持有锁时才从状态哈希移除已置空字段。"""
+    if not fields:
+        return True
+    result = await redis.eval(_FENCED_STATE_DELETE_LUA, 2, lock_key, state_key, token, *fields)
     return int(result) == 1
 
 

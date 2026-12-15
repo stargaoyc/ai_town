@@ -101,26 +101,31 @@ def clamp_resource(value: int, lo: int = _RESOURCE_MIN, hi: int = _RESOURCE_MAX)
     return max(lo, min(hi, value))
 
 
+def _as_int(raw: Any, default: int = 0) -> int:
+    if raw is None or isinstance(raw, bool):
+        return default
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, float):
+        return int(raw)
+    try:
+        text = str(raw).strip()
+        return int(float(text)) if text else default
+    except (TypeError, ValueError):
+        return default
+
+
 def apply_cost_fields(state: dict[str, Any], action: Action) -> dict[str, Any]:
-    """根据 Action 的资源字段计算状态变更（带符号增量，资源自动 clamp 到 [0,100]）
-
-    当 action.executor 为 None 时，执行层使用本函数应用默认状态更新；
-    当 action.executor 不为 None 时，执行层应将本函数返回值与 executor 返回值合并
-    （executor 返回值优先覆盖），再写入角色状态。
-
-    Returns:
-        发生变化的字段及其新值（绝对值）。
-    """
+    """根据 Action 的资源字段计算状态变更（带符号增量，资源自动 clamp 到 [0,100]）。"""
     changes: dict[str, Any] = {}
     if action.energy_cost:
-        changes["stamina"] = clamp_resource(state.get("stamina", 0) + action.energy_cost)
+        changes["stamina"] = clamp_resource(_as_int(state.get("stamina")) + action.energy_cost)
     if action.satiety_cost:
-        changes["satiety"] = clamp_resource(state.get("satiety", 0) + action.satiety_cost)
+        changes["satiety"] = clamp_resource(_as_int(state.get("satiety")) + action.satiety_cost)
     if action.social_cost:
-        changes["social_energy"] = clamp_resource(state.get("social_energy", 0) + action.social_cost)
+        changes["social_energy"] = clamp_resource(_as_int(state.get("social_energy")) + action.social_cost)
     if action.phone_battery_cost:
-        changes["phone_battery"] = clamp_resource(state.get("phone_battery", 0) + action.phone_battery_cost)
+        changes["phone_battery"] = clamp_resource(_as_int(state.get("phone_battery")) + action.phone_battery_cost)
     if action.money_cost or action.money_gain:
-        # money 下界统一为 0（A-5）：与工具 delta 路径的 max(0, ...) 一致，Action 不产生负债
-        changes["money"] = max(0, state.get("money", 0) - action.money_cost + action.money_gain)
+        changes["money"] = max(0, _as_int(state.get("money")) - action.money_cost + action.money_gain)
     return changes

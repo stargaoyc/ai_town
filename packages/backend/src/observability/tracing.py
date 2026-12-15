@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from structlog import get_logger
 
 from src.config import settings
+from src.observability.sanitizer import is_sensitive_key
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -83,18 +84,15 @@ class _NoOpTracer:
 _initialized = False
 
 
-def setup_tracing(app: FastAPI) -> None:
-    """初始化 OpenTelemetry SDK。
+def setup_tracing(app: FastAPI | None = None) -> None:
+    """初始化 OpenTelemetry SDK（同时支持 API 进程与无 FastAPI 的独立 Worker 进程）。
 
     - 从 settings 读取 otel_endpoint / otel_service_name
     - otel_endpoint 为 None 时禁用 tracing（不导出）
     - 否则使用 OTLPSpanExporter（HTTP 协议，发送到 otel_endpoint）
     - 头采样固定 ParentBased(ALWAYS_ON)，保留与否由 OTel Collector
       尾采样统一决定（错误必采 / >2s 必采 / 20% 基线）
-    - 注册 FastAPIInstrumentor / AsyncpgInstrumentor 自动 instrument
-
-    Args:
-        app: FastAPI 应用实例
+    - 当传入 app 时注册 FastAPIInstrumentor，并始终注册 AsyncPGInstrumentor
     """
     global _initialized
 
@@ -147,22 +145,23 @@ def setup_tracing(app: FastAPI) -> None:
     # 注册为全局 TracerProvider
     trace.set_tracer_provider(tracer_provider)
 
-    # 自动 instrument FastAPI 路由
-    if _FASTAPI_INSTRUMENTOR_AVAILABLE:
-        try:
-            FastAPIInstrumentor.instrument_app(app)
-            logger.info("otel_fastapi_instrumented")
-        except Exception as e:
+    # 自动 instrument FastAPI 路由（仅 API 进程存在 app 实例）
+    if app is not None:
+        if _FASTAPI_INSTRUMENTOR_AVAILABLE:
+            try:
+                FastAPIInstrumentor.instrument_app(app)
+                logger.info("otel_fastapi_instrumented")
+            except Exception as e:
+                logger.warning(
+                    "otel_fastapi_instrument_failed",
+                    error=str(e),
+                    exc_info=True,
+                )
+        else:
             logger.warning(
-                "otel_fastapi_instrument_failed",
-                error=str(e),
-                exc_info=True,
+                "otel_fastapi_instrumentor_not_available",
+                message="opentelemetry-instrumentation-fastapi not installed",
             )
-    else:
-        logger.warning(
-            "otel_fastapi_instrumentor_not_available",
-            message="opentelemetry-instrumentation-fastapi not installed",
-        )
 
     # 自动 instrument 数据库查询
     if _ASYNCPG_INSTRUMENTOR_AVAILABLE:
@@ -214,6 +213,32 @@ def _truncate(value: Any, max_len: int = 200) -> str:
     return s
 
 
+def set_genai_span_attributes(
+    *,
+    operation: str,
+    model: str,
+    input_tokens: int | None = None,
+    output_tokens: int | None = None,
+    cached_tokens: int | None = None,
+    system: str = "openai",
+) -> None:
+    """按 OpenTelemetry GenAI Semantic Conventions 向当前活动 span 附加标准属性。"""
+    if not _OTEL_API_AVAILABLE or trace is None:
+        return
+    span = trace.get_current_span()
+    if span is None or not span.is_recording():
+        return
+    span.set_attribute("gen_ai.system", system)
+    span.set_attribute("gen_ai.operation.name", operation)
+    span.set_attribute("gen_ai.request.model", model)
+    if input_tokens is not None:
+        span.set_attribute("gen_ai.usage.input_tokens", int(input_tokens))
+    if output_tokens is not None:
+        span.set_attribute("gen_ai.usage.output_tokens", int(output_tokens))
+    if cached_tokens is not None and cached_tokens > 0:
+        span.set_attribute("gen_ai.usage.cache_read.input_tokens", int(cached_tokens))
+
+
 def trace_span(name: str) -> Callable[[F], F]:
     """装饰器：为 async 函数添加 span。
 
@@ -246,7 +271,12 @@ def trace_span(name: str) -> Callable[[F], F]:
                             bound = inspect.signature(func).bind(*args, **kwargs)
                             bound.apply_defaults()
                             for arg_name, arg_value in bound.arguments.items():
-                                span.set_attribute(f"args.{arg_name}", _truncate(arg_value))
+                                if arg_name in ("self", "cls"):
+                                    continue
+                                if is_sensitive_key(arg_name):
+                                    span.set_attribute(f"args.{arg_name}", "***")
+                                else:
+                                    span.set_attribute(f"args.{arg_name}", _truncate(arg_value))
                         except (TypeError, ValueError):
                             pass
                     try:
@@ -265,22 +295,28 @@ def trace_span(name: str) -> Callable[[F], F]:
         def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
             tracer = get_tracer()
             with tracer.start_as_current_span(name) as span:
-                if span is not None:
+                recording = span is not None and span.is_recording()
+                if recording:
                     span.set_attribute("code.function", func.__name__)
                     try:
                         bound = inspect.signature(func).bind(*args, **kwargs)
                         bound.apply_defaults()
                         for arg_name, arg_value in bound.arguments.items():
-                            span.set_attribute(f"args.{arg_name}", _truncate(arg_value))
+                            if arg_name in ("self", "cls"):
+                                continue
+                            if is_sensitive_key(arg_name):
+                                span.set_attribute(f"args.{arg_name}", "***")
+                            else:
+                                span.set_attribute(f"args.{arg_name}", _truncate(arg_value))
                     except (TypeError, ValueError):
                         pass
                 try:
                     result = func(*args, **kwargs)
                 except Exception as e:
-                    if span is not None:
+                    if recording:
                         span.record_exception(e)
                     raise
-                if span is not None:
+                if recording:
                     span.set_attribute("result.type", type(result).__name__)
                 return result
 

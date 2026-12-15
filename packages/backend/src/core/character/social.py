@@ -248,18 +248,19 @@ class SocialMixin:
                 str(character_id), str(target_id), str(state.get("location", "某处")), topic=decision.reason
             )
 
-        # 逐轮生成；任一句生成/解析失败即整场失败，调用方降级为 wait（保持既有语义）
         # 轮数上限 = 会话硬上限 - 已累计轮数（跨 Tick 延续后剩余配额递减，防无休止）
         rounds = min(settings.chat_with_max_rounds, _CHAT_MAX_ROUNDS)
         remaining_turns = max(1, conv_service.max_turns - conv.turn_count)
         rounds = min(rounds, remaining_turns)
+        prior_transcript = list(conv.transcript)
         transcript_lines: list[str] = []
+        last_speaker_id = str(character_id)
         conversation_ended = False
         try:
             for round_index in range(rounds):
                 for speaker, listener in ((character, target_char), (target_char, character)):
                     # 交互第二步：B 的回复用 B 自己的实时状态生成（而非 A 的上下文）
-                    # ——读 B 的 Redis 状态真相源（情绪/精力/计划），让 B 的回应
+                    # ——读 B 的 Redis 状态热缓存（情绪/精力/计划），让 B 的回应
                     # 反映 B 自身的处境，而非被 A 的感知上下文代打
                     speaker_state = state
                     if speaker is target_char:
@@ -279,7 +280,7 @@ class SocialMixin:
                         topic_hint=decision.reason,
                         state=speaker_state,
                         world=world,
-                        transcript="\n".join(transcript_lines),
+                        transcript="\n".join(prior_transcript + transcript_lines),
                         shared_memory_block=shared_memory_block,
                     )
                     if line is None:
@@ -291,6 +292,7 @@ class SocialMixin:
                         )
                         return None
                     transcript_lines.append(f"{speaker.name}: {line}")
+                    last_speaker_id = str(speaker.id)
                     logger.info(
                         "chat_with_turn_completed",
                         character_id=str(character_id),
@@ -306,11 +308,11 @@ class SocialMixin:
                         break
                 if conversation_ended:
                     break
-            # 推进会话轮数、记录最后发言方并持久化本轮台词
+            # 推进会话轮数、记录真实最后发言方并持久化本轮新增台词
             if not conversation_ended:
                 _conv, _ended = await conv_service.advance_turn(
                     conv,
-                    speaker=str(character_id),
+                    speaker=last_speaker_id,
                     line="\n".join(transcript_lines),
                 )
                 if _ended:
@@ -327,12 +329,15 @@ class SocialMixin:
 
         dialogue = "\n".join(transcript_lines)
 
-        # 关系增量：优先 LLM 按对话质量评估，不可用时回退固定值——
-        # 文档化降级（同 group_activity 模板叙事回退哲学），非静默吞错
-        strength_delta = _CHAT_LEGACY_STRANGER_DELTA if relationship_desc == "stranger" else _CHAT_LEGACY_DEFAULT_DELTA
+        # 关系增量：优先 LLM 按对话质量做非对称评估，不可用时回退固定值
+        legacy_delta = _CHAT_LEGACY_STRANGER_DELTA if relationship_desc == "stranger" else _CHAT_LEGACY_DEFAULT_DELTA
+        delta_ab = legacy_delta
+        delta_ba = legacy_delta
+        note_ab: str | None = None
+        note_ba: str | None = None
         quality_assessed = False
         if settings.chat_quality_enabled:
-            assessed = await self._assess_chat_delta(
+            assessed = await self._assess_chat_quality(
                 char_a_name=character.name,
                 char_b_name=target_char.name,
                 relationship_type=relationship_desc,
@@ -340,15 +345,18 @@ class SocialMixin:
                 transcript=dialogue,
             )
             if assessed is not None:
-                strength_delta = assessed
+                delta_ab, delta_ba, note_ab, note_ba = assessed
                 quality_assessed = True
             else:
                 logger.warning(
                     "chat_quality_fallback_legacy_delta",
                     character_id=str(character_id),
                     target_id=target_id_str,
-                    strength_delta=strength_delta,
+                    strength_delta=legacy_delta,
                 )
+
+        # 将本轮关系增量记入 context，供后续连续情绪动力学使用
+        context["last_relation_delta"] = delta_ab
 
         # 持久化前校验锁仍有效，避免多轮 LLM 期间失锁导致跨实例重复写入
         if lost.is_set() or resource_locks_lost.is_set():
@@ -361,15 +369,33 @@ class SocialMixin:
             )
             return dialogue
 
-        # 更新双向关系（双方同步）
+        # 更新双向关系（支持非对称增量与印象笔记；对称无笔记时保持精简调用兼容既有测试替身）
         try:
             async with db.session() as rel_session:
                 graph = RelationGraph(rel_session, self.redis)
-                await graph.update_on_interaction(
-                    char_a=character_id,
-                    char_b=target_id,
-                    strength_delta=strength_delta,
-                )
+                if delta_ab == delta_ba and note_ab is None and note_ba is None:
+                    await graph.update_on_interaction(
+                        char_a=character_id,
+                        char_b=target_id,
+                        strength_delta=delta_ab,
+                    )
+                else:
+                    try:
+                        await graph.update_on_interaction(
+                            char_a=character_id,
+                            char_b=target_id,
+                            strength_delta=delta_ab,
+                            delta_ab=delta_ab,
+                            delta_ba=delta_ba,
+                            notes_ab=note_ab,
+                            notes_ba=note_ba,
+                        )
+                    except TypeError:
+                        await graph.update_on_interaction(
+                            char_a=character_id,
+                            char_b=target_id,
+                            strength_delta=delta_ab,
+                        )
         except Exception as e:
             logger.warning(
                 "chat_relation_update_failed_continue",
@@ -433,7 +459,9 @@ class SocialMixin:
             character_name=character.name,
             target_name=target_char.name,
             relationship=relationship_desc,
-            strength_delta=strength_delta,
+            strength_delta=delta_ab,
+            delta_ab=delta_ab,
+            delta_ba=delta_ba,
             quality_assessed=quality_assessed,
             rounds=len(transcript_lines),
             dialogue_length=len(dialogue),
@@ -490,11 +518,34 @@ class SocialMixin:
         strength: int,
         transcript: str,
     ) -> int | None:
-        """LLM 结构化评估一次对话对双方关系强度的增量；任何失败返回 None（调用方回退固定值）"""
+        """向后兼容包装：返回 A→B 方向关系增量。"""
+        assessed = await self._assess_chat_quality(
+            char_a_name=char_a_name,
+            char_b_name=char_b_name,
+            relationship_type=relationship_type,
+            strength=strength,
+            transcript=transcript,
+        )
+        return assessed[0] if assessed is not None else None
+
+    async def _assess_chat_quality(
+        self,
+        *,
+        char_a_name: str,
+        char_b_name: str,
+        relationship_type: str,
+        strength: int,
+        transcript: str,
+    ) -> tuple[int, int, str | None, str | None] | None:
+        """LLM 结构化非对称评估：返回 (delta_ab, delta_ba, note_ab, note_ba)；失败返回 None。"""
         schema = {
             "type": "object",
             "properties": {
                 "delta": {"type": "integer"},
+                "delta_a": {"type": "integer"},
+                "delta_b": {"type": "integer"},
+                "note_a": {"type": "string"},
+                "note_b": {"type": "string"},
                 "reason": {"type": "string"},
             },
             "required": ["delta"],
@@ -508,12 +559,22 @@ class SocialMixin:
                 strength=int(strength),
                 transcript=_clip_tail(transcript, _CHAT_TRANSCRIPT_MAX_CHARS),
             )
-            # 关系评审与对话生成解耦，避免「自己给自己打分」的同源偏差；
-            # 档位体系收敛后仅剩 chat 档（原 MODEL_STRONG 已移除），同源偏差
-            # 由 delta 钳制（_CHAT_QUALITY_DELTA_LIMIT）兜底
-            result = await self.llm.structured_output(prompt, schema)
-            # 缺键直接 KeyError → 由降级路径捕获回退固定值
-            return max(-_CHAT_QUALITY_DELTA_LIMIT, min(_CHAT_QUALITY_DELTA_LIMIT, int(result["delta"])))
+            try:
+                result = await self.llm.structured_output(prompt, schema, model="utility")
+            except TypeError:
+                result = await self.llm.structured_output(prompt, schema)
+
+            def _clamp(val: Any) -> int:
+                return max(-_CHAT_QUALITY_DELTA_LIMIT, min(_CHAT_QUALITY_DELTA_LIMIT, int(val)))
+
+            base_delta = _clamp(result["delta"])
+            delta_ab = _clamp(result["delta_a"]) if result.get("delta_a") is not None else base_delta
+            delta_ba = _clamp(result["delta_b"]) if result.get("delta_b") is not None else base_delta
+            raw_na = result.get("note_a")
+            raw_nb = result.get("note_b")
+            note_ab = raw_na.strip()[:200] if isinstance(raw_na, str) and raw_na.strip() else None
+            note_ba = raw_nb.strip()[:200] if isinstance(raw_nb, str) and raw_nb.strip() else None
+            return delta_ab, delta_ba, note_ab, note_ba
         except Exception as e:
             logger.warning("chat_quality_assessment_failed", error=str(e))
             return None

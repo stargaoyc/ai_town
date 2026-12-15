@@ -1,7 +1,7 @@
 name: chat_quality
-# 对话质量评估：chat_with 多轮对话结束后由 LLM 结构化评估本次交流对双方关系的影响
+# 对话质量评估：支持非对称双向好感增量（delta_a / delta_b）与关系印象摘要（note_a / note_b）
 template: |
-  请评估下面这段对话对两位角色关系的影响。
+  请评估下面这段对话对两位角色彼此关系的影响（允许双方感受存在非对称差异）。
   角色A：{char_a_name}
   角色B：{char_b_name}
   当前关系类型：{relationship_type}（强度 {strength}/100，取值 0-100）
@@ -9,7 +9,7 @@ template: |
   对话记录：
   {transcript}
 
-  delta 为整数（-10 到 10），参考标准：
+  delta / delta_a / delta_b 均为整数（-10 到 10），参考标准：
   - 深入走心、互相支持、显著拉近距离：+6 到 +10
   - 愉快顺畅、话题投机：+3 到 +5
   - 普通寒暄、无实质推进：0 到 +2
@@ -17,4 +17,4 @@ template: |
   - 明显冲突或冒犯对方：-10 到 -6
 
   输出格式（严格 JSON）：
-  {{ "delta": <整数>, "reason": "<一句话理由>" }}
+  {{ "delta": <整数>, "delta_a": <A对B的增减>, "delta_b": <B对A的增减>, "note_a": "<A对B的一句话印象，可选>", "note_b": "<B对A的一句话印象，可选>", "reason": "<一句话理由>" }}

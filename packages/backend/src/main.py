@@ -119,11 +119,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """
     # === 模块降级策略 ===
     # 必须模块（失败则中断启动）:
-    #   - Redis（状态真相源）
+    #   - Redis（热缓存、事件总线、分布式锁与原子控流）
     #   - LLM 客户端（核心能力）
     #   - 场景加载器（场景清单是 Action scene_tags 的真相源）
     #   - Action Registry（行为系统）
-    #   - World Engine（世界推进）
+    #   - World Engine（单进程模式下的世界推进）
     # 可选模块（失败则降级，继续启动）:
     #   - Embedding Worker（异步向量化，降级后记忆不生成向量）
     #   - Partition Scheduler（分区预创建，降级后需手动创建）
@@ -363,11 +363,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         spawn_background(hnsw_reindex_loop(), name="hnsw_reindex_loop")
         logger.info("background_workers_started")
     else:
-        # 无状态 API 副本：仅保留探活与按需管理触发能力，后台循环由独立 src.worker 承载
-        if CHARACTER_ENGINE_AVAILABLE and CharacterTickEngine is not None:
-            runtime.set_character_engine(
-                CharacterTickEngine(redis=redis, registry=registry, llm=llm, prompts=prompts)
-            )
+        # 无状态 API 副本：不持有本地仿真引擎，管理端强制 Tick 通过 Redis Pub/Sub 派发至 Worker 分片
+        runtime.set_character_engine(None)
         spawn_background(redis_health_loop(), name="redis_health_loop")
         logger.info("api_only_mode_background_workers_disabled")
 
@@ -413,18 +410,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     flush_langfuse()
 
-    # 统一取消所有后台任务
+    # 先停止事件订阅与 OneBot 适配器（排空在途 QQ 回复链），再统一取消其余后台循环
     from src.core.background import shutdown_background_tasks
 
     await event_subscriber.stop()
-    await shutdown_background_tasks()
-
-    # 停止 OneBot 适配器
     try:
         await onebot_adapter.stop()
         logger.info("onebot_adapter_stopped")
     except Exception as e:
         logger.error("onebot_adapter_stop_failed", error=str(e))
+    await shutdown_background_tasks()
 
     # 停止分区调度器
     if partition_scheduler:
@@ -469,8 +464,8 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS 中间件（S-2）：allow_credentials=True 与通配符 * 组合在浏览器规范下无效，
-# 等于放弃跨域防护。来源必须显式配置；未配置时仅放行同源（空列表）。
+# CORS 中间件：allow_credentials=True 与通配符 * 组合在浏览器规范下无效，
+# 来源必须显式配置；未配置时仅放行同源（空列表）。
 _cors_origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
 if _cors_origins:
     app.add_middleware(

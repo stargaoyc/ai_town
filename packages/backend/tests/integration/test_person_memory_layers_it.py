@@ -1,4 +1,4 @@
-"""PersonMemory 两层结构集成测试 - 抽取追加 + 主档压缩（审查清单 #4）"""
+"""PersonMemory 两层结构集成测试 - 抽取追加 + 主档压缩。"""
 
 from __future__ import annotations
 

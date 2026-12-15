@@ -340,7 +340,8 @@ async def get_admin_status(user: Admin) -> dict[str, Any]:
             "current_world_time": current_world_time,
         },
         "character_engine": {
-            "available": character_engine is not None,
+            "available": character_engine is not None
+            or (not settings.run_background_workers and cluster_world_running),
             "tick_interval": settings.character_tick_seconds,
         },
         "action_registry": {
@@ -547,6 +548,7 @@ async def get_onebot_messages(user: Admin, limit: int = 50) -> dict[str, Any]:
     Returns:
         消息列表（按时间倒序）
     """
+    limit = min(max(limit, 1), 200)
     async with db.session() as session:
         # 联合查询 Conversation + Message
         stmt = (
@@ -683,6 +685,7 @@ async def vector_search(
     if not query.strip():
         raise HTTPException(400, "Query text is required")
 
+    top_k = min(max(top_k, 1), 50)
     try:
         # 生成查询向量；上游限流/熔断时给出可操作的中文提示而非裸熔断信息
         try:
@@ -702,7 +705,10 @@ async def vector_search(
                 # allow_cross_character=True：本端点由 Admin RBAC 依赖（user: Admin）守护，
                 # 跨角色范围扩张在此显式声明
                 results = await repo.search_hybrid_global(
-                    query_vec=query_embedding, top_k=top_k, allow_cross_character=True
+                    query_vec=query_embedding,
+                    top_k=top_k,
+                    allow_cross_character=True,
+                    query_text=query,
                 )
                 scope_cid: str | None = None
             else:
@@ -749,6 +755,7 @@ async def get_world_snapshots(user: Admin, limit: int = 20) -> dict[str, Any]:
     Returns:
         快照列表（按 tick_id 倒序）
     """
+    limit = min(max(limit, 1), 200)
     async with db.session() as session:
         stmt = select(WorldSnapshot).order_by(desc(WorldSnapshot.tick_id)).limit(limit)
         result = await session.execute(stmt)

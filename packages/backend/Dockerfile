@@ -75,7 +75,7 @@ EXPOSE 8000
 
 # 健康检查
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-    CMD python -c "import httpx; httpx.get('http://localhost:8000/health', timeout=3)" || exit 1
+    CMD python -c "import httpx; httpx.get('http://localhost:8000/health', timeout=3).raise_for_status()" || exit 1
 
 # 迁移从 CMD 移入 entrypoint 并以 RUN_MIGRATIONS 门控——
 # 单副本默认执行；多副本部署时附加副本设 RUN_MIGRATIONS=0，

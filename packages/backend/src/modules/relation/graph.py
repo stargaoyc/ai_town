@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
 import structlog
@@ -96,14 +97,23 @@ class RelationGraph:
         char_b: UUID,
         strength_delta: int = 0,
         notes: str | None = None,
+        *,
+        delta_ab: int | None = None,
+        delta_ba: int | None = None,
+        notes_ab: str | None = None,
+        notes_ba: str | None = None,
     ) -> tuple[RelationSnapshot, RelationSnapshot]:
-        """互动后更新双向关系
+        """互动后更新双向关系（支持对称默认与非对称方向覆盖）。
 
         Args:
             char_a: 角色 A
             char_b: 角色 B
-            strength_delta: 关系强度变化（双向同步）
-            notes: 对对方的认知笔记更新
+            strength_delta: 默认双向关系强度变化
+            notes: 默认双向认知笔记（仅非 None 时覆写）
+            delta_ab: 可选，覆盖 A→B 方向的关系增量（非对称关系演化）
+            delta_ba: 可选，覆盖 B→A 方向的关系增量
+            notes_ab: 可选，覆盖 A→B 方向的印象笔记
+            notes_ba: 可选，覆盖 B→A 方向的印象笔记
 
         Returns:
             (A→B 快照, B→A 快照)
@@ -116,39 +126,48 @@ class RelationGraph:
         old_type_ab = rel_ab.relationship_type
         old_type_ba = rel_ba.relationship_type
 
+        eff_delta_ab = strength_delta if delta_ab is None else delta_ab
+        eff_delta_ba = strength_delta if delta_ba is None else delta_ba
+        eff_notes_ab = notes_ab if notes_ab is not None else notes
+        eff_notes_ba = notes_ba if notes_ba is not None else notes
+
         now = datetime.now(UTC)
 
-        # 更新 A→B
-        new_strength_ab = self._clamp(rel_ab.strength + strength_delta, 0, 100)
+        # 更新 A→B（仅在显式提供 notes 时更新，避免普通互动将既有关系笔记清空为 NULL）
+        new_strength_ab = self._clamp(rel_ab.strength + eff_delta_ab, 0, 100)
         new_type_ab = self._determine_type(new_strength_ab)
-        await self.repo.update_relation(
-            char_a,
-            char_b,
-            strength=new_strength_ab,
-            relationship_type=new_type_ab,
-            last_interaction_at=now,
-            notes=notes,
-        )
+        ab_fields: dict[str, Any] = {
+            "strength": new_strength_ab,
+            "relationship_type": new_type_ab,
+            "last_interaction_at": now,
+        }
+        if eff_notes_ab is not None:
+            ab_fields["notes"] = eff_notes_ab
+        await self.repo.update_relation(char_a, char_b, **ab_fields)
 
         # 更新 B→A
-        new_strength_ba = self._clamp(rel_ba.strength + strength_delta, 0, 100)
+        new_strength_ba = self._clamp(rel_ba.strength + eff_delta_ba, 0, 100)
         new_type_ba = self._determine_type(new_strength_ba)
-        await self.repo.update_relation(
-            char_b,
-            char_a,
-            strength=new_strength_ba,
-            relationship_type=new_type_ba,
-            last_interaction_at=now,
-            notes=notes,
-        )
+        ba_fields: dict[str, Any] = {
+            "strength": new_strength_ba,
+            "relationship_type": new_type_ba,
+            "last_interaction_at": now,
+        }
+        if eff_notes_ba is not None:
+            ba_fields["notes"] = eff_notes_ba
+        await self.repo.update_relation(char_b, char_a, **ba_fields)
 
         # 更新 Redis 缓存
         rel_ab.strength = new_strength_ab
         rel_ab.relationship_type = new_type_ab
         rel_ab.last_interaction_at = now
+        if eff_notes_ab is not None:
+            rel_ab.notes = eff_notes_ab
         rel_ba.strength = new_strength_ba
         rel_ba.relationship_type = new_type_ba
         rel_ba.last_interaction_at = now
+        if eff_notes_ba is not None:
+            rel_ba.notes = eff_notes_ba
         await self._cache_relation(rel_ab)
         await self._cache_relation(rel_ba)
 

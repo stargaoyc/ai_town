@@ -25,14 +25,15 @@ class CharacterService:
     @staticmethod
     def serialize_detail(character: Character, state: CharacterState) -> dict[str, Any]:
         """角色详情响应结构（档案 + 实时状态镜像）"""
+        traits = character.traits or {}
         return {
             "character": {
                 "id": str(character.id),
                 "name": character.name,
                 "age": character.age,
                 "occupation": character.occupation,
-                "personality": character.traits.get("personality", []),
-                "traits": character.traits,
+                "personality": traits.get("personality", []),
+                "traits": traits,
                 "backstory": character.backstory,
                 "is_active": character.is_active,
             },

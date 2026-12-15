@@ -85,6 +85,18 @@ class MemoryEpisode(Base):
         TIMESTAMP(timezone=True), comment="下次可重试时间（指数退避），NULL 表示可立即重试"
     )
     source_type: Mapped[str] = mapped_column(String(20), default="action", comment="来源类型")
+    # 来源可信分级与召回引用计数（0027 迁移）
+    trust_level: Mapped[str] = mapped_column(
+        String(24),
+        default="agent_observed",
+        comment="来源可信度分级（system_verified/agent_observed/user_claimed/gossip_hearsay）",
+    )
+    access_count: Mapped[int] = mapped_column(Integer, default=0, comment="被语义检索命中的累计次数")
+    last_accessed_at: Mapped[datetime | None] = mapped_column(
+        TIMESTAMP(timezone=True),
+        nullable=True,
+        comment="最近一次被检索召回的时间",
+    )
 
     __table_args__ = (
         # 角色记忆时间线查询

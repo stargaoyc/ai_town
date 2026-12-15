@@ -34,9 +34,9 @@ from src.memory.embedding_worker import EmbeddingWorker
 from src.messaging.event_subscriber import DomainEventSubscriber
 from src.messaging.proactive_sharing import run_tick_proactive_share
 from src.modules import DurationCalculator, MovementSystem, SceneLoader, ScheduleSystem
-from src.observability import setup_langfuse, setup_logging
+from src.observability import setup_langfuse, setup_logging, setup_tracing
 from src.observability.langfuse_tracing import flush_langfuse
-from src.observability.metrics import LLM_DAILY_BUDGET_USD, REDIS_CONNECTED
+from src.observability.metrics import ACTIVE_CHARACTERS, LLM_DAILY_BUDGET_USD, REDIS_CONNECTED
 from src.paths import find_project_root
 from src.scheduler import PartitionScheduler
 from src.scheduler.loops import (
@@ -58,6 +58,7 @@ logger = get_logger(__name__)
 async def run_worker() -> None:
     """初始化基础设施并常驻运行仿真与维护任务，收到终止信号后优雅停机。"""
     setup_logging(log_level=settings.log_level, log_format=settings.log_format)
+    setup_tracing(None)
     setup_langfuse()
     check_default_secrets()
 
@@ -143,6 +144,14 @@ async def run_worker() -> None:
     partition_scheduler: PartitionScheduler | None = None
     world_engine: WorldEngine | None = None
     if is_primary_shard:
+        try:
+            from src.db.repositories import CharacterRepository
+
+            async with db.session() as session:
+                active_chars = await CharacterRepository(session).get_active_characters()
+            ACTIVE_CHARACTERS.set(len(active_chars))
+        except Exception as exc:
+            logger.warning("worker_active_characters_metric_failed", error=str(exc))
         partition_scheduler = PartitionScheduler()
         await partition_scheduler.start()
         runtime.set_partition_scheduler(partition_scheduler)

@@ -11,7 +11,7 @@
 import asyncio
 import json
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
 
@@ -96,7 +96,16 @@ async def character_tick_loop() -> None:
     try:
         while True:
             try:
-                await asyncio.sleep(settings.character_tick_seconds * backoff_multiplier)
+                from src.core.idle_monitor import is_town_idle
+                from src.observability.metrics import TOWN_IDLE_MODE
+
+                redis_probe = runtime.get_redis()
+                idle_eco = await is_town_idle(redis_probe, runtime.get_ws_manager())
+                TOWN_IDLE_MODE.set(1 if idle_eco else 0)
+                effective_multiplier = (
+                    max(backoff_multiplier, max(1, settings.idle_eco_multiplier)) if idle_eco else backoff_multiplier
+                )
+                await asyncio.sleep(settings.character_tick_seconds * effective_multiplier)
 
                 character_engine = runtime.get_character_engine()
                 redis = runtime.get_redis()
@@ -142,7 +151,8 @@ async def character_tick_loop() -> None:
                     backoff_multiplier = min(backoff_multiplier * 2, max_backoff)
                     logger.warning("character_tick_backoff", multiplier=backoff_multiplier)
                 elif enqueued > len(batch_errors):
-                    backoff_multiplier = 1
+                    # 预算处于 warning 档位时维持 2x 降频，避免被同轮正常执行覆盖回 1x
+                    backoff_multiplier = 2 if budget_tier == "warning" else 1
 
                 logger.info(
                     "character_tick_batch_complete",
@@ -300,14 +310,7 @@ async def daily_plan_loop() -> None:
 
 
 async def reconciliation_loop() -> None:
-    """Redis vs PG 状态对账后台循环
-
-    每 600 秒（10 分钟）diff 一次两库状态并自动修复漂移：
-    - Redis 键缺失 → 从 PG 回灌
-    - 字段值漂移 → 以 Redis 为准修正 PG
-
-    循环内部捕获所有异常，保证不会崩溃退出。
-    """
+    """PG → Redis 单向状态缓存对账与场景占用自愈后台循环（每 600 秒执行一轮）。"""
     from src.core.reconcile import run_reconciliation
 
     interval = 600
@@ -361,7 +364,8 @@ async def hnsw_reindex_loop() -> None:
 
 
 async def redis_health_loop() -> None:
-    """每 15 秒探活 Redis 并采集 Streams 积压与死信队列深度。"""
+    """每 15 秒探活 Redis 并采集 Streams（入站/死信/Outbox）积压深度。"""
+    from src.core.outbox_relay import OUTBOX_STREAM
     from src.messaging.event_queue import DLQ_STREAM, STREAM
     from src.observability.metrics import REDIS_CONNECTED, REDIS_STREAM_MESSAGES
 
@@ -384,7 +388,7 @@ async def redis_health_loop() -> None:
                 continue
             REDIS_CONNECTED.set(1)
 
-            for stream in (STREAM, DLQ_STREAM):
+            for stream in (STREAM, DLQ_STREAM, OUTBOX_STREAM):
                 REDIS_STREAM_MESSAGES.labels(stream=stream).set(await redis.xlen(stream))
         except asyncio.CancelledError:
             logger.info("redis_health_loop_cancelled")
@@ -473,17 +477,21 @@ async def run_person_memory_compaction(session_factory: Any | None = None) -> in
         return 0
 
     threshold = _settings.person_memory_compact_threshold
-    compacted_pairs = 0
     factory = session_factory or db.session
+
+    # 阶段一：短会话读取待压缩候选与当前主档，不在数据库事务内等待外部 LLM I/O
+    work_items: list[tuple[UUID, str, str, list[UUID], list[str]]] = []
     async with factory() as session:
-        # 找出未压缩条目达到阈值的 (角色, 用户) 对
         count_stmt = (
             select(
                 PersonMemoryEntry.character_id,
                 PersonMemoryEntry.user_id,
                 func.count().label("cnt"),
             )
-            .where(PersonMemoryEntry.compacted.is_(False))
+            .where(
+                PersonMemoryEntry.compacted.is_(False),
+                PersonMemoryEntry.invalidated_at.is_(None),
+            )
             .group_by(PersonMemoryEntry.character_id, PersonMemoryEntry.user_id)
             .having(func.count() >= threshold)
         )
@@ -498,25 +506,42 @@ async def run_person_memory_compaction(session_factory: Any | None = None) -> in
                             PersonMemoryEntry.character_id == character_id,
                             PersonMemoryEntry.user_id == user_id,
                             PersonMemoryEntry.compacted.is_(False),
+                            PersonMemoryEntry.invalidated_at.is_(None),
                         )
                         .order_by(PersonMemoryEntry.created_at.asc())
                     )
                 ).scalars()
             )
+            if not entries:
+                continue
             profile = await session.scalar(
                 select(PersonMemory.content).where(
                     PersonMemory.character_id == character_id,
                     PersonMemory.user_id == user_id,
                 )
             )
-            merged = await _merge_profile(
-                prompts,
-                llm,
-                profile=profile or "",
-                entries=[e.content for e in entries],
+            work_items.append(
+                (
+                    character_id,
+                    user_id,
+                    profile or "",
+                    [e.id for e in entries],
+                    [e.content for e in entries],
+                )
             )
-            if not merged:
-                continue
+
+    # 阶段二：在事务外执行 LLM 摘要，成功后开启短会话原子回写主档与归档标记
+    compacted_pairs = 0
+    for character_id, user_id, profile, entry_ids, entry_contents in work_items:
+        merged = await _merge_profile(
+            prompts,
+            llm,
+            profile=profile,
+            entries=entry_contents,
+        )
+        if not merged:
+            continue
+        async with factory() as session:
             await session.execute(
                 update(PersonMemory)
                 .where(
@@ -525,9 +550,12 @@ async def run_person_memory_compaction(session_factory: Any | None = None) -> in
                 )
                 .values(content=merged, updated_at=func.now())
             )
-            for entry in entries:
-                entry.compacted = True
-            compacted_pairs += 1
+            await session.execute(
+                update(PersonMemoryEntry)
+                .where(PersonMemoryEntry.id.in_(entry_ids))
+                .values(compacted=True)
+            )
+        compacted_pairs += 1
 
     if compacted_pairs:
         logger.info("person_memory_compacted", pairs=compacted_pairs)
@@ -542,7 +570,10 @@ async def _merge_profile(prompts: Any, llm: Any, *, profile: str, entries: list[
             existing_content=profile or "（暂无主档）",
             facts_text="\n".join(f"- {fact}" for fact in entries),
         )
-        response = await llm.chat(prompt)
+        try:
+            response = await llm.chat(prompt, model="utility")
+        except TypeError:
+            response = await llm.chat(prompt)
         text = response.strip()
         if text.startswith("```"):
             text = "\n".join(ln for ln in text.split("\n") if not ln.startswith("```")).strip()
@@ -990,7 +1021,14 @@ async def _compress_candidates(
             # 小组无需摘要（收益低于成本），标记为可直删
             small_ids.extend(e.id for e in episodes)
             continue
-        digest = await _summarize_group(prompts, llm, character_id, month, episodes, character_names[character_id])
+        digest = await _summarize_group(
+            prompts,
+            llm,
+            character_id,
+            month,
+            episodes,
+            character_names.get(character_id, str(character_id)),
+        )
         if not digest:
             continue
         archive = MemoryEpisode(
@@ -1028,7 +1066,10 @@ async def _summarize_group(
         memories_text=memories_text,
     )
     try:
-        response = await llm.chat(prompt)
+        try:
+            response = await llm.chat(prompt, model="utility")
+        except TypeError:
+            response = await llm.chat(prompt)
         text = response.strip()
         if text.startswith("```"):
             text = "\n".join(ln for ln in text.split("\n") if not ln.startswith("```")).strip()

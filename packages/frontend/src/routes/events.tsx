@@ -85,11 +85,29 @@ function formatTime(dateStr: string): string {
   });
 }
 
-// 将 payload 摘要为简短字符串
-function summarizePayload(payload: Record<string, unknown>): string {
-  const entries = Object.entries(payload);
+// 将 payload 摘要为简短字符串（兼容对象与节日事件数组）
+function summarizePayload(payload: unknown): string {
+  if (payload == null) return "（无附加数据）";
+  if (Array.isArray(payload)) {
+    if (payload.length === 0) return "（无活跃事件）";
+    const items = payload.slice(0, 3).map((entry) => {
+      if (entry && typeof entry === "object") {
+        const obj = entry as Record<string, unknown>;
+        if (typeof obj.name === "string" && obj.name) {
+          return typeof obj.description === "string" && obj.description
+            ? `${obj.name}：${obj.description.slice(0, 32)}`
+            : obj.name;
+        }
+        return JSON.stringify(obj).slice(0, 40);
+      }
+      return String(entry);
+    });
+    const more = payload.length > 3 ? ` (+${payload.length - 3})` : "";
+    return items.join("  ·  ") + more;
+  }
+  if (typeof payload !== "object") return String(payload);
+  const entries = Object.entries(payload as Record<string, unknown>);
   if (entries.length === 0) return "（无附加数据）";
-  // 取前 3 个键值对拼接
   const parts = entries.slice(0, 3).map(([k, v]) => {
     const val = typeof v === "object" && v !== null ? JSON.stringify(v) : String(v);
     const short = val.length > 40 ? `${val.slice(0, 40)}...` : val;
@@ -108,7 +126,9 @@ function EventCard({ ev }: { ev: WorldEventEntry }) {
     color: "bg-gray-100 text-gray-500 border-gray-200/50",
     dotColor: "from-gray-300 to-gray-400",
   };
-  const payloadEntries = Object.keys(ev.payload ?? {}).length;
+  const payloadEntries = Array.isArray(ev.payload)
+    ? ev.payload.length
+    : Object.keys(ev.payload ?? {}).length;
 
   return (
     <GlassCard className="!p-4 space-y-2" hover>

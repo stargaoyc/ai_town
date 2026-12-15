@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     openai_api_key: str
     openai_base_url: str = "https://api.openai.com/v1"
     model_chat: str = "gpt-4o-mini"
+    # 可选轻量工具模型：留空自动回退 model_chat；配置后将记忆抽取/评分/压缩/关系打分/群聊判定等
+    # 后台结构化轻量任务分流至低价快模型，显著削减账单
+    model_utility: str = ""
     # 图像/视频生成模型与异步轮询配置
     model_image: str = "agnes-image-2.1-flash"
     model_video: str = "agnes-video-v2.0"
@@ -161,6 +164,8 @@ class Settings(BaseSettings):
     # 记忆写入显著性门禁：满足「重要度达标 / 同场景社交 / 位置迁移」之一才落库
     memory_write_gate_enabled: bool = True
     memory_write_min_importance: int = 4
+    # 记忆写前准入防线：阻断延迟提示注入写入长期记忆
+    memory_admission_guard_enabled: bool = True
 
     # Plan 层级体系：当日计划滚动过期（创建超过 TTL 的 active daily 置 expired）
     daily_plan_ttl_hours: int = 24
@@ -234,6 +239,11 @@ class Settings(BaseSettings):
     worker_metrics_port: int = 8001
     system1_enabled: bool = True
     action_duration_guard_enabled: bool = True
+    # 连续二维情绪动力学（Valence-Arousal）：赋予角色情绪惯性与自然回落（零额外 LLM 调用）
+    continuous_emotion_enabled: bool = True
+    # 空闲自动降频（Eco 模式）：无活跃人类交互超过 N 分钟时自动降低角色仿真频率；0 表示禁用
+    idle_autopause_minutes: int = 0
+    idle_eco_multiplier: int = 5
 
     world_tick_seconds: int = 30
     world_tick_minutes: float = 10.0
