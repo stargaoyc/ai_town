@@ -14,6 +14,8 @@ export const queryKeys = {
   world: ["world"] as const,
   scenes: ["scenes"] as const,
   townMap: ["townMap"] as const,
+  townReplay: (hours: number) => ["townReplay", hours] as const,
+  voiceStatus: ["voiceStatus"] as const,
   adminStatus: ["adminStatus"] as const,
   config: ["config"] as const,
   modules: ["modules"] as const,
@@ -124,6 +126,13 @@ export function useTownMap() {
     queryKey: queryKeys.townMap,
     queryFn: api.getTownMap,
     refetchInterval: 30000, // /ws/dashboard 推送变化时自动 invalidate，此处为断连兜底
+  });
+}
+export function useTownReplay(hours: number, enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.townReplay(hours),
+    queryFn: () => api.getTownReplay(hours),
+    enabled,
   });
 }
 export function useMoveCharacter() {
@@ -524,5 +533,16 @@ export function usePersonMemoriesList(characterId: string, limit = 50) {
     queryKey: queryKeys.personMemoriesList(characterId, limit),
     queryFn: () => api.listPersonMemories(characterId, limit),
     enabled: !!characterId,
+  });
+}
+
+// ===== 语音合成状态 =====
+
+export function useVoiceStatus() {
+  return useQuery({
+    queryKey: queryKeys.voiceStatus,
+    queryFn: api.getVoiceStatus,
+    staleTime: 60_000,
+    retry: false,
   });
 }

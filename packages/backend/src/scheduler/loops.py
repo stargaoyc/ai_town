@@ -212,6 +212,29 @@ async def diary_scheduler_loop() -> None:
             except Exception as e:
                 logger.warning("short_term_plan_expire_failed", error=str(e))
 
+            # 睡时认知整合：为处于虚拟夜间睡眠窗口的角色幂等整合当日碎片记忆与关系印象
+            if settings.sleep_consolidation_enabled:
+                llm = runtime.get_llm()
+                schedule_sys = runtime.get_schedule_system()
+                if llm is not None and schedule_sys is not None:
+                    try:
+                        from src.memory.sleep_consolidation import SleepConsolidationService
+
+                        sleep_svc = SleepConsolidationService(
+                            session_factory=db.session,
+                            redis=redis,
+                            llm=llm,
+                            prompts=runtime.get_prompts(),
+                        )
+                        sleep_summary = await sleep_svc.consolidate_sleeping_characters(
+                            world_now=world_now,
+                            schedule_system=schedule_sys,
+                        )
+                        if sleep_summary["consolidated"] > 0:
+                            logger.info("sleep_consolidation_batch_done", **sleep_summary)
+                    except Exception as e:
+                        logger.warning("sleep_consolidation_loop_failed", error=str(e))
+
             periods_to_generate = diary_trigger_periods(world_now)
 
             if not periods_to_generate:

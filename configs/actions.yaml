@@ -1,0 +1,144 @@
+# 声明式 World Pack 动作定义（configs/actions.yaml）
+#
+# 所有动作由 Pydantic 严格校验（extra="forbid"），零 eval() 表达式。
+# 社区定制新世界模组时，只需在自建 World Pack 目录下提供 scenes.yaml / world-map.yaml / actions.yaml / events.yaml / characters/。
+
+version: "1.0"
+world_name: "sakura_town"
+
+actions:
+  - id: move
+    name: "移动"
+    description: "前往小镇中的其他可达场景"
+    category: move
+    duration_minutes: 10
+    energy_cost: -5
+    executor_handler: move
+    params_schema:
+      type: object
+      properties:
+        target_scene:
+          type: string
+          description: "目标场景 ID"
+      required:
+        - target_scene
+
+  - id: sleep
+    name: "睡觉"
+    description: "在住所充分休息恢复体力"
+    category: life
+    scene_tags: [residential]
+    duration_minutes: 480
+    energy_cost: 40
+    satiety_cost: -10
+    social_cost: 10
+
+  - id: eat
+    name: "吃饭"
+    description: "外出就餐补充饱腹度"
+    category: life
+    duration_minutes: 30
+    satiety_cost: 30
+    money_cost: 50
+
+  - id: eat_at_home
+    name: "在家吃饭"
+    description: "在家做饭或吃简餐"
+    category: life
+    scene_tags: [residential]
+    duration_minutes: 30
+    satiety_cost: 25
+    money_cost: 20
+
+  - id: relax
+    name: "休息"
+    description: "就地放空小憩，平缓情绪"
+    category: life
+    duration_minutes: 30
+    energy_cost: 15
+    social_cost: 10
+
+  - id: read_book
+    name: "读书"
+    description: "安静阅读书籍沉浸思考"
+    category: life
+    scene_tags: [residential, reading, bookstore]
+    duration_minutes: 60
+    energy_cost: -5
+    social_cost: 10
+
+  - id: use_phone
+    name: "玩手机"
+    description: "刷消息或浏览小镇动态"
+    category: life
+    duration_minutes: 30
+    phone_battery_cost: -15
+    social_cost: 10
+
+  - id: charge_phone
+    name: "给手机充电"
+    description: "在家给手机充满电量"
+    category: life
+    scene_tags: [residential]
+    duration_minutes: 30
+    phone_battery_cost: 50
+
+  - id: work_parttime_cafe
+    name: "咖啡店打工"
+    description: "在咖啡店兼职赚取生活费"
+    category: work
+    scene_tags: [dining]
+    duration_minutes: 120
+    money_gain: 300
+    energy_cost: -20
+    satiety_cost: -10
+
+  - id: work_parttime_store
+    name: "便利店打工"
+    description: "在便利店值班兼职"
+    category: work
+    scene_tags: [retail]
+    duration_minutes: 120
+    money_gain: 250
+    energy_cost: -15
+
+  - id: study
+    name: "学习"
+    description: "专注学习与整理笔记"
+    category: work
+    scene_tags: [education, reading, residential]
+    duration_minutes: 90
+    energy_cost: -15
+
+  - id: chat_with
+    name: "聊天"
+    description: "与同场景中的其他角色进行多轮对话"
+    category: social
+    duration_minutes: 30
+    social_cost: -10
+    precondition:
+      min_social_energy: 10
+    params_schema:
+      type: object
+      properties:
+        target_character_id:
+          type: string
+          description: "对话目标角色 ID"
+      required:
+        - target_character_id
+
+  - id: wait
+    name: "等待"
+    description: "停留在原地观察周围"
+    category: social
+    duration_minutes: 10
+
+  - id: group_activity
+    name: "群聚"
+    description: "与同场景多位角色一起聚会交流"
+    category: social
+    duration_minutes: 45
+    energy_cost: -3
+    social_cost: 8
+    precondition:
+      min_stamina: 15

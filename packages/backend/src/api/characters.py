@@ -534,7 +534,13 @@ async def record_interaction(
         try:
             snap_a, snap_b = await graph.update_on_interaction(cid, tid, strength_delta, notes)
         except Exception as e:
-            logger.error("record_interaction_failed", character_id=character_id, target_id=target_id, error=str(e), exc_info=True)
+            logger.error(
+                "record_interaction_failed",
+                character_id=character_id,
+                target_id=target_id,
+                error=str(e),
+                exc_info=True,
+            )
             raise HTTPException(status_code=500, detail="Internal server error") from e
 
     return {

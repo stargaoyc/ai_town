@@ -9,6 +9,8 @@ describe("queryKeys", () => {
     expect(queryKeys.world).toEqual(["world"]);
     expect(queryKeys.scenes).toEqual(["scenes"]);
     expect(queryKeys.townMap).toEqual(["townMap"]);
+    expect(queryKeys.townReplay(24)).toEqual(["townReplay", 24]);
+    expect(queryKeys.voiceStatus).toEqual(["voiceStatus"]);
     expect(queryKeys.conversations).toEqual(["conversations"]);
   });
 

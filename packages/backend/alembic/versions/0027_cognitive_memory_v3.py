@@ -17,11 +17,14 @@ depends_on: Sequence[str] | None = None
 
 def upgrade() -> None:
     # 1. PersonMemoryEntry 双时态冲突失效与来源可信分级
-    op.execute("ALTER TABLE person_memory_entries ADD COLUMN IF NOT EXISTS valid_from TIMESTAMPTZ NOT NULL DEFAULT now()")
+    op.execute(
+        "ALTER TABLE person_memory_entries ADD COLUMN IF NOT EXISTS valid_from TIMESTAMPTZ NOT NULL DEFAULT now()"
+    )
     op.execute("ALTER TABLE person_memory_entries ADD COLUMN IF NOT EXISTS invalidated_at TIMESTAMPTZ")
     op.execute("ALTER TABLE person_memory_entries ADD COLUMN IF NOT EXISTS superseded_by UUID")
     op.execute(
-        "ALTER TABLE person_memory_entries ADD COLUMN IF NOT EXISTS trust_level VARCHAR(24) NOT NULL DEFAULT 'user_claimed'"
+        "ALTER TABLE person_memory_entries "
+        "ADD COLUMN IF NOT EXISTS trust_level VARCHAR(24) NOT NULL DEFAULT 'user_claimed'"
     )
     op.execute(
         """
@@ -39,7 +42,9 @@ def upgrade() -> None:
     op.execute("ALTER TABLE memory_episodes ADD COLUMN IF NOT EXISTS last_accessed_at TIMESTAMPTZ")
 
     # 3. CharacterState 连续二维情绪向量（Valence-Arousal）
-    op.execute("ALTER TABLE character_states ADD COLUMN IF NOT EXISTS mood_valence DOUBLE PRECISION NOT NULL DEFAULT 0.0")
+    op.execute(
+        "ALTER TABLE character_states ADD COLUMN IF NOT EXISTS mood_valence DOUBLE PRECISION NOT NULL DEFAULT 0.0"
+    )
     op.execute(
         "ALTER TABLE character_states ADD COLUMN IF NOT EXISTS mood_arousal DOUBLE PRECISION NOT NULL DEFAULT 0.35"
     )

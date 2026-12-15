@@ -23,7 +23,6 @@ Create Date: 2026-08-28
 from collections.abc import Sequence
 
 from alembic import op
-
 from src.config import settings
 
 revision: str = "0021_embedding_dim_sync"

@@ -407,6 +407,32 @@ class TownMapOut(BaseModel):
     total_characters: int
 
 
+class ReplayCharacterOut(BaseModel):
+    id: str
+    name: str
+    occupation: str | None = None
+    location: str
+    mood: str | None = None
+    stamina: int
+    satiety: int
+    action_id: str | None = None
+
+
+class ReplayFrameOut(BaseModel):
+    timestamp: str
+    label: str
+    weather: str
+    events: list[str] = []
+    characters: list[ReplayCharacterOut]
+
+
+class TownReplayOut(BaseModel):
+    frames: list[ReplayFrameOut]
+    total_frames: int
+    hours: int
+    bucket_minutes: int
+
+
 # ===== Action 定义（actions.py）=====
 
 

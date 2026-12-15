@@ -90,7 +90,10 @@ end
 
 if state == 'OPEN' then
   if (now - last_fail) >= recovery_timeout then
-    redis.call('HSET', key, 'state', 'HALF_OPEN', 'failure_count', tostring(failures), 'last_failure_time', tostring(last_fail))
+    redis.call(
+      'HSET', key, 'state', 'HALF_OPEN',
+      'failure_count', tostring(failures), 'last_failure_time', tostring(last_fail)
+    )
     local ok = try_take_probe()
     return {ok, 'HALF_OPEN', failures, 1}
   end

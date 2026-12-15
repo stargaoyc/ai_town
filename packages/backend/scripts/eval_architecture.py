@@ -244,8 +244,18 @@ def render_markdown(m: SimulationMetrics) -> str:
         ("每虚拟日 LLM 调用削减率", f"{m.llm_reduction_pct:.2f}%", ">= 65.00%", m.llm_reduction_pct >= 65.0),
         ("动作耗时遵守率", f"{m.v2_duration_compliance_pct:.2f}%", ">= 98.00%", m.v2_duration_compliance_pct >= 98.0),
         ("System 1 + 忙碌跳过分流率", f"{m.fast_path_ratio_pct:.2f}%", ">= 60.00%", m.fast_path_ratio_pct >= 60.0),
-        ("decision Prompt 静态前缀占比", f"{m.prompt_static_prefix_ratio_pct:.2f}%", ">= 20.00%", m.prompt_static_prefix_ratio_pct >= 20.0),
-        ("每 1000 次请求新建 HTTP 客户端数", str(m.v2_clients_created_per_1k), "<= 2", m.v2_clients_created_per_1k <= 2),
+        (
+            "decision Prompt 静态前缀占比",
+            f"{m.prompt_static_prefix_ratio_pct:.2f}%",
+            ">= 20.00%",
+            m.prompt_static_prefix_ratio_pct >= 20.0,
+        ),
+        (
+            "每 1000 次请求新建 HTTP 客户端数",
+            str(m.v2_clients_created_per_1k),
+            "<= 2",
+            m.v2_clients_created_per_1k <= 2,
+        ),
         ("Actor 并发重入冲突数", str(m.actor_serial_violations), "== 0", m.actor_serial_violations == 0),
     ]
     rows = "\n".join(
@@ -256,7 +266,8 @@ def render_markdown(m: SimulationMetrics) -> str:
         "# RFC-0001 架构演进离线基准评估报告\n\n"
         f"- **基准场景**：{m.characters} 角色 × {m.world_ticks} 世界 Tick（1 虚拟日，20x 时钟倍率）\n"
         f"- **v1 LLM 调用次数**：{m.v1_llm_calls}\n"
-        f"- **v2 LLM 调用次数**：{m.v2_llm_calls}（skip_busy={m.skip_busy_count}, system1={m.system1_count}, system2={m.system2_count}）\n"
+        f"- **v2 LLM 调用次数**：{m.v2_llm_calls}"
+        f"（skip_busy={m.skip_busy_count}, system1={m.system1_count}, system2={m.system2_count}）\n"
         f"- **4 分片角色最大偏移**：{m.shard_balance_max_skew}\n\n"
         "## 验收指标对比\n\n"
         "| 评估指标 | v2 实测 | RFC-0001 门槛 | 状态 |\n"

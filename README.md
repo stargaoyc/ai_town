@@ -16,16 +16,17 @@
 |------|------|
 | Virtual Actor 与双系统认知 | 每角色独立串行异步邮箱（支持一致性哈希分片），前置动作耗时门控 + System 1 确定性快路径（零 Embedding / 零 LLM）+ System 2 ReAct 深度规划 |
 | 世界持续运行 | 统一虚拟时钟推进（30 秒现实节拍），严格遵守虚拟动作耗时，支持社交/世界事件高优先级中断唤醒 |
-| 记忆与混合检索 | 角色拥有记忆流（pgvector HNSW + Hybrid RRF 词汇融合 + 重要性 0.25 权重 + 指数衰减 25% 下限）、双层反思系统与层级规划 |
-| O(1) 社交会话实体 | 角色间对话基于 Redis Pair/Set O(1) 索引与有序台词持久化，三层终止机制防无休止（轮数硬上限 / 软结束 / 超时） |
-| Transactional Outbox 与拆分部署 | PostgreSQL 18 为单一事实真相源，同事务写 `outbox_events`，经 OutboxRelay + Redis Pub/Sub 跨进程扇出至 API/WS/OneBot 网关，支持 `api` 与独立 `worker` 拆分扩缩容 |
-| 原生 AsyncOpenAI 统一网关 | 零 LangChain 依赖，持久化连接池复用 + Prefix Cache 友好 Prompt 分层 + 递归 Pydantic Schema 校验 + 按能力（chat/embed/media）隔离的 Lua 原子熔断器 + 跨零点安全预留预算 |
-| 零 Key 演示模式 | 设置 `LLM_MOCK_ENABLED=true` 即可免上游 API Key 本地启动并预览完整小镇闭环 |
+| 记忆与混合检索 | 角色拥有记忆流（pgvector HNSW + Hybrid RRF 词汇融合 + 引用计数抗衰减）、双层反思、双时态 Person Memory 冲突失效、写前记忆准入防线与睡时认知整合（`sleep_consolidation`） |
+| 连续情绪与群体动力学 | 确定性二维连续情绪动力学（Valence-Arousal，零额外 LLM 调用）、非对称双向关系演化、O(1) 社交会话实体、传闻传播、共同经历标记与临时群聚 |
+| Transactional Outbox 与拆分部署 | PostgreSQL 18 为单一事实真相源，同事务写 `outbox_events`，经 OutboxRelay + Redis Pub/Sub 跨进程扇出至 API/WS/OneBot 网关，支持 `api` 与独立 `worker` 拆分扩缩容及空闲 Eco 自动降频 |
+| 原生 AsyncOpenAI 统一网关 | 零 LangChain 依赖，持久化连接池复用 + 双档位模型路由（`MODEL_CHAT` / 可选 `MODEL_UTILITY`）+ Prefix Cache 友好 Prompt 分层 + 递归 Pydantic Schema 校验 + 按能力隔离的 Lua 原子熔断器 + 跨零点安全预留预算 |
+| 声明式 World Pack 与模组化 | 动作规则、前置谓词与世界设定全面 YAML 化（`configs/actions.yaml` + `WORLD_PACK_DIR`，Pydantic `extra="forbid"` 零 `eval()` 校验），无需改代码即可定制新世界模组 |
+| 零 Key 演示与双评测体系 | 设置 `LLM_MOCK_ENABLED=true` 免 API Key 本地预览完整闭环；内置离线架构基准（`scripts/eval_architecture.py`）与行为/记忆评测套件（`scripts/eval_behavior.py`） |
 | 本地工具与 ReAct | 18 个进程内 async 工具（shop/knowledge/social/world/self_info/media），支持 Redis 动态开关与参数类型/范围/枚举校验 |
-| 全链路可观测 | OpenTelemetry 尾采样 + Langfuse + Prometheus + Grafana + Jaeger + Loki，内置离线架构基准评测脚本 `scripts/eval_architecture.py` |
-| 多端触达、流式聊天与主动分享 | 支持 Web Dashboard（Token 级流式 WS + SSE 接口 `POST /messages/send/stream` + REST 降级）、QQ（OneBot v11/v12 反向 WS），Redis Streams 至少一次语义 + 死信隔离 |
-| 可交互 2D 小镇实时地图 | 内置 SVG 2D 小镇画布（`/map` + `GET /api/v1/town/map`），随昼夜与天气动态换肤，实时呈现 12 场景营业/拥挤状态、连通步行耗时、角色头像/心情/动作及快捷调度 |
-| Person Memory 与群体动力学 | 两层结构（append-only 事实条目 + 主档，pgvector 语义召回）、传闻传播、共同经历标记与临时群聚 |
+| 全链路可观测 | OpenTelemetry GenAI Semantic Conventions 尾采样 + Langfuse + Prometheus + Grafana + Jaeger + Loki |
+| 多端触达、流式聊天与可插拔语音 | 支持 Web Dashboard（Token 级流式 WS + SSE `POST /messages/send/stream` + REST 降级 + 角色语音朗读）、QQ（OneBot v11/v12 反向 WS），兼容 OpenAI Audio Speech / Fish-Speech / Kokoro TTS 适配器 |
+| 2D 小镇实时画布与时间轴回放 | 内置 SVG 2D 小镇画布（`/map` + `GET /api/v1/town/map` + `GET /api/v1/town/replay`），随昼夜天气动态换肤，支持 6h/24h/72h 历史轨迹倍速回放与快捷调度 |
+| 开放互操作（A2A Agent Card） | 暴露标准 `GET /.well-known/agent.json` 与 `/api/v1/characters/{id}/agent-card`，便于外部 Agent 协议发现与互连 |
 | 记忆生命周期治理 | 分级保留、压缩归档、向量语义去重、三表向量维度自动同步（含重置待重算标记）与 PG advisory lock 迁移协调 |
 | 安全与 RBAC | JWT 与 API Key 同源 RBAC、集中归属校验、Prompt 注入防护与出站过滤、反向代理真实 IP 限流 |
 | Docker 一键部署 | 多阶段构建 + Nginx 反代 + Profile 按需启动（核心 / `worker` 拆分 / `observability` / `backup`） |
@@ -86,8 +87,10 @@ docker compose --profile worker up -d
 # 3. （可选）启动可观测性栈（Langfuse + Prometheus + Grafana + Jaeger）
 docker compose --profile observability up -d
 
-# 4. （可选）离线架构基准评测（无需 PG/Redis/LLM Key）
-cd packages/backend && uv run python scripts/eval_architecture.py
+# 4. （可选）离线架构基准与行为认知双评测（无需 PG/Redis/LLM Key）
+cd packages/backend
+uv run python scripts/eval_architecture.py
+uv run python scripts/eval_behavior.py
 ```
 
 启动成功后：

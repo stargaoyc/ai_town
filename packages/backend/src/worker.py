@@ -18,7 +18,7 @@ from sqlalchemy import text
 from structlog import get_logger
 
 from src import runtime
-from src.actions import ActionRegistry, register_all
+from src.actions import ActionRegistry, register_all, resolve_world_pack_paths
 from src.config import settings
 from src.config_runtime import load_runtime_config
 from src.core import WorldEngine
@@ -37,7 +37,6 @@ from src.modules import DurationCalculator, MovementSystem, SceneLoader, Schedul
 from src.observability import setup_langfuse, setup_logging, setup_tracing
 from src.observability.langfuse_tracing import flush_langfuse
 from src.observability.metrics import ACTIVE_CHARACTERS, LLM_DAILY_BUDGET_USD, REDIS_CONNECTED
-from src.paths import find_project_root
 from src.scheduler import PartitionScheduler
 from src.scheduler.loops import (
     character_tick_loop,
@@ -106,9 +105,9 @@ async def run_worker() -> None:
     await probe_embedding_dimension(llm)
 
     scene_loader = SceneLoader(redis)
-    project_root = find_project_root()
-    scenes_path = project_root / "configs" / "scenes.yaml"
-    map_path = project_root / "configs" / "world-map.yaml"
+    world_pack = resolve_world_pack_paths()
+    scenes_path = world_pack.scenes_yaml
+    map_path = world_pack.world_map_yaml
     if scenes_path.exists() and map_path.exists():
         await scene_loader.load_from_files(scenes_path, map_path)
     runtime.set_scene_loader(scene_loader)

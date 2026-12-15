@@ -31,7 +31,6 @@ from src.core.character.actor import ActorEvent
 from src.core.character.perception import (
     _DECISION_ITEM_MAX_CHARS,
     PerceptionMixin,
-    _parse_world_hour,
     _world_hour,
     _world_time_from_world,
 )
@@ -39,6 +38,7 @@ from src.core.character.plan_applier import PlanChangeApplier
 from src.core.character.social import SocialMixin
 from src.core.character.system1 import DecisionPath, evaluate_fast_path
 from src.core.clock import compute_action_end_time
+from src.core.clock import parse_world_hour as _parse_world_hour
 from src.core.locks import release_lock, watch_locks
 from src.core.state_codec import encode_state_mapping
 from src.core.world.evolutions.scene_evolution import VISITORS_KEY

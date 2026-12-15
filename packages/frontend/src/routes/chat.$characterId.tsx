@@ -1,11 +1,12 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState, useRef, useEffect } from "react";
 import { motion } from "framer-motion";
-import { Send, Bot, User, ArrowLeft, MessageCircle } from "lucide-react";
+import { Send, Bot, User, ArrowLeft, MessageCircle, Volume2, Square, Loader2 } from "lucide-react";
 import { GlassCard, LoadingSpinner } from "@/components/ui";
-import { useMessages, useSendMessage } from "@/lib/queries";
+import { useMessages, useSendMessage, useVoiceStatus } from "@/lib/queries";
 import { useAuthStore } from "@/stores/auth";
 import { useChatSocket } from "@/hooks/useChatSocket";
+import { useSpeechPlayer } from "@/hooks/useSpeechPlayer";
 
 export const Route = createFileRoute("/chat/$characterId")({
   component: ChatPage,
@@ -23,10 +24,12 @@ function ChatPage() {
   const { characterId } = Route.useParams();
   const userId = useAuthStore((s) => s.userId);
   const { data: messages, isLoading } = useMessages(characterId);
+  const { data: voiceStatus } = useVoiceStatus();
   const sendMutation = useSendMessage();
   const [wsPending, setWsPending] = useState(false);
   const [optimisticText, setOptimisticText] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const speech = useSpeechPlayer(characterId, (msg) => setErrorBanner(msg));
   const {
     status: wsStatus,
     send: wsSend,
@@ -159,9 +162,28 @@ function ChatPage() {
                   )}
                   {cleanCQCodes(m.content) || m.content}
                 </div>
-                <span className="text-[10px] text-twilight-300 mt-1 block px-1">
-                  {formatMessageTime(m as { created_at?: string | null; timestamp?: string | null })}
-                </span>
+                <div className="flex items-center gap-2 mt-1 px-1">
+                  <span className="text-[10px] text-twilight-300">
+                    {formatMessageTime(m as { created_at?: string | null; timestamp?: string | null })}
+                  </span>
+                  {voiceStatus?.enabled && m.sender === "character" && (
+                    <button
+                      type="button"
+                      onClick={() => speech.toggleSpeak(m.id, cleanCQCodes(m.content) || m.content)}
+                      title={speech.playingId === m.id ? "停止朗读" : "朗读回复"}
+                      className="inline-flex items-center gap-1 text-[10px] text-twilight-400 hover:text-sakura-500 transition-colors"
+                    >
+                      {speech.loadingId === m.id ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : speech.playingId === m.id ? (
+                        <Square className="w-3 h-3 text-sakura-500" />
+                      ) : (
+                        <Volume2 className="w-3 h-3" />
+                      )}
+                      {speech.playingId === m.id ? "停止" : "朗读"}
+                    </button>
+                  )}
+                </div>
               </div>
             </motion.div>
           ))}

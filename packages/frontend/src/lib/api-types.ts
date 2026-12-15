@@ -103,6 +103,32 @@ export interface TownMapData {
   total_characters: number;
 }
 
+export interface ReplayCharacter {
+  id: string;
+  name: string;
+  occupation?: string | null;
+  location: string;
+  mood?: string | null;
+  stamina: number;
+  satiety: number;
+  action_id?: string | null;
+}
+
+export interface ReplayFrame {
+  timestamp: string;
+  label: string;
+  weather: string;
+  events: string[];
+  characters: ReplayCharacter[];
+}
+
+export interface TownReplayData {
+  frames: ReplayFrame[];
+  total_frames: number;
+  hours: number;
+  bucket_minutes: number;
+}
+
 export type StateHistoryEntry = components["schemas"]["StateHistoryPointOut"];
 
 export type WorldEventEntry = components["schemas"]["WorldEventEntryOut"];
@@ -193,3 +219,10 @@ export interface DetailedMetrics {
 export type DiaryEntry = components["schemas"]["DiaryOut"];
 
 export type PersonMemoryEntry = components["schemas"]["PersonMemoryRecordOut"];
+
+export interface VoiceStatus {
+  enabled: boolean;
+  provider: string;
+  model: string | null;
+  default_voice: string;
+}

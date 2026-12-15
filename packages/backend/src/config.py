@@ -230,6 +230,10 @@ class Settings(BaseSettings):
     person_memory_compact_threshold: int = 20
 
     # World Engine & Simulation Plane
+    # 声明式 World Pack 目录（留空默认使用仓库根目录下的 configs/）
+    world_pack_dir: str = ""
+    # 睡时认知整合：角色虚拟夜间睡眠期幂等整理当日记忆并刷新关系印象
+    sleep_consolidation_enabled: bool = True
     # 单机模式默认 API 进程内置运行后台任务；多副本部署时 API 副本设为 False，
     # 由独立 worker 进程（python -m src.worker）统一承载仿真与维护任务。
     run_background_workers: bool = True
@@ -313,6 +317,14 @@ class Settings(BaseSettings):
     # 心跳过期阈值秒：超过该时长未收到心跳的连接被主动 close，
     # 由 OneBot 实现自动重连，避免半开连接长期占据发送候选位
     onebot_heartbeat_stale_seconds: float = 90.0
+
+    # 可插拔 TTS 语音合成适配器（激活角色卡 voice_preset）：none=禁用 / openai=OpenAI Audio Speech 兼容接口
+    tts_provider: str = "none"
+    tts_base_url: str = ""
+    tts_api_key: str = ""
+    tts_model: str = "tts-1"
+    tts_default_voice: str = "alloy"
+    tts_timeout_seconds: float = 30.0
 
 
 settings = Settings()  # type: ignore[call-arg]

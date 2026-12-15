@@ -11,7 +11,7 @@ import json
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import Any
 
 from openai import AsyncOpenAI
 from structlog import get_logger
@@ -21,8 +21,6 @@ from src.config import settings
 logger = get_logger(__name__)
 
 SOURCE_FAILURE_COOLDOWN_SECONDS = 5 * 60
-
-T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -158,7 +156,7 @@ def _accepts_two_args(fn: Any) -> bool:
     return len(positional) >= 2
 
 
-async def invoke_with_fallback(
+async def invoke_with_fallback[T](
     pool: ModelSourcePool,
     run: Callable[..., Awaitable[T]],
 ) -> tuple[T, int]:

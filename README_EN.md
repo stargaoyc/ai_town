@@ -12,7 +12,7 @@
 
 ## Architecture Highlights
 
-AI Town uses a four-plane modular architecture designed for both single-container local runs and horizontally scaled production deployments (see [RFC-0001](docs/rfc/0001-event-driven-actor-architecture.md) and [RFC-0002](docs/rfc/0002-architecture-closure-and-flagship-polish.md)):
+AI Town uses a four-plane modular architecture designed for both single-container local runs and horizontally scaled production deployments (see [RFC-0001](docs/rfc/0001-event-driven-actor-architecture.md), [RFC-0002](docs/rfc/0002-architecture-closure-and-flagship-polish.md), [RFC-0003](docs/rfc/0003-cognitive-memory-and-efficiency-v3.md), and [RFC-0004](docs/rfc/0004-world-pack-replay-and-open-interop.md)):
 
 ```text
                         Web (React 19)  /  QQ (OneBot v11/v12)
@@ -37,12 +37,13 @@ AI Town uses a four-plane modular architecture designed for both single-containe
 | Capability | Design |
 |------------|--------|
 | **Virtual Actor + Dual-Process Cognition** | Per-character bounded FIFO actor mailbox (`ActorSupervisor`) with consistent-hash sharding; lightweight pre-perception + virtual-clock action duration guard + deterministic **System 1** fast path (zero embedding, zero LLM) + **System 2** ReAct planning. |
-| **Native `AsyncOpenAI` Unified Gateway** | Zero LangChain runtime dependency. Persistent HTTP keep-alive connection pools, multi-source cooldown fallback, recursive Pydantic structured-output validation, Prefix-Cache-friendly prompt layering, capability-isolated Lua circuit breakers (`chat`/`embed`/`media`), and UTC-midnight-safe atomic budget reservations. |
-| **Token-Level Streaming Chat** | Real-time streaming over both WebSocket (`/ws/chat/{id}` with `reply_start` / `reply_delta` / `reply` frames) and HTTP SSE (`POST /api/v1/messages/send/stream`), extracting clean reply text incrementally from structured JSON output. |
-| **Interactive 2D Town Map** | Live SVG 2D town canvas (`/map`) with day/night & weather ambience, 12 interconnected scenes, travel-time road overlays, live character avatars/moods/actions, search highlighting, and quick admin dispatch. |
-| **Hybrid Memory & Group Dynamics** | PostgreSQL 18 HASH-partitioned `memory_episodes` with `halfvec` HNSW + Reciprocal Rank Fusion (RRF) lexical reranking, two-tier reflection, daily/weekly/monthly/yearly diaries, O(1) Redis-indexed inter-character conversations, gossip propagation, two-way gifting, and market-linked shop pricing. |
-| **Zero-Key Demo Mode** | Set `LLM_MOCK_ENABLED=true` to launch the complete town loop, streaming chat, and 2D map locally without any upstream LLM or embedding API key. |
-| **Production Observability** | OpenTelemetry tail-sampling, Langfuse LLM tracing, Prometheus scraping for both `api` and `worker` (`:8001/metrics`), cross-instance aggregated Alertmanager rules, Grafana dashboards, Loki log rotation, and an offline architecture benchmark (`scripts/eval_architecture.py`). |
+| **Native `AsyncOpenAI` Unified Gateway** | Zero LangChain runtime dependency. Persistent HTTP keep-alive connection pools, dual-tier model routing (`MODEL_CHAT` + optional low-cost `MODEL_UTILITY`), multi-source cooldown fallback, recursive Pydantic structured-output validation, Prefix-Cache-friendly prompt layering, capability-isolated Lua circuit breakers (`chat`/`embed`/`media`), and UTC-midnight-safe atomic budget reservations. |
+| **Token-Level Streaming Chat & Pluggable TTS** | Real-time streaming over both WebSocket (`/ws/chat/{id}` with `reply_start` / `reply_delta` / `reply` frames) and HTTP SSE (`POST /api/v1/messages/send/stream`), plus OpenAI Audio Speech-compatible TTS (`POST /api/v1/characters/{id}/speak`) wired to character `voice_preset`. |
+| **Interactive 2D Town Map & Time-Travel Replay** | Live SVG 2D town canvas (`/map`) with day/night & weather ambience, 12 interconnected scenes, travel-time road overlays, live character avatars/moods/actions, quick dispatch, and a `6h / 24h / 72h` time-travel replay bar (`GET /api/v1/town/replay`). |
+| **Bi-Temporal Memory, Admission Control & Sleep Consolidation** | PostgreSQL 18 HASH-partitioned `memory_episodes` with `halfvec` HNSW + RRF lexical reranking + access-count anti-decay, bi-temporal `person_memory_entries` conflict invalidation, pre-write delayed-injection admission control, sleep-time cognitive consolidation, continuous Valence-Arousal emotion dynamics, and asymmetric relations. |
+| **Declarative World Packs & Open Interop** | Zero-`eval()` Pydantic-validated `actions.yaml` + `WORLD_PACK_DIR` modding support, plus standard A2A Agent Card discovery (`GET /.well-known/agent.json` and `/api/v1/characters/{id}/agent-card`) and idle Eco auto-pause (`IDLE_AUTOPAUSE_MINUTES`). |
+| **Zero-Key Demo & Dual Eval Suite** | Set `LLM_MOCK_ENABLED=true` to launch the complete town loop locally without any API key. Includes offline benchmarks for both systems (`scripts/eval_architecture.py`) and agent cognition/safety (`scripts/eval_behavior.py`). |
+| **Production Observability** | OpenTelemetry GenAI Semantic Conventions + tail-sampling, Langfuse LLM tracing, Prometheus scraping for both `api` and `worker` (`:8001/metrics`), cross-instance Alertmanager rules, Grafana dashboards, and rotating Loki logs. |
 
 ---
 
@@ -86,6 +87,7 @@ docker compose --profile observability up -d
 cd packages/backend
 uv sync
 uv run python scripts/eval_architecture.py   # Offline 24-character x 1-virtual-day benchmark
+uv run python scripts/eval_behavior.py       # Offline behavioral & memory cognition harness
 uv run ruff check src/ tests/ scripts/
 uv run mypy src/ tests/
 uv run pytest -q
@@ -103,6 +105,8 @@ pnpm run lint && pnpm run typecheck && pnpm test -- --run
 - [Architecture Overview (ZH)](docs/architecture.md)
 - [RFC-0001: Event-Driven Virtual Actor Architecture](docs/rfc/0001-event-driven-actor-architecture.md)
 - [RFC-0002: Architecture Closure & Flagship Polish](docs/rfc/0002-architecture-closure-and-flagship-polish.md)
+- [RFC-0003: Cognitive Memory, Efficiency & Emotion Dynamics](docs/rfc/0003-cognitive-memory-and-efficiency-v3.md)
+- [RFC-0004: Declarative World Pack, Replay & Open Interop](docs/rfc/0004-world-pack-replay-and-open-interop.md)
 - [Deployment & Operations Guide](docs/deployment.md)
 - [Configuration Reference](docs/config-reference.md)
 - [Contributing Guide](CONTRIBUTING.md)

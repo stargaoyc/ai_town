@@ -2,18 +2,20 @@
 
 import asyncio
 import json
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from sqlalchemy import select
 
-from src.core.clock import parse_world_time, world_hour
+from src.core.clock import WORLD_TIMEZONE, parse_world_time, world_hour
 from src.core.state_codec import decode_state_value
 from src.core.world.evolutions.time_evolution import compute_day_phase
-from src.db.models import Character, CharacterState
+from src.db.models import Character, CharacterState, CharacterStateHistory, WorldEvent
 from src.db.session import db
 from src.runtime import get_redis, get_scene_loader
-from src.schemas.api_out import SceneOut, ScenesListOut, TownMapOut
+from src.schemas.api_out import SceneOut, ScenesListOut, TownMapOut, TownReplayOut
 
 router = APIRouter(prefix="/api/v1/town", tags=["town"])
 
@@ -142,7 +144,11 @@ async def get_town_map() -> dict[str, Any]:
                 if isinstance(decoded_act, dict):
                     cur_action = decoded_act
 
-        action_id = str(cur_action.get("action_id")) if isinstance(cur_action, dict) and cur_action.get("action_id") else None
+        action_id = (
+            str(cur_action.get("action_id"))
+            if isinstance(cur_action, dict) and cur_action.get("action_id")
+            else None
+        )
         action_name = (
             str(cur_action.get("action_name") or cur_action.get("action_id"))
             if isinstance(cur_action, dict) and (cur_action.get("action_name") or cur_action.get("action_id"))
@@ -231,4 +237,158 @@ async def get_scene_detail(scene_id: str) -> dict[str, Any]:
         "workday_only": scene.workday_only,
         "crowdedness": crowdedness,
         "characters_present": present_chars,
+    }
+
+
+def build_replay_frames(
+    *,
+    characters: Sequence[Any],
+    history_rows: Sequence[Any],
+    world_events: Sequence[Any],
+    bucket_minutes: int = 15,
+    max_frames: int = 96,
+    fallback_weather: str = "sunny",
+) -> list[dict[str, Any]]:
+    """将角色状态历史按时间桶聚合为连续回放帧（前向填充缺失桶位，确保角色轨迹连贯）。"""
+    char_meta: dict[str, tuple[str, str | None]] = {
+        str(c.id): (str(c.name), getattr(c, "occupation", None)) for c in characters
+    }
+    bucket_seconds = max(60, bucket_minutes * 60)
+
+    def _bucket_dt(dt: datetime) -> datetime:
+        aware = dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+        ts = int(aware.timestamp())
+        floored = ts - (ts % bucket_seconds)
+        return datetime.fromtimestamp(floored, tz=WORLD_TIMEZONE)
+
+    # 按时间桶归档每个角色在桶内的最新快照
+    by_bucket: dict[datetime, dict[str, dict[str, Any]]] = {}
+    for row in history_rows:
+        cid = str(row.character_id)
+        if cid not in char_meta:
+            continue
+        ts = getattr(row, "recorded_at", None)
+        if ts is None:
+            continue
+        bdt = _bucket_dt(ts)
+        name, occupation = char_meta[cid]
+        by_bucket.setdefault(bdt, {})[cid] = {
+            "id": cid,
+            "name": name,
+            "occupation": occupation,
+            "location": str(row.location or "home"),
+            "mood": row.mood,
+            "stamina": int(row.stamina),
+            "satiety": int(row.satiety),
+            "action_id": row.action_id,
+        }
+
+    # 按时间桶聚合天气变化与节日/场景显著事件
+    weather_by_bucket: dict[datetime, str] = {}
+    events_by_bucket: dict[datetime, list[str]] = {}
+    for ev in world_events:
+        ev_ts = getattr(ev, "created_at", None)
+        if ev_ts is None:
+            continue
+        bdt = _bucket_dt(ev_ts)
+        ev_type = str(getattr(ev, "event_type", "") or "")
+        payload = getattr(ev, "payload", None)
+        if ev_type == "weather" and isinstance(payload, dict) and payload.get("weather"):
+            weather_by_bucket[bdt] = str(payload["weather"])
+        elif ev_type == "event" and isinstance(payload, list):
+            for item in payload:
+                if isinstance(item, dict) and item.get("name"):
+                    events_by_bucket.setdefault(bdt, []).append(f"节日：{item['name']}")
+
+    all_buckets = sorted(set(by_bucket) | set(weather_by_bucket) | set(events_by_bucket))
+    if not all_buckets:
+        return []
+    if len(all_buckets) > max_frames:
+        all_buckets = all_buckets[-max_frames:]
+
+    carried_chars: dict[str, dict[str, Any]] = {}
+    current_weather = fallback_weather
+    frames: list[dict[str, Any]] = []
+    for bdt in all_buckets:
+        if bdt in weather_by_bucket:
+            current_weather = weather_by_bucket[bdt]
+        if bdt in by_bucket:
+            carried_chars.update(by_bucket[bdt])
+        if not carried_chars:
+            continue
+        frames.append(
+            {
+                "timestamp": bdt.isoformat(),
+                "label": bdt.strftime("%m-%d %H:%M"),
+                "weather": current_weather,
+                "events": list(dict.fromkeys(events_by_bucket.get(bdt, [])))[:4],
+                "characters": sorted(carried_chars.values(), key=lambda c: c["name"]),
+            }
+        )
+    return frames
+
+
+@router.get("/replay", response_model=TownReplayOut)
+async def get_town_replay(
+    hours: int = 24,
+    bucket_minutes: int = 15,
+    max_frames: int = 96,
+) -> dict[str, Any]:
+    """2D 小镇时间轴回放接口：按时间桶降采样返回过去 N 小时的角色轨迹与天气事件帧。"""
+    hours = min(max(hours, 1), 168)
+    bucket_minutes = min(max(bucket_minutes, 5), 120)
+    max_frames = min(max(max_frames, 1), 200)
+    since = datetime.now(UTC) - timedelta(hours=hours)
+
+    redis = get_redis()
+    fallback_weather = "sunny"
+    if redis is not None:
+        try:
+            raw_weather = await redis.hget("world:state", "weather")
+            if raw_weather:
+                fallback_weather = raw_weather.decode("utf-8") if isinstance(raw_weather, bytes) else str(raw_weather)
+        except Exception:
+            pass
+
+    async with db.session() as session:
+        characters = list(
+            (await session.execute(select(Character).where(Character.is_active.is_(True)))).scalars()
+        )
+        history_rows = list(
+            (
+                await session.execute(
+                    select(CharacterStateHistory)
+                    .where(CharacterStateHistory.recorded_at >= since)
+                    .order_by(CharacterStateHistory.recorded_at.asc())
+                    .limit(10_000)
+                )
+            ).scalars()
+        )
+        world_events = list(
+            (
+                await session.execute(
+                    select(WorldEvent)
+                    .where(
+                        WorldEvent.created_at >= since,
+                        WorldEvent.event_type.in_(("weather", "event")),
+                    )
+                    .order_by(WorldEvent.created_at.asc())
+                    .limit(1000)
+                )
+            ).scalars()
+        )
+
+    frames = build_replay_frames(
+        characters=characters,
+        history_rows=history_rows,
+        world_events=world_events,
+        bucket_minutes=bucket_minutes,
+        max_frames=max_frames,
+        fallback_weather=fallback_weather,
+    )
+    return {
+        "frames": frames,
+        "total_frames": len(frames),
+        "hours": hours,
+        "bucket_minutes": bucket_minutes,
     }

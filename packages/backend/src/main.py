@@ -27,12 +27,13 @@ from redis.asyncio import Redis
 from structlog import get_logger
 
 from src import runtime
-from src.actions import ActionRegistry, register_all
+from src.actions import ActionRegistry, register_all, resolve_world_pack_paths
 from src.adapters import OneBotAdapter
 from src.api.actions import router as actions_router
 from src.api.admin import router as admin_router
 from src.api.characters import router as characters_router
 from src.api.exceptions import register_exception_handlers
+from src.api.interop import router as interop_router
 from src.api.memory import router as memory_ext_router
 from src.api.messages import router as messages_router
 from src.api.notifications import router as notifications_router
@@ -71,7 +72,6 @@ from src.observability import (
     setup_tracing,
 )
 from src.observability.sanitizer import sanitize_url
-from src.paths import find_project_root
 from src.scheduler import PartitionScheduler
 from src.scheduler.loops import (
     character_tick_loop,
@@ -258,15 +258,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # 场景清单是 Action scene_tags 的真相源，须先于 Registry 加载：
     # 注册期把标签解析为具体场景集，标签未命中任何场景时 fail-fast
     scene_loader: SceneLoader | None = None
+    world_pack = resolve_world_pack_paths()
     try:
         scene_loader = SceneLoader(redis)
-        # 经 find_project_root 兼容仓库/容器两种布局
-        project_root = find_project_root()
-        scenes_path = project_root / "configs" / "scenes.yaml"
-        map_path = project_root / "configs" / "world-map.yaml"
+        scenes_path = world_pack.scenes_yaml
+        map_path = world_pack.world_map_yaml
         if scenes_path.exists() and map_path.exists():
             await scene_loader.load_from_files(scenes_path, map_path)
-            logger.info("scene_loader_initialized", scenes=len(scene_loader.get_all_scenes()))
+            logger.info(
+                "scene_loader_initialized",
+                scenes=len(scene_loader.get_all_scenes()),
+                world_pack=str(world_pack.root),
+            )
         else:
             logger.warning("scene_config_not_found", path=str(scenes_path))
 
@@ -527,3 +530,6 @@ app.include_router(messages_router)
 
 # 管理接口路由（/admin/*）
 app.include_router(admin_router)
+
+# 开放互操作与语音路由（/.well-known/agent.json, /api/v1/characters/{id}/agent-card, /speak）
+app.include_router(interop_router)

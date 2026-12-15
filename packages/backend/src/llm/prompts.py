@@ -35,12 +35,26 @@ REQUIRED_TEMPLATES = frozenset(
         "safety",
         "share_event",
         "share_routine",
+        "sleep_consolidation",
     }
 )
 
 
 def _find_prompts_dir() -> Path:
-    """向上逐级查找 configs/prompts 目录（本地仓库与容器布局深度不同）"""
+    """查找 Prompt 模板目录：优先使用 WORLD_PACK_DIR/prompts，缺省向上查找 configs/prompts。"""
+    from src.config import settings
+
+    if settings.world_pack_dir and settings.world_pack_dir.strip():
+        pack_dir = Path(settings.world_pack_dir.strip())
+        if not pack_dir.is_absolute():
+            here = Path(__file__).resolve()
+            for parent in here.parents:
+                candidate = parent / pack_dir / "prompts"
+                if candidate.is_dir():
+                    return candidate
+        elif (pack_dir / "prompts").is_dir():
+            return pack_dir / "prompts"
+
     here = Path(__file__).resolve()
     for parent in here.parents:
         candidate = parent / "configs" / "prompts"

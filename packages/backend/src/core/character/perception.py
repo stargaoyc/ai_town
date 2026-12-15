@@ -10,7 +10,6 @@ from uuid import UUID
 from redis.asyncio import Redis
 from structlog import get_logger
 
-from src.core.clock import parse_world_hour as _parse_world_hour
 from src.core.clock import world_hour as _world_hour
 from src.core.clock import world_time_from_state as _world_time_from_world
 from src.core.state_codec import decode_state_value

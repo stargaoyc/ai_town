@@ -1,0 +1,278 @@
+"""RFC-0004 单元测试：声明式 World Pack、A2A Agent Card、可插拔 TTS 与行为评测套件。"""
+
+from __future__ import annotations
+
+import importlib.util
+from contextlib import asynccontextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+from uuid import UUID, uuid4
+
+import httpx
+import pytest
+from fastapi import HTTPException
+from pydantic import ValidationError
+from starlette.requests import Request
+
+from src.actions import (
+    ActionPreconditionSpec,
+    ActionRegistry,
+    compile_precondition,
+    load_actions_from_yaml,
+    register_all,
+    resolve_world_pack_paths,
+)
+from src.config import settings
+from src.modules.town.loader import SceneLoader
+from src.paths import find_project_root
+from src.voice.tts import DisabledTTSProvider, OpenAICompatibleTTSProvider, TTSResult, get_tts_provider
+
+
+class _NoopRedis:
+    """load_configs_sync 仅校验配置不访问 Redis。"""
+
+
+def _make_request(path: str = "/.well-known/agent.json") -> Request:
+    return Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": path,
+            "scheme": "https",
+            "server": ("town.example.com", 443),
+            "headers": [],
+            "query_string": b"",
+        }
+    )
+
+
+class TestDeclarativeWorldPack:
+    def test_default_world_pack_loads_all_actions_and_resolves_scene_tags(self) -> None:
+        paths = resolve_world_pack_paths()
+        assert paths.actions_yaml.is_file()
+        assert paths.scenes_yaml.is_file()
+
+        loader = SceneLoader(cast(Any, _NoopRedis()))
+        loader.load_configs_sync(paths.scenes_yaml, paths.world_map_yaml)
+        reg = ActionRegistry(scene_loader=loader)
+        register_all(reg)
+
+        ids = {a.id for a in reg.list_all()}
+        assert {"move", "sleep", "eat", "eat_at_home", "chat_with", "wait", "group_activity"}.issubset(ids)
+        assert len(ids) >= 14
+
+    def test_unknown_field_rejected_by_strict_schema(self, tmp_path: Path) -> None:
+        bad_yaml = tmp_path / "actions.yaml"
+        bad_yaml.write_text(
+            """
+version: "1.0"
+world_name: "bad_world"
+actions:
+  - id: hack
+    name: "非法字段"
+    category: life
+    unknown_eval: "1 == 1"
+""",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValidationError):
+            load_actions_from_yaml(bad_yaml)
+
+    def test_duplicate_action_id_rejected(self, tmp_path: Path) -> None:
+        dup_yaml = tmp_path / "actions.yaml"
+        dup_yaml.write_text(
+            """
+version: "1.0"
+actions:
+  - id: wait
+    name: "等待1"
+    category: social
+  - id: wait
+    name: "等待2"
+    category: social
+""",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="Duplicate action id"):
+            load_actions_from_yaml(dup_yaml)
+
+    def test_compile_precondition_enforces_bounds_and_inventory(self) -> None:
+        spec = ActionPreconditionSpec(
+            min_stamina=20,
+            max_satiety=80,
+            min_money=50,
+            required_items=["coffee_bean"],
+        )
+        fn = compile_precondition(spec)
+        assert fn is not None
+
+        ok_state = {
+            "stamina": 40,
+            "satiety": 50,
+            "money": 100,
+            "inventory": {"coffee_bean": 2},
+        }
+        assert fn(ok_state) is True
+        assert fn({**ok_state, "stamina": 10}) is False
+        assert fn({**ok_state, "satiety": 90}) is False
+        assert fn({**ok_state, "money": 10}) is False
+        assert fn({**ok_state, "inventory": {"coffee_bean": 0}}) is False
+        assert fn({**ok_state, "inventory": None}) is False
+
+    def test_resolve_world_pack_paths_honors_custom_dir(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        custom_dir = tmp_path / "cyber_town"
+        custom_dir.mkdir()
+        monkeypatch.setattr(settings, "world_pack_dir", str(custom_dir))
+        paths = resolve_world_pack_paths()
+        assert paths.root == custom_dir.resolve()
+        assert paths.actions_yaml == custom_dir.resolve() / "actions.yaml"
+
+
+class TestTTSAdapterAndInterop:
+    def test_default_tts_provider_is_disabled(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(settings, "tts_provider", "none")
+        provider = get_tts_provider()
+        assert isinstance(provider, DisabledTTSProvider)
+        assert provider.enabled is False
+
+    async def test_openai_tts_provider_synthesizes_and_rejects_empty_text(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured: dict[str, Any] = {}
+
+        class _FakeAsyncClient:
+            def __init__(self, timeout: float = 30.0) -> None:
+                del timeout
+
+            async def __aenter__(self) -> _FakeAsyncClient:
+                return self
+
+            async def __aexit__(self, *args: object) -> None:
+                return None
+
+            async def post(self, url: str, *, json: dict[str, Any], headers: dict[str, str]) -> httpx.Response:
+                captured["url"] = url
+                captured["json"] = json
+                captured["headers"] = headers
+                return httpx.Response(200, content=b"ID3-mock-mp3", headers={"content-type": "audio/mpeg"})
+
+        monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
+        provider = OpenAICompatibleTTSProvider(
+            base_url="https://tts.example/v1/",
+            api_key="sk-tts",
+            model="tts-1",
+            default_voice="nova",
+        )
+        assert provider.enabled is True
+
+        with pytest.raises(ValueError, match="empty"):
+            await provider.synthesize("   ")
+
+        res = await provider.synthesize("早安，今天天气真好！", voice="shimmer", response_format="mp3")
+        assert res.audio_bytes == b"ID3-mock-mp3"
+        assert res.content_type == "audio/mpeg"
+        assert res.voice == "shimmer"
+        assert captured["url"] == "https://tts.example/v1/audio/speech"
+        assert captured["json"]["voice"] == "shimmer"
+        assert captured["headers"]["Authorization"] == "Bearer sk-tts"
+
+    async def test_agent_card_and_speak_endpoints(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import src.api.interop as interop_mod
+
+        char_id = uuid4()
+        fake_char = SimpleNamespace(
+            id=char_id,
+            name="小艾",
+            occupation="咖啡店员",
+            backstory="热爱手冲咖啡与文学。",
+            traits={"personality": ["温柔", "细腻"]},
+            voice_preset="shimmer",
+        )
+
+        class _FakeCharRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def get_active_characters(self) -> list[Any]:
+                return [fake_char]
+
+            async def get_by_id(self, cid: UUID) -> Any:
+                return fake_char if cid == char_id else None
+
+        @asynccontextmanager
+        async def _fake_session() -> Any:
+            yield object()
+
+        monkeypatch.setattr(interop_mod, "CharacterRepository", _FakeCharRepo)
+        monkeypatch.setattr(interop_mod.db, "session", _fake_session)
+        monkeypatch.setattr(settings, "tts_provider", "none")
+
+        town_card = await interop_mod.get_town_agent_card(_make_request("/.well-known/agent.json"))
+        assert town_card["schemaVersion"] == "0.2.0"
+        assert town_card["capabilities"]["streaming"] is True
+        assert town_card["extensions"]["activeCharacters"] == 1
+        assert town_card["skills"][0]["name"] == "小艾"
+
+        char_card = await interop_mod.get_character_agent_card(
+            str(char_id), _make_request(f"/api/v1/characters/{char_id}/agent-card")
+        )
+        assert char_card["name"] == "小艾"
+        assert char_card["extensions"]["voicePreset"] == "shimmer"
+
+        status = await interop_mod.get_voice_status()
+        assert status["enabled"] is False
+        assert status["provider"] == "none"
+
+        with pytest.raises(HTTPException) as exc_info:
+            await interop_mod.speak_as_character(
+                str(char_id),
+                {"user_id": "u1", "auth_method": "jwt"},
+                interop_mod.SpeakRequest(text="你好"),
+            )
+        assert exc_info.value.status_code == 503
+
+        # 启用 TTS 并模拟成功合成
+        class _EnabledProvider:
+            name = "openai"
+
+            @property
+            def enabled(self) -> bool:
+                return True
+
+        async def _fake_synth(text: str, *, voice_preset: str | None = None, response_format: str = "mp3") -> TTSResult:
+            del text, response_format
+            return TTSResult(
+                audio_bytes=b"mock-audio-bytes",
+                content_type="audio/mpeg",
+                voice=voice_preset or "alloy",
+                provider="openai",
+            )
+
+        monkeypatch.setattr(interop_mod, "get_tts_provider", lambda: _EnabledProvider())
+        monkeypatch.setattr(interop_mod, "synthesize_character_speech", _fake_synth)
+        resp = await interop_mod.speak_as_character(
+            str(char_id),
+            {"user_id": "u1", "auth_method": "jwt"},
+            interop_mod.SpeakRequest(text="早安呀", format="mp3"),
+        )
+        assert resp.body == b"mock-audio-bytes"
+        assert resp.headers["X-Voice-Preset"] == "shimmer"
+        assert resp.headers["X-TTS-Provider"] == "openai"
+
+
+class TestBehaviorEvalHarness:
+    def test_offline_behavior_eval_passes_all_dimensions(self) -> None:
+        script_path = find_project_root() / "packages" / "backend" / "scripts" / "eval_behavior.py"
+        spec = importlib.util.spec_from_file_location("eval_behavior_module", script_path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        report = module.run_behavior_eval()
+        assert report.all_passed is True
+        assert report.overall_score_pct == 100.0
+        assert len(report.dimensions) == 4
+        md = module.render_markdown(report)
+        assert "AI Town 行为一致性与长程认知评测报告" in md
+        assert "PASS" in md

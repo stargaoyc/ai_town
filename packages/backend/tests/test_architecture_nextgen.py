@@ -410,8 +410,10 @@ class TestAuditClosureRegressions:
         from src.core.character.tick import CharacterTickEngine
 
         # 2026-07-04 为周六（非工作日），2026-07-06 为周一（工作日）
-        assert CharacterTickEngine._current_is_workday({"world": {"world_time": '"2026-07-04T10:00:00+08:00"'}}) is False
-        assert CharacterTickEngine._current_is_workday({"world": {"world_time": '"2026-07-06T10:00:00+08:00"'}}) is True
+        sat = {"world": {"world_time": '"2026-07-04T10:00:00+08:00"'}}
+        mon = {"world": {"world_time": '"2026-07-06T10:00:00+08:00"'}}
+        assert CharacterTickEngine._current_is_workday(sat) is False
+        assert CharacterTickEngine._current_is_workday(mon) is True
 
     async def test_api_key_manager_shared_redis_validation_and_revocation(self) -> None:
         from src.auth.api_keys import APIKeyManager
@@ -552,7 +554,7 @@ class TestAuditClosureRegressions:
         from src.llm.prompts import REQUIRED_TEMPLATES
 
         prompts = PromptTemplates()
-        assert len(REQUIRED_TEMPLATES) == 20
+        assert len(REQUIRED_TEMPLATES) == 21
         assert REQUIRED_TEMPLATES.issubset(set(prompts.templates))
 
     def test_json_field_stream_extractor_handles_splits_and_escapes(self) -> None:

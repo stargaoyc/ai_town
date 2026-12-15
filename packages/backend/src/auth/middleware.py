@@ -138,6 +138,7 @@ class AuthMiddleware:
         "/api/v1/actions",
         "/api/v1/town/scenes",
         "/api/v1/modules",
+        "/api/v1/voice/status",
     )
 
     # 精确豁免：自带独立鉴权（非 JWT）的端点。

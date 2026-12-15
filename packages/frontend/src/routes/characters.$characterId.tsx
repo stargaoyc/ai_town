@@ -2,7 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState, useRef, useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { motion } from "framer-motion";
-import { ArrowLeft, Send, RotateCw, MessageCircle, Brain, Users } from "lucide-react";
+import { ArrowLeft, Send, RotateCw, MessageCircle, Brain, Users, Volume2, Square, Loader2 } from "lucide-react";
 import {
   GlassCard,
   LoadingSpinner,
@@ -19,9 +19,11 @@ import {
   useMessages,
   useSendMessage,
   useNearbyCharacters,
+  useVoiceStatus,
   queryKeys,
 } from "@/lib/queries";
 import { useChatSocket } from "@/hooks/useChatSocket";
+import { useSpeechPlayer } from "@/hooks/useSpeechPlayer";
 import type { Message } from "@/lib/api";
 import { useAuthStore } from "@/stores/auth";
 import { toast } from "@/stores/toast";
@@ -61,7 +63,9 @@ function CharacterDetailPage() {
     messageLimit,
   );
   const { data: nearbyData } = useNearbyCharacters(characterId);
+  const { data: voiceStatus } = useVoiceStatus();
   const sendMessage = useSendMessage();
+  const speech = useSpeechPlayer(characterId, (msg) => toast.error(msg));
   const [input, setInput] = useState("");
   const [optimisticMessages, setOptimisticMessages] = useState<Message[]>([]);
   const [wsPending, setWsPending] = useState(false);
@@ -353,7 +357,23 @@ function CharacterDetailPage() {
                       分享
                     </span>
                   )}
-                  {displayContent}
+                  <span>{displayContent}</span>
+                  {voiceStatus?.enabled && msg.sender === "character" && (
+                    <button
+                      type="button"
+                      onClick={() => speech.toggleSpeak(msg.id, displayContent)}
+                      title={speech.playingId === msg.id ? "停止朗读" : "朗读回复"}
+                      className="inline-flex items-center gap-0.5 ml-2 align-middle text-[11px] text-sky-soft-600/80 hover:text-sakura-500 transition-colors"
+                    >
+                      {speech.loadingId === msg.id ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : speech.playingId === msg.id ? (
+                        <Square className="w-3 h-3 text-sakura-500" />
+                      ) : (
+                        <Volume2 className="w-3 h-3" />
+                      )}
+                    </button>
+                  )}
                 </motion.div>
               );
             })}

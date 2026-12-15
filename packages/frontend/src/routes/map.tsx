@@ -1,10 +1,11 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
 import { Clock, LayoutGrid, Map as MapIcon, RotateCcw, Search, Users, ZoomIn, ZoomOut } from "lucide-react";
 import { EmptyState, ErrorDisplay, GlassCard, PageHeader, ProgressBar, SkeletonList } from "@/components/ui";
 import { TownMapCanvas } from "@/components/map/TownMapCanvas";
 import { TownMapInspector } from "@/components/map/TownMapInspector";
+import { TownReplayBar } from "@/components/map/TownReplayBar";
 import {
   DEFAULT_WEATHER_META,
   getCrowdednessColor,
@@ -12,7 +13,7 @@ import {
   WEATHER_LABELS,
 } from "@/components/map/mapConstants";
 import type { MapCharacter, MapScene } from "@/lib/api-types";
-import { useMoveCharacter, useTownMap } from "@/lib/queries";
+import { useMoveCharacter, useTownMap, useTownReplay } from "@/lib/queries";
 import { toast } from "@/stores/toast";
 
 export const Route = createFileRoute("/map")({
@@ -30,23 +31,94 @@ function MapPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [zoom, setZoom] = useState(1);
 
+  // 时间轴回放控制状态
+  const [replayMode, setReplayMode] = useState(false);
+  const [replayHours, setReplayHours] = useState(24);
+  const [frameIndex, setFrameIndex] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [speedMs, setSpeedMs] = useState(800);
+
+  const { data: replayData, isLoading: replayLoading } = useTownReplay(replayHours, replayMode);
+  const replayFrames = replayData?.frames ?? [];
+  const safeFrameIndex = Math.min(frameIndex, Math.max(0, replayFrames.length - 1));
+  const activeFrame = replayMode ? (replayFrames[safeFrameIndex] ?? null) : null;
+
+  useEffect(() => {
+    setFrameIndex(0);
+    setPlaying(false);
+  }, [replayHours, replayMode]);
+
+  useEffect(() => {
+    if (!replayMode || !playing || replayFrames.length <= 1) return;
+    const timer = setInterval(() => {
+      setFrameIndex((prev) => {
+        if (prev >= replayFrames.length - 1) {
+          setPlaying(false);
+          return prev;
+        }
+        return prev + 1;
+      });
+    }, speedMs);
+    return () => clearInterval(timer);
+  }, [replayMode, playing, replayFrames.length, speedMs]);
+
+  // 回放模式下将历史帧角色分布投影到 12 场景骨架上，实时模式直接沿用 data
+  const displayScenes = useMemo<MapScene[]>(() => {
+    const baseScenes = data?.scenes ?? [];
+    if (!activeFrame) return baseScenes;
+    const grouped = new Map<string, MapCharacter[]>();
+    for (const ch of activeFrame.characters) {
+      const list = grouped.get(ch.location) ?? [];
+      list.push({
+        id: ch.id,
+        name: ch.name,
+        occupation: ch.occupation,
+        location: ch.location,
+        mood: ch.mood,
+        stamina: ch.stamina,
+        satiety: ch.satiety,
+        current_action_id: ch.action_id,
+        current_action_name: ch.action_id,
+      });
+      grouped.set(ch.location, list);
+    }
+    return baseScenes.map((scene) => {
+      const chars = grouped.get(scene.id) ?? [];
+      return {
+        ...scene,
+        characters: chars,
+        crowdedness: Math.min(1, chars.length / Math.max(scene.capacity, 1)),
+      };
+    });
+  }, [data?.scenes, activeFrame]);
+
+  const displayWorld = useMemo(() => {
+    if (!data) return null;
+    if (!activeFrame) return data.world;
+    return {
+      ...data.world,
+      world_time: activeFrame.timestamp,
+      weather: activeFrame.weather,
+    };
+  }, [data, activeFrame]);
+
   const scenesById = useMemo(() => {
     const map = new Map<string, MapScene>();
-    for (const s of data?.scenes ?? []) {
+    for (const s of displayScenes) {
       map.set(s.id, s);
     }
     return map;
-  }, [data]);
+  }, [displayScenes]);
 
   const allCharacters = useMemo(() => {
     const list: MapCharacter[] = [];
-    for (const s of data?.scenes ?? []) {
+    for (const s of displayScenes) {
       list.push(...s.characters);
     }
     return list;
-  }, [data]);
+  }, [displayScenes]);
 
-  const selectedScene = scenesById.get(selectedSceneId) ?? data?.scenes[0] ?? null;
+  const selectedScene = scenesById.get(selectedSceneId) ?? displayScenes[0] ?? null;
   const selectedCharacter = selectedCharId
     ? (allCharacters.find((c) => c.id === selectedCharId) ?? null)
     : null;
@@ -55,13 +127,13 @@ function MapPage() {
   const matchedSceneIds = useMemo(() => {
     if (!queryLower) return null;
     const matched = new Set<string>();
-    for (const s of data?.scenes ?? []) {
+    for (const s of displayScenes) {
       const sceneHit = s.name.toLowerCase().includes(queryLower) || s.id.toLowerCase().includes(queryLower);
       const charHit = s.characters.some((c) => c.name.toLowerCase().includes(queryLower));
       if (sceneHit || charHit) matched.add(s.id);
     }
     return matched;
-  }, [data, queryLower]);
+  }, [displayScenes, queryLower]);
 
   // 选中或悬停场景的邻接边（高亮并显示步行时间）
   const activeFocusSceneId = hoveredSceneId ?? selectedScene?.id ?? null;
@@ -85,7 +157,11 @@ function MapPage() {
     });
   }, [data, activeFocusSceneId]);
 
-  const weatherMeta = WEATHER_LABELS[data?.world.weather ?? "sunny"] ?? DEFAULT_WEATHER_META;
+  const weatherMeta = WEATHER_LABELS[displayWorld?.weather ?? "sunny"] ?? DEFAULT_WEATHER_META;
+
+  const handleCycleSpeed = () => {
+    setSpeedMs((prev) => (prev === 1200 ? 800 : prev === 800 ? 400 : 1200));
+  };
 
   const handleQuickMove = (charId: string, toScene: string) => {
     moveMutation.mutate(
@@ -150,24 +226,30 @@ function MapPage() {
       </div>
 
       {/* 世界状态顶部 HUD */}
-      {data && (
+      {data && displayWorld && (
         <div className="flex flex-wrap items-center gap-3 px-4 py-2.5 rounded-2xl bg-white/65 backdrop-blur-md border border-white/60 text-xs text-twilight-600 shadow-sm">
           <span className="inline-flex items-center gap-1.5 font-medium">
             <Clock className="w-3.5 h-3.5 text-sakura-500" />
-            {data.world.world_time ? data.world.world_time.replace("T", " ").slice(0, 16) : "时钟待机"}
+            {activeFrame
+              ? `回放 · ${activeFrame.label}`
+              : displayWorld.world_time
+                ? displayWorld.world_time.replace("T", " ").slice(0, 16)
+                : "时钟待机"}
           </span>
           <span className="text-twilight-300">|</span>
           <span>
             {weatherMeta.emoji} {weatherMeta.label}
-            {data.world.temperature != null ? ` · ${data.world.temperature}°C` : ""}
+            {!activeFrame && displayWorld.temperature != null ? ` · ${displayWorld.temperature}°C` : ""}
           </span>
           <span className="text-twilight-300">|</span>
           <span className="inline-flex items-center gap-1">
             <Users className="w-3.5 h-3.5 text-sky-soft-500" />
-            活跃角色 {data.total_characters} 人
+            活跃角色 {activeFrame ? allCharacters.length : data.total_characters} 人
           </span>
           <span className="text-twilight-300">|</span>
-          <span className="text-twilight-400">Tick #{data.world.tick_id}</span>
+          <span className="text-twilight-400">
+            {activeFrame ? `历史回放 (${replayHours}h)` : `Tick #${displayWorld.tick_id}`}
+          </span>
           {viewMode === "canvas" && (
             <div className="ml-auto flex items-center gap-1">
               <button
@@ -200,16 +282,40 @@ function MapPage() {
         </div>
       )}
 
+      {/* 时间轴回放控制条 */}
+      {data && (
+        <TownReplayBar
+          replayMode={replayMode}
+          hours={replayHours}
+          isLoading={replayLoading}
+          frames={replayFrames}
+          frameIndex={safeFrameIndex}
+          playing={playing}
+          speedMs={speedMs}
+          onToggleReplay={(enabled) => {
+            setReplayMode(enabled);
+            if (!enabled) setPlaying(false);
+          }}
+          onChangeHours={setReplayHours}
+          onSeek={(idx) => {
+            setPlaying(false);
+            setFrameIndex(idx);
+          }}
+          onTogglePlay={() => setPlaying((p) => !p)}
+          onCycleSpeed={handleCycleSpeed}
+        />
+      )}
+
       {isLoading && <SkeletonList count={4} />}
       {error && <ErrorDisplay error={error} />}
-      {data && data.scenes.length === 0 && <EmptyState icon="🏝️" title="暂无场景数据" />}
+      {data && displayScenes.length === 0 && <EmptyState icon="🏝️" title="暂无场景数据" />}
 
-      {data && data.scenes.length > 0 && viewMode === "canvas" && (
+      {data && displayWorld && displayScenes.length > 0 && viewMode === "canvas" && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
           <div className="xl:col-span-8">
             <TownMapCanvas
-              world={data.world}
-              scenes={data.scenes}
+              world={displayWorld}
+              scenes={displayScenes}
               visibleEdges={visibleEdges}
               zoom={zoom}
               selectedSceneId={selectedScene?.id ?? null}
@@ -229,13 +335,13 @@ function MapPage() {
           </div>
           <div className="xl:col-span-4">
             <TownMapInspector
-              scenes={data.scenes}
+              scenes={displayScenes}
               scenesById={scenesById}
               selectedScene={selectedScene}
               selectedCharacter={selectedCharacter}
               selectedCharId={selectedCharId}
               adjacentMinutes={adjacentMinutes}
-              moving={moveMutation.isPending}
+              moving={replayMode || moveMutation.isPending}
               onSelectScene={(sceneId) => {
                 setSelectedSceneId(sceneId);
                 setSelectedCharId(null);
@@ -248,9 +354,9 @@ function MapPage() {
       )}
 
       {/* 列表卡片视图（兼容快速总览） */}
-      {data && data.scenes.length > 0 && viewMode === "grid" && (
+      {data && displayScenes.length > 0 && viewMode === "grid" && (
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-          {data.scenes
+          {displayScenes
             .filter((s) => matchedSceneIds === null || matchedSceneIds.has(s.id))
             .map((scene) => (
               <motion.div

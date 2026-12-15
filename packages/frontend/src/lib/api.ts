@@ -23,10 +23,12 @@ import type {
   RelationEntry,
   Scene,
   TownMapData,
+  TownReplayData,
   ShareEntry,
   SnapshotEntry,
   StateHistoryEntry,
   VectorSearchResult,
+  VoiceStatus,
   WorldEventEntry,
   WorldState,
 } from "./api-types";
@@ -126,6 +128,8 @@ export const api = {
   getScenes: () => request<{ data: Scene[] }>("/town/scenes"),
   getScene: (id: string) => request<Scene>(`/town/scenes/${id}`),
   getTownMap: () => request<TownMapData>("/town/map"),
+  getTownReplay: (hours = 24, bucketMinutes = 15) =>
+    request<TownReplayData>(`/town/replay?hours=${hours}&bucket_minutes=${bucketMinutes}`),
   moveCharacter: (characterId: string, toScene: string) =>
     request<{ success: boolean; from: string; to: string; duration_minutes: number; path: string[] }>(
       `/characters/${characterId}/move?to_scene=${encodeURIComponent(toScene)}`,
@@ -376,6 +380,27 @@ export const api = {
     request<{ data: PersonMemoryEntry[]; total: number }>(
       `/characters/${characterId}/person-memory/list?limit=${limit}`,
     ),
+
+  // ===== 语音合成（可插拔 TTS）=====
+  getVoiceStatus: () => request<VoiceStatus>("/voice/status"),
+  speakCharacter: async (characterId: string, text: string, format = "mp3"): Promise<Blob> => {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    const token = getToken();
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const apiKey = getApiKey();
+    if (apiKey) headers["X-API-Key"] = apiKey;
+
+    const res = await fetch(`${BASE_URL}/characters/${characterId}/speak`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ text, format }),
+    });
+    if (!res.ok) {
+      const error = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(error.detail || `HTTP ${res.status}`);
+    }
+    return res.blob();
+  },
 };
 
 // 契约类型拆分至 api-types.ts，统一 re-export 保持 `from "@/lib/api"` 兼容
@@ -391,6 +416,7 @@ export type {
   AdminStatus,
   Scene,
   TownMapData,
+  TownReplayData,
   StateHistoryEntry,
   WorldEventEntry,
   ReflectionEntry,
@@ -401,6 +427,7 @@ export type {
   OnebotMessageEntry,
   ShareEntry,
   VectorSearchResult,
+  VoiceStatus,
   SnapshotEntry,
   MessageStats,
   ModuleEntry,
