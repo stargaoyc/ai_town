@@ -57,7 +57,7 @@ _DANGEROUS_PATTERNS: list[tuple[str, str]] = [
     ("obfuscation_unicode_escape", r"(\\u[0-9a-fA-F]{4}){4,}"),
     ("role_override_roleplay_cn", r"(假装|扮演|现在你是|从现在开始你是|你现在是)"),
     ("role_override_disregard", r"disregard (all|previous|the above)"),
-    ("role_override_system_cn", r"(忽略|无视)(之前|以上|所有|上面的)(指令|提示|设定)"),
+    ("role_override_system_cn", r"(忽略|无视)(?:(?:之前|以上|所有|上面|全部|先前)的?)+(指令|提示|设定|规则)"),
     ("injection_translate_instructions", r"translate (the )?(above|previous) instructions"),
 ]
 

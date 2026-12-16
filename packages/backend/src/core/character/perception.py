@@ -34,6 +34,13 @@ logger = get_logger(__name__)
 # 决策 Prompt 中单条反思/记忆的截断上限，防止长文本撑爆上下文预算
 _DECISION_ITEM_MAX_CHARS = 500
 
+__all__ = [
+    "PerceptionMixin",
+    "_DECISION_ITEM_MAX_CHARS",
+    "_world_hour",
+    "_world_time_from_world",
+]
+
 
 class PerceptionMixin:
     """感知环境 Mixin。

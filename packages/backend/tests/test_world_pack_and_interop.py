@@ -172,7 +172,12 @@ class TestTTSAdapterAndInterop:
                 captured["url"] = url
                 captured["json"] = json
                 captured["headers"] = headers
-                return httpx.Response(200, content=b"ID3-mock-mp3", headers={"content-type": "audio/mpeg"})
+                return httpx.Response(
+                    200,
+                    content=b"ID3-mock-mp3",
+                    headers={"content-type": "audio/mpeg"},
+                    request=httpx.Request("POST", url),
+                )
 
         monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
         provider = OpenAICompatibleTTSProvider(
@@ -221,8 +226,10 @@ class TestTTSAdapterAndInterop:
         async def _fake_session() -> Any:
             yield object()
 
+        from src.db.session import db
+
         monkeypatch.setattr(interop_mod, "CharacterRepository", _FakeCharRepo)
-        monkeypatch.setattr(interop_mod.db, "session", _fake_session)
+        monkeypatch.setattr(db, "session", _fake_session)
         monkeypatch.setattr(settings, "tts_provider", "none")
 
         town_card = await interop_mod.get_town_agent_card(_make_request("/.well-known/agent.json"))
@@ -280,11 +287,18 @@ class TestTTSAdapterAndInterop:
 
 class TestBehaviorEvalHarness:
     def test_offline_behavior_eval_passes_all_dimensions(self) -> None:
+        import sys
+
         script_path = find_project_root() / "packages" / "backend" / "scripts" / "eval_behavior.py"
         spec = importlib.util.spec_from_file_location("eval_behavior_module", script_path)
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        # Python 3.13 dataclasses + future annotations 需先注册 sys.modules 才能解析字段类型
+        sys.modules[spec.name] = module
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            sys.modules.pop(spec.name, None)
 
         report = module.run_behavior_eval()
         assert report.all_passed is True

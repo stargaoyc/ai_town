@@ -75,7 +75,11 @@ export function NavLayout({ children }: { children: ReactNode }) {
             <button
               type="button"
               onClick={toggleViewMode}
-              title={viewMode === "companion" ? "切换至导演控制台（展开全部运维入口）" : "切换回纯净居民陪伴视角"}
+              title={
+                viewMode === "companion"
+                  ? "切换至导演控制台（展开全部运维入口）"
+                  : "切换回纯净居民陪伴视角"
+              }
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-all ${
                 viewMode === "director"
                   ? "bg-twilight-100/90 text-twilight-700 border-twilight-300/70"

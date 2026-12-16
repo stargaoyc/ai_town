@@ -1,13 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { motion } from "framer-motion";
 import { Activity, Clock, Map as MapIcon, MessageCircle, Sparkles, Users } from "lucide-react";
-import {
-  GlassCard,
-  ErrorDisplay,
-  StatusBadge,
-  PageHeader,
-  SkeletonList,
-} from "@/components/ui";
+import { GlassCard, ErrorDisplay, StatusBadge, PageHeader, SkeletonList } from "@/components/ui";
 import { useHealth, useWorld, useCharacters } from "@/lib/queries";
 
 export const Route = createFileRoute("/")({
@@ -35,7 +29,11 @@ function HomePage() {
 
   return (
     <div className="space-y-6 animate-fade-in-up">
-      <PageHeader title="欢迎回到 AI Town" subtitle="走进一座持续呼吸的虚拟小镇，与有自己生活的居民相遇" icon="🌸" />
+      <PageHeader
+        title="欢迎回到 AI Town"
+        subtitle="走进一座持续呼吸的虚拟小镇，与有自己生活的居民相遇"
+        icon="🌸"
+      />
 
       {/* 沉浸式陪伴主入口（Residents / Town View） */}
       <motion.div
@@ -57,7 +55,8 @@ function HomePage() {
               </div>
               <h2 className="font-bold text-sakura-600 text-xl mt-4">走进 2D 小镇实况</h2>
               <p className="text-sm text-twilight-500 mt-1.5 leading-relaxed">
-                查看 12 处场景昼夜天气与居民动态、拖动时间轴回看你不在时发生的故事，或向居民寄出远方礼物与广场公告。
+                查看 12
+                处场景昼夜天气与居民动态、拖动时间轴回看你不在时发生的故事，或向居民寄出远方礼物与广场公告。
               </p>
               <div className="mt-4 text-sakura-500 text-sm font-semibold">进入小镇地图 →</div>
             </GlassCard>
@@ -153,7 +152,8 @@ function HomePage() {
         </div>
         {(health.data?.degraded_reasons?.length ?? 0) > 0 && (
           <div className="mt-3 rounded-xl bg-amber-50/80 border border-amber-200/60 px-3 py-2 text-xs text-amber-700">
-            ⚠️ 系统降级运行：{health.data?.degraded_reasons?.join("、")} 模块未就绪，世界时钟可能仍在推进但角色行为已停滞。
+            ⚠️ 系统降级运行：{health.data?.degraded_reasons?.join("、")}{" "}
+            模块未就绪，世界时钟可能仍在推进但角色行为已停滞。
           </div>
         )}
       </GlassCard>

@@ -98,13 +98,15 @@ function StateChartsPage() {
   const { data, isLoading, error } = useStateHistory(characterId, 100);
   const history: StateHistoryEntry[] = data?.data ?? [];
 
+  const toTimestampMs = (ts?: string | null) => (ts ? new Date(ts).getTime() : 0);
+
   // 转换为 recharts 所需的数据格式（按时间正序排列）
   const chartData = useMemo(() => {
     return [...history]
-      .sort((a, b) => new Date(a.updated_at).getTime() - new Date(b.updated_at).getTime())
+      .sort((a, b) => toTimestampMs(a.updated_at) - toTimestampMs(b.updated_at))
       .map((entry) => ({
-        time: formatTimeLabel(entry.updated_at),
-        fullTime: formatFullTime(entry.updated_at),
+        time: formatTimeLabel(entry.updated_at ?? ""),
+        fullTime: formatFullTime(entry.updated_at ?? ""),
         stamina: entry.stamina,
         satiety: entry.satiety,
         social_energy: entry.social_energy,
@@ -116,7 +118,7 @@ function StateChartsPage() {
   const currentState = useMemo(() => {
     if (history.length === 0) return null;
     const sorted = [...history].sort(
-      (a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime(),
+      (a, b) => toTimestampMs(b.updated_at) - toTimestampMs(a.updated_at),
     );
     return sorted[0];
   }, [history]);

@@ -391,7 +391,7 @@ async def test_spawn_dispatch_keeps_stream_entry_when_send_fails(reply_harness: 
 
     queue = _RecordingQueue()
     h.bot._spawn_dispatch(dict(PRIVATE_EVENT), _cast_ws(), (cast(Any, queue), "entry-1"))
-    await h.bot._chat_chains["u:42"]
+    await h.bot._chat_chains["u:12345"]
 
     assert queue.removed == []
     assert _DEDUP_KEY not in h.redis.keys

@@ -291,8 +291,10 @@ class TestTownReplay:
         async def _fake_session() -> Any:
             yield _EmptySession()
 
+        from src.db.session import db
+
         monkeypatch.setattr(town_mod, "get_redis", lambda: None)
-        monkeypatch.setattr(town_mod.db, "session", _fake_session)
+        monkeypatch.setattr(db, "session", _fake_session)
 
         res = await get_town_replay(hours=9999, bucket_minutes=1, max_frames=9999)
         assert res["hours"] == 168

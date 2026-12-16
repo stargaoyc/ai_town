@@ -28,6 +28,7 @@ class Scene(BaseModel):
 
     id: str = Field(min_length=1, max_length=50, description="场景 ID（唯一）")
     name: str = Field(min_length=1, max_length=100, description="场景名")
+    description: str | None = Field(default=None, description="场景描述")
     type: SceneType = Field(description="场景类型")
     open_hours: list[int] = Field(min_length=2, max_length=2, description="营业时间 [开始, 结束]（24h 制）")
     capacity: int = Field(ge=1, le=1000, description="最大容量")

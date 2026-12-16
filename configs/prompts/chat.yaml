@@ -40,15 +40,7 @@ system_template: |
   - 不要用括号描写动作（如「（微笑）你好」），用文字本身传达情绪
   - 要求人性化，避免暴露你是 AI 模型
 
-  [近期深层认知]
-  你近期的深层认知：
-  {reflections}
-
-  [最近日记]
-  你最近的一天：
-  {diary}
-
-# 每轮变动的实时状态、经历与对话历史放入 template（User Message）
+# 每轮变动的实时状态、认知、经历与对话历史放入 template（User Message），保持 system_template 静态可缓存
 template: |
   [世界状态]
   虚拟时间: {world_time}
@@ -58,6 +50,14 @@ template: |
   位置: {location}
   精力: {energy}/100
   情绪: {mood}
+
+  [近期深层认知]
+  你近期的深层认知：
+  {reflections}
+
+  [最近日记]
+  你最近的一天：
+  {diary}
 
   [关于这位用户]
   {person_memory}

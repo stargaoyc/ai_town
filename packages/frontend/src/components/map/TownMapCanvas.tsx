@@ -220,7 +220,13 @@ export function TownMapCanvas({
                   width={Math.max(0, Math.min(108, Math.round(scene.crowdedness * 108)))}
                   height="4"
                   rx="2"
-                  fill={scene.crowdedness > 0.7 ? "#ef4444" : scene.crowdedness > 0.3 ? "#f59e0b" : "#10b981"}
+                  fill={
+                    scene.crowdedness > 0.7
+                      ? "#ef4444"
+                      : scene.crowdedness > 0.3
+                        ? "#f59e0b"
+                        : "#10b981"
+                  }
                 />
 
                 {visibleChars.map((ch, cIdx) => {

@@ -13,7 +13,7 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import httpx
 from openai import AsyncOpenAI
@@ -502,7 +502,7 @@ class LLMClient:
             async def _run_chat(client: AsyncOpenAI, src: ModelSource) -> Any:
                 return await client.chat.completions.create(
                     model=src.model,
-                    messages=messages,  # type: ignore[arg-type]
+                    messages=cast(Any, messages),
                 )
 
             response, source_idx = await invoke_with_fallback(pool, _run_chat)
@@ -590,9 +590,9 @@ class LLMClient:
                 try:
                     stream = await client.chat.completions.create(
                         model=src.model,
-                        messages=messages,  # type: ignore[arg-type]
+                        messages=cast(Any, messages),
                         stream=True,
-                        stream_options={"include_usage": True},
+                        stream_options=cast(Any, {"include_usage": True}),
                     )
                 except Exception as exc:
                     # 兼容不支持 stream_options 的 OpenAI 协议供应商
@@ -600,7 +600,7 @@ class LLMClient:
                         raise
                     stream = await client.chat.completions.create(
                         model=src.model,
-                        messages=messages,  # type: ignore[arg-type]
+                        messages=cast(Any, messages),
                         stream=True,
                     )
 
@@ -698,7 +698,7 @@ class LLMClient:
             async def _run_mm(client: AsyncOpenAI, src: ModelSource) -> Any:
                 return await client.chat.completions.create(
                     model=src.model,
-                    messages=messages,  # type: ignore[arg-type]
+                    messages=cast(Any, messages),
                 )
 
             response, source_idx = await invoke_with_fallback(self._source_pool, _run_mm)
@@ -774,7 +774,7 @@ class LLMClient:
             response = await self.openai.images.generate(
                 model=settings.model_image,
                 prompt=prompt,
-                size=size,  # type: ignore[arg-type]
+                size=cast(Any, size),
                 extra_body=extra_body,
             )
             if not response.data:
@@ -929,8 +929,8 @@ class LLMClient:
             async def _invoke(client: AsyncOpenAI, src: ModelSource) -> tuple[BaseModel, Any, str]:
                 resp = await client.chat.completions.create(
                     model=src.model,
-                    messages=messages,  # type: ignore[arg-type]
-                    response_format={"type": "json_object"},
+                    messages=cast(Any, messages),
+                    response_format=cast(Any, {"type": "json_object"}),
                 )
                 raw_text = _strip_json_fences(str(resp.choices[0].message.content or ""))
                 try:
@@ -1014,8 +1014,8 @@ class LLMClient:
             async def _invoke(client: AsyncOpenAI, src: ModelSource) -> tuple[BaseModel, Any, str]:
                 resp = await client.chat.completions.create(
                     model=src.model,
-                    messages=messages,  # type: ignore[arg-type]
-                    response_format={"type": "json_object"},
+                    messages=cast(Any, messages),
+                    response_format=cast(Any, {"type": "json_object"}),
                 )
                 raw_text = _strip_json_fences(str(resp.choices[0].message.content or ""))
                 try:

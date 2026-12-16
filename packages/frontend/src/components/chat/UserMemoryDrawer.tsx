@@ -80,7 +80,9 @@ export function UserMemoryDrawer({ open, characterId, userId, onClose }: UserMem
         <div className="flex items-center gap-2 text-sm font-semibold text-sakura-600">
           <Brain className="w-4 h-4" />
           <span>TA 对你的记忆（双时态事实账本）</span>
-          <span className="text-xs font-normal text-twilight-400">共 {entries.length} 条有效记忆</span>
+          <span className="text-xs font-normal text-twilight-400">
+            共 {entries.length} 条有效记忆
+          </span>
         </div>
         <div className="flex items-center gap-1.5">
           <button
@@ -117,7 +119,11 @@ export function UserMemoryDrawer({ open, characterId, userId, onClose }: UserMem
       {isLoading ? (
         <LoadingSpinner text="读取记忆账本..." />
       ) : entries.length === 0 ? (
-        <EmptyState icon="🫧" title="还没有记下具体事实" subtitle="多聊几句后，对方会慢慢记住你的偏好与约定" />
+        <EmptyState
+          icon="🫧"
+          title="还没有记下具体事实"
+          subtitle="多聊几句后，对方会慢慢记住你的偏好与约定"
+        />
       ) : (
         <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
           {entries.map((entry) => {

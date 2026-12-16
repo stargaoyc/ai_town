@@ -148,7 +148,9 @@ function SettingsPage() {
         className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-sakura-50/80 border border-sakura-200/50 text-sm text-sakura-600"
       >
         <Sliders className="w-4 h-4 shrink-0" />
-        <span>本地工具命名空间可单独开关，运行时配置可在线编辑并即时同步至所有副本，无需重启服务</span>
+        <span>
+          本地工具命名空间可单独开关，运行时配置可在线编辑并即时同步至所有副本，无需重启服务
+        </span>
       </motion.div>
 
       {/* 加载与错误状态 */}

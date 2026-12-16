@@ -216,7 +216,8 @@ export function TownMapInspector({
                       onClick={() => onSelectScene(targetId)}
                       className="px-2 py-1 rounded-lg text-[11px] bg-white/70 hover:bg-sakura-50 border border-white/60 text-twilight-600 transition-colors"
                     >
-                      {SCENE_LAYOUT[targetId]?.emoji ?? "📍"} {scenesById.get(targetId)?.name ?? targetId}{" "}
+                      {SCENE_LAYOUT[targetId]?.emoji ?? "📍"}{" "}
+                      {scenesById.get(targetId)?.name ?? targetId}{" "}
                       <span className="text-sakura-500 font-medium">{mins}m</span>
                     </button>
                   ))}

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import builtins
+
 import pytest
 
 from src.config import settings
@@ -42,8 +44,8 @@ class FakeRedis:
             for v in values:
                 target.discard(v)
 
-    async def smembers(self, key: str) -> set[str]:
-        return set(self.sets.get(key, set()))
+    async def smembers(self, key: str) -> builtins.set[str]:
+        return builtins.set(self.sets.get(key, builtins.set()))
 
     async def expire(self, key: str, ttl: int) -> None:
         del key, ttl

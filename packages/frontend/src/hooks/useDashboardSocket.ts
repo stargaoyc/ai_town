@@ -81,7 +81,8 @@ export function useDashboardSocket() {
         ? JSON.stringify(Object.entries(msg.scene_counts).sort(([a], [b]) => a.localeCompare(b)))
         : "";
       const tickChanged = lastTickRef.current !== null && lastTickRef.current !== msg.world.tick_id;
-      const scenesChanged = lastSceneSigRef.current !== null && lastSceneSigRef.current !== sceneSig;
+      const scenesChanged =
+        lastSceneSigRef.current !== null && lastSceneSigRef.current !== sceneSig;
       if (tickChanged || scenesChanged) {
         qcRef.current.invalidateQueries({ queryKey: ["townMap"] });
         qcRef.current.invalidateQueries({ queryKey: ["scenes"] });

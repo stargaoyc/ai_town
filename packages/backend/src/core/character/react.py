@@ -33,7 +33,8 @@ class ReactMixin:
         context: dict[str, Any],
         candidates: list[Action],
         tool_observations: list[dict[str, Any]] | None = None,
-    ) -> DecisionResult: ...
+    ) -> DecisionResult:
+        raise NotImplementedError
 
     async def _run_react_loop(
         self,

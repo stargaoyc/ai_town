@@ -81,7 +81,8 @@ async def test_tick_all_active_returns_per_character_results() -> None:
     engine = _make_engine()
     calls: list[UUID] = []
 
-    async def fake_tick(character_id: UUID) -> None:
+    async def fake_tick(character_id: UUID, *, has_interrupt: bool = False) -> None:
+        del has_interrupt
         calls.append(character_id)
         if character_id == _CHAR_B:
             raise RuntimeError("boom")
@@ -103,7 +104,8 @@ async def test_tick_all_active_runs_concurrently() -> None:
     engine = _make_engine()
     overlap = {"current": 0, "max": 0}
 
-    async def slow_tick(character_id: UUID) -> None:
+    async def slow_tick(character_id: UUID, *, has_interrupt: bool = False) -> None:
+        del has_interrupt
         overlap["current"] += 1
         overlap["max"] = max(overlap["max"], overlap["current"])
         await asyncio.sleep(0.05)

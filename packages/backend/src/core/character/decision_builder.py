@@ -9,7 +9,7 @@ from structlog import get_logger
 
 from src.actions import Action
 from src.core.character.perception import _DECISION_ITEM_MAX_CHARS, _world_hour
-from src.runtime import get_scene_loader, get_schedule_system
+from src.runtime import get_scene_loader
 
 logger = get_logger(__name__)
 
@@ -97,7 +97,9 @@ def _schema_example(schema: dict[str, Any]) -> str:
 
 def _build_schedule_text(character: Any, world: dict[str, Any]) -> str:
     """作息节奏文本（ScheduleSystem 桥接）：时段档位 + 睡眠约束提示。"""
-    system = get_schedule_system()
+    import src.core.character.tick as tick_mod
+
+    system = tick_mod.get_schedule_system()
     if system is None:
         return "（无作息档案）"
     traits = character.traits or {}

@@ -291,7 +291,9 @@ function MonitoringPage() {
                 )}
                 {metrics.llm?.prompt_cache && (
                   <GlassCard hover={false} className="space-y-2">
-                    <div className="text-sm font-semibold text-sky-soft-600">Prompt Prefix Cache</div>
+                    <div className="text-sm font-semibold text-sky-soft-600">
+                      Prompt Prefix Cache
+                    </div>
                     {(() => {
                       const cached = metrics.llm.prompt_cache?.cached ?? 0;
                       const uncached = metrics.llm.prompt_cache?.uncached ?? 0;

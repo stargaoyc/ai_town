@@ -2,7 +2,17 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState, useRef, useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { motion } from "framer-motion";
-import { ArrowLeft, Send, RotateCw, MessageCircle, Brain, Users, Volume2, Square, Loader2 } from "lucide-react";
+import {
+  ArrowLeft,
+  Send,
+  RotateCw,
+  MessageCircle,
+  Brain,
+  Users,
+  Volume2,
+  Square,
+  Loader2,
+} from "lucide-react";
 import {
   GlassCard,
   LoadingSpinner,
@@ -72,8 +82,16 @@ function CharacterDetailPage() {
   const [safetyNotice, setSafetyNotice] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  const handleReplyMeta = (content: string, messageId: string | null | undefined, error: string | null | undefined) => {
-    if (error === "crisis_safety_routed" || error === "prompt_injection_blocked" || (!messageId && content)) {
+  const handleReplyMeta = (
+    content: string,
+    messageId: string | null | undefined,
+    error: string | null | undefined,
+  ) => {
+    if (
+      error === "crisis_safety_routed" ||
+      error === "prompt_injection_blocked" ||
+      (!messageId && content)
+    ) {
       setSafetyNotice(content);
     }
   };
@@ -200,18 +218,19 @@ function CharacterDetailPage() {
               {character.backstory && (
                 <p className="text-sm text-twilight-300 mt-2 line-clamp-2">{character.backstory}</p>
               )}
-              {Array.isArray(character.traits?.evolved_traits) && character.traits.evolved_traits.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 mt-2">
-                  {(character.traits.evolved_traits as string[]).map((trait) => (
-                    <span
-                      key={trait}
-                      className="px-2 py-0.5 rounded-full text-[11px] bg-sakura-50 text-sakura-600 border border-sakura-200/70"
-                    >
-                      🌱 成长：{trait}
-                    </span>
-                  ))}
-                </div>
-              )}
+              {Array.isArray(character.traits?.evolved_traits) &&
+                character.traits.evolved_traits.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {(character.traits.evolved_traits as string[]).map((trait) => (
+                      <span
+                        key={trait}
+                        className="px-2 py-0.5 rounded-full text-[11px] bg-sakura-50 text-sakura-600 border border-sakura-200/70"
+                      >
+                        🌱 成长：{trait}
+                      </span>
+                    ))}
+                  </div>
+                )}
             </div>
           </div>
         </GlassCard>

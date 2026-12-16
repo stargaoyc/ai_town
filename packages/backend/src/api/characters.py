@@ -649,7 +649,7 @@ async def get_character_messages(
 
     def _msg_sort_key(msg: Any) -> datetime:
         ts = getattr(msg, "created_at", None)
-        if ts is None:
+        if not isinstance(ts, datetime):
             return datetime.min.replace(tzinfo=UTC)
         return ts if ts.tzinfo is not None else ts.replace(tzinfo=UTC)
 
@@ -684,7 +684,9 @@ async def get_character_messages(
                 "created_at": m.created_at.isoformat() if m.created_at else None,
                 "timestamp": m.created_at.isoformat() if m.created_at else None,
                 "share_type": (
-                    m.extra_data.get("share_type") if isinstance(getattr(m, "extra_data", None), dict) else None
+                    extra["share_type"]
+                    if isinstance((extra := getattr(m, "extra_data", None)), dict) and "share_type" in extra
+                    else None
                 ),
             }
             for m in all_messages

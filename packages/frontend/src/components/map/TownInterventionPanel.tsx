@@ -87,7 +87,9 @@ export function TownInterventionPanel({
             type="button"
             onClick={() => setTab("gift")}
             className={`px-2.5 py-1 rounded-lg inline-flex items-center gap-1 transition-all ${
-              tab === "gift" ? "bg-sakura-400 text-white shadow-sm" : "text-twilight-500 hover:text-sakura-600"
+              tab === "gift"
+                ? "bg-sakura-400 text-white shadow-sm"
+                : "text-twilight-500 hover:text-sakura-600"
             }`}
           >
             <Gift className="w-3 h-3" />
@@ -187,7 +189,10 @@ export function TownInterventionPanel({
           {bulletins.length > 0 && (
             <div className="space-y-1.5 pt-1 border-t border-white/50 max-h-32 overflow-y-auto">
               {bulletins.map((b) => (
-                <div key={b.id} className="rounded-lg bg-white/60 px-2.5 py-1.5 text-[11px] text-twilight-500">
+                <div
+                  key={b.id}
+                  className="rounded-lg bg-white/60 px-2.5 py-1.5 text-[11px] text-twilight-500"
+                >
                   <div className="font-medium text-twilight-700 truncate">{b.title}</div>
                   <div className="line-clamp-2 text-twilight-400">{b.content}</div>
                 </div>

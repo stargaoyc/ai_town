@@ -146,7 +146,6 @@ async def seed_initial_lore(
                 title=title,
                 content=content,
                 mood=str(item.get("mood") or "calm"),
-                memory_count=1,
             )
         )
         diary_count += 1

@@ -12,7 +12,7 @@
           "notifications"
         ],
         "summary": "List Notifications",
-        "description": "获取通知列表\n\nArgs:\n    limit: 返回数量（最大 200）\n    unread_only: 仅返回未读通知\n\nReturns:\n    通知列表（按时间倒序，最新的在前）",
+        "description": "按时间倒序获取当前用户通知列表。",
         "operationId": "list_notifications_api_v1_notifications_get",
         "parameters": [
           {
@@ -64,7 +64,7 @@
           "notifications"
         ],
         "summary": "Create Notification",
-        "description": "手动创建通知（前端\"模拟通知\"按钮调用）\n\nBody:\n    type: 通知类型 (share/system/character/qq)\n    title: 标题\n    content: 内容",
+        "description": "创建一条用户通知。",
         "operationId": "create_notification_api_v1_notifications_post",
         "requestBody": {
           "required": true,
@@ -106,7 +106,7 @@
           "notifications"
         ],
         "summary": "Clear All Notifications",
-        "description": "清除所有通知",
+        "description": "清除当前用户所有通知。",
         "operationId": "clear_all_notifications_api_v1_notifications_delete",
         "responses": {
           "200": {
@@ -122,13 +122,75 @@
         }
       }
     },
+    "/api/v1/notifications/preferences": {
+      "get": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Get Share Preferences",
+        "description": "获取当前用户的主动分享免打扰与静音偏好。",
+        "operationId": "get_share_preferences_api_v1_notifications_preferences_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharePreferencesOut"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Update Share Preferences",
+        "description": "更新当前用户的主动分享免打扰时段、按角色静音名单与自适应退避开关。",
+        "operationId": "update_share_preferences_api_v1_notifications_preferences_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserSharePreferences"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharePreferencesOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/notifications/{notif_id}/read": {
       "put": {
         "tags": [
           "notifications"
         ],
         "summary": "Mark Notification Read",
-        "description": "标记单条通知为已读",
+        "description": "按通知 ID 幂等标记已读。",
         "operationId": "mark_notification_read_api_v1_notifications__notif_id__read_put",
         "parameters": [
           {
@@ -171,7 +233,7 @@
           "notifications"
         ],
         "summary": "Mark All Notifications Read",
-        "description": "标记所有通知为已读",
+        "description": "批量标记当前用户所有通知为已读。",
         "operationId": "mark_all_notifications_read_api_v1_notifications_read_all_put",
         "responses": {
           "200": {
@@ -193,7 +255,7 @@
           "notifications"
         ],
         "summary": "Delete Notification",
-        "description": "删除单条通知",
+        "description": "按通知 ID 删除单条通知。",
         "operationId": "delete_notification_api_v1_notifications__notif_id__delete",
         "parameters": [
           {
@@ -280,7 +342,7 @@
           "tools"
         ],
         "summary": "Get Tool Server Detail",
-        "description": "获取单个命名空间详情\n\nArgs:\n    server_name: 命名空间名称（如 \"shop\"）",
+        "description": "获取单个命名空间详情。",
         "operationId": "get_tool_server_detail_api_v1_tools_servers__server_name__get",
         "parameters": [
           {
@@ -671,6 +733,308 @@
         }
       }
     },
+    "/api/v1/characters/{character_id}/person-memory/entries": {
+      "get": {
+        "tags": [
+          "memory-extension"
+        ],
+        "summary": "List Person Memory Entries",
+        "description": "查看角色对自己当前仍生效的逐条记忆事实（仅本人或 admin/operator）。",
+        "operationId": "list_person_memory_entries_api_v1_characters__character_id__person_memory_entries_get",
+        "parameters": [
+          {
+            "name": "character_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Character Id"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "用户标识（缺省为当前登录用户）",
+              "title": "User Id"
+            },
+            "description": "用户标识（缺省为当前登录用户）"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonMemoryEntriesListOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/characters/{character_id}/person-memory/entries/{entry_id}": {
+      "delete": {
+        "tags": [
+          "memory-extension"
+        ],
+        "summary": "Forget Person Memory Entry",
+        "description": "让角色“忘掉”某条关于自己的记忆事实（双时态软失效，仅本人或 admin/operator）。",
+        "operationId": "forget_person_memory_entry_api_v1_characters__character_id__person_memory_entries__entry_id__delete",
+        "parameters": [
+          {
+            "name": "character_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Character Id"
+            }
+          },
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Entry Id"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "用户标识（缺省为当前登录用户）",
+              "title": "User Id"
+            },
+            "description": "用户标识（缺省为当前登录用户）"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonMemoryEntryForgottenOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/characters/{character_id}/person-memory/entries/{entry_id}/confirm": {
+      "post": {
+        "tags": [
+          "memory-extension"
+        ],
+        "summary": "Confirm Person Memory Entry",
+        "description": "将某条待确认事实提升为高可信 `user_confirmed`（仅本人或 admin/operator）。",
+        "operationId": "confirm_person_memory_entry_api_v1_characters__character_id__person_memory_entries__entry_id__confirm_post",
+        "parameters": [
+          {
+            "name": "character_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Character Id"
+            }
+          },
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Entry Id"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "用户标识（缺省为当前登录用户）",
+              "title": "User Id"
+            },
+            "description": "用户标识（缺省为当前登录用户）"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonMemoryEntryConfirmedOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/characters/{character_id}/keepsake": {
+      "get": {
+        "tags": [
+          "memory-extension"
+        ],
+        "summary": "Export Character Keepsake",
+        "description": "导出当前用户与指定角色的「回忆纪念册」（长期印象 + 有效事实 + 礼物 + 对话摘录）。",
+        "operationId": "export_character_keepsake_api_v1_characters__character_id__keepsake_get",
+        "parameters": [
+          {
+            "name": "character_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Character Id"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "json",
+                "markdown"
+              ],
+              "type": "string",
+              "description": "返回格式：json 或 markdown 文件",
+              "default": "json",
+              "title": "Format"
+            },
+            "description": "返回格式：json 或 markdown 文件"
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "用户标识（缺省为当前登录用户）",
+              "title": "User Id"
+            },
+            "description": "用户标识（缺省为当前登录用户）"
+          },
+          {
+            "name": "message_limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 40,
+              "title": "Message Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeepsakeOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/characters/{character_id}/person-memory/list": {
       "get": {
         "tags": [
@@ -785,7 +1149,7 @@
           "system"
         ],
         "summary": "Health",
-        "description": "健康检查\n\n返回服务状态、各模块运行状态、World Tick ID。\n必须模块失败时 status 为 \"degraded\"。",
+        "description": "健康检查：兼容单进程与 API-only / Worker 拆分部署模式。",
         "operationId": "health_health_get",
         "responses": {
           "200": {
@@ -1227,7 +1591,7 @@
           "characters"
         ],
         "summary": "Move Character",
-        "description": "角色移动到指定场景\n\nArgs:\n    character_id: 角色 ID\n    to_scene: 目标场景 ID\n    hour: 当前小时（用于开放判断），默认从世界状态获取",
+        "description": "管理员/运维手动移动角色：先持锁并提交 PG 事务，再更新 Redis 位置与场景占用。",
         "operationId": "move_character_api_v1_characters__character_id__move_post",
         "parameters": [
           {
@@ -1442,7 +1806,7 @@
           "characters"
         ],
         "summary": "Record Interaction",
-        "description": "记录角色间互动（更新关系）",
+        "description": "记录角色间互动并更新关系（需 admin/operator 权限）。",
         "operationId": "record_interaction_api_v1_characters__character_id__relations__target_id__interact_post",
         "parameters": [
           {
@@ -1842,7 +2206,7 @@
           "town"
         ],
         "summary": "List Scenes",
-        "description": "获取所有场景列表",
+        "description": "获取所有场景及其当前拥挤度与在场角色列表。",
         "operationId": "list_scenes_api_v1_town_scenes_get",
         "responses": {
           "200": {
@@ -1858,13 +2222,35 @@
         }
       }
     },
+    "/api/v1/town/map": {
+      "get": {
+        "tags": [
+          "town"
+        ],
+        "summary": "Get Town Map",
+        "description": "获取可交互 2D 小镇地图实时快照（12 场景状态 + 连通道路 + 全部活跃角色位置与动作）。",
+        "operationId": "get_town_map_api_v1_town_map_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TownMapOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/town/scenes/{scene_id}": {
       "get": {
         "tags": [
           "town"
         ],
         "summary": "Get Scene Detail",
-        "description": "获取场景详情（含实时状态）",
+        "description": "获取单个场景详情（含实时拥挤度与在场角色）。",
         "operationId": "get_scene_detail_api_v1_town_scenes__scene_id__get",
         "parameters": [
           {
@@ -1901,42 +2287,126 @@
         }
       }
     },
-    "/api/v1/messages/send": {
-      "post": {
+    "/api/v1/town/replay": {
+      "get": {
         "tags": [
-          "messages"
+          "town"
         ],
-        "summary": "Send Message",
-        "description": "发送消息给角色并获取回复\n\n身份绑定：JWT 用户只能以本人身份发言（user_id 必须等于 token sub）；\nAPI Key 属机器对机器桥接（如 OneBot REST 调用方），允许代发任意 user_id。\n\nArgs:\n    principal: 鉴权主体（{\"user_id\", \"auth_method\"}）\n    character_id: 角色 UUID\n    user_id: 用户标识\n    platform: 来源平台（web/qq/lark/internal）\n    content: 用户消息内容\n\nReturns:\n    角色回复内容与元数据（token/cost/conversation_id）\n\nRaises:\n    HTTPException: 403 当 JWT 用户的 user_id 与 token sub 不一致",
-        "operationId": "send_message_api_v1_messages_send_post",
+        "summary": "Get Town Replay",
+        "description": "2D 小镇时间轴回放接口：按时间桶降采样返回过去 N 小时的角色轨迹与天气事件帧。",
+        "operationId": "get_town_replay_api_v1_town_replay_get",
         "parameters": [
           {
-            "name": "platform",
+            "name": "hours",
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string",
-              "default": "web",
-              "title": "Platform"
+              "type": "integer",
+              "default": 24,
+              "title": "Hours"
             }
           },
           {
-            "name": "content",
+            "name": "bucket_minutes",
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string",
-              "default": "",
-              "title": "Content"
+              "type": "integer",
+              "default": 15,
+              "title": "Bucket Minutes"
+            }
+          },
+          {
+            "name": "max_frames",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 96,
+              "title": "Max Frames"
             }
           }
         ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TownReplayOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/town/bulletin": {
+      "get": {
+        "tags": [
+          "town"
+        ],
+        "summary": "List Town Bulletin",
+        "description": "获取小镇广场公告板近期条目。",
+        "operationId": "list_town_bulletin_api_v1_town_bulletin_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 10,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TownBulletinListOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "town"
+        ],
+        "summary": "Post Town Bulletin",
+        "description": "向小镇中央广场公告板张贴一条话题/公告，居民在后续决策与对话中会自然看到并讨论。",
+        "operationId": "post_town_bulletin_api_v1_town_bulletin_post",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Body_send_message_api_v1_messages_send_post"
+                "$ref": "#/components/schemas/TownBulletinRequest"
               }
             }
           }
@@ -1947,8 +2417,132 @@
             "content": {
               "application/json": {
                 "schema": {
+                  "$ref": "#/components/schemas/TownBulletinCreatedOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/town/gift-drop": {
+      "post": {
+        "tags": [
+          "town"
+        ],
+        "summary": "Drop Gift To Character",
+        "description": "向小镇指定角色邮寄一份远方礼物与寄语卡片，真实写入其背包、情绪向量与情景记忆。",
+        "operationId": "drop_gift_to_character_api_v1_town_gift_drop_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GiftDropRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GiftDropOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/messages/send": {
+      "post": {
+        "tags": [
+          "messages"
+        ],
+        "summary": "Send Message",
+        "description": "发送消息给角色并获取回复\n\n身份绑定：JWT 用户只能以本人身份发言（user_id 必须等于 token sub）；\nAPI Key 属机器对机器桥接（如 OneBot REST 调用方），允许代发任意 user_id。\n\nArgs:\n    principal: 鉴权主体（{\"user_id\", \"auth_method\"}）\n    character_id: 角色 UUID\n    user_id: 用户标识\n    platform: 来源平台（web/qq/lark/internal）\n    content: 用户消息内容\n\nReturns:\n    角色回复内容与元数据（token/cost/conversation_id）\n\nRaises:\n    HTTPException: 403 当 JWT 用户的 user_id 与 token sub 不一致",
+        "operationId": "send_message_api_v1_messages_send_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_send_message_api_v1_messages_send_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
                   "$ref": "#/components/schemas/SendMessageOut"
                 }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/messages/send/stream": {
+      "post": {
+        "tags": [
+          "messages"
+        ],
+        "summary": "Send Message Stream",
+        "description": "SSE Token 级流式发送消息接口（`text/event-stream`）。\n\n事件协议：\n- `event: delta` -> `data: {\"delta\": \"...\"}`\n- `event: done`  -> `data: {\"conversation_id\", \"message_id\", \"content\", \"tokens\", \"cost\", \"error\"}`\n- `event: error` -> `data: {\"message\": \"...\"}`",
+        "operationId": "send_message_stream_api_v1_messages_send_stream_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_send_message_stream_api_v1_messages_send_stream_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           },
@@ -2116,7 +2710,7 @@
           "messages"
         ],
         "summary": "Get Message Stats",
-        "description": "获取消息统计（token/cost 累计，供成本监控）\n\nArgs:\n    character_id: 可选，按角色过滤\n    start_date: 可选，起始日期（ISO 8601）\n    end_date: 可选，结束日期（ISO 8601）\n\nReturns:\n    累计消息数、token 数与 cost（USD），含按角色/按日期分组",
+        "description": "获取消息统计（支持按角色与日期范围过滤，需 admin/operator 权限）。",
         "operationId": "get_message_stats_api_v1_messages_stats_get",
         "parameters": [
           {
@@ -2248,7 +2842,7 @@
           "admin"
         ],
         "summary": "Force World Tick",
-        "description": "强制触发 World Tick（管理接口）\n\nReturns:\n    执行结果",
+        "description": "强制触发 World Tick（支持单进程直接执行与拆分部署跨进程派发至 Worker Leader）。",
         "operationId": "force_world_tick_api_v1_admin_world_tick_post",
         "responses": {
           "200": {
@@ -2270,7 +2864,7 @@
           "admin"
         ],
         "summary": "Reset World Time",
-        "description": "重置世界虚拟时间（管理接口）\n\n清除 Redis 中的旧时间状态，让时间演化器在下次 Tick 时重新初始化。\n用于修复初始时间设置错误或需要重置世界时间的场景。\n\nArgs:\n    new_time: 可选，ISO 格式的新初始时间（如 \"2026-07-13T08:00:00\"）。\n              留空则使用当前现实日期的 08:00 或环境变量配置。\n\nReturns:\n    重置结果",
+        "description": "重置世界虚拟时间（支持单进程直接执行与拆分部署跨进程派发至 Worker Leader）。",
         "operationId": "reset_world_time_api_v1_admin_world_reset_time_post",
         "parameters": [
           {
@@ -2744,7 +3338,7 @@
           "admin"
         ],
         "summary": "Metrics Prometheus",
-        "description": "Prometheus 文本格式指标（管理端专用）\n\n公网 /metrics 已被 nginx 刻意 404（防止指标泄露，见部署加固 M11）；\n前端监控面板经此 RBAC 保护端点获取同一份数据。",
+        "description": "Prometheus 文本格式指标（受 Admin RBAC 保护，公网 /metrics 已由 Nginx 屏蔽）。",
         "operationId": "metrics_prometheus_api_v1_admin_metrics_prometheus_get",
         "responses": {
           "200": {
@@ -2766,7 +3360,7 @@
           "admin"
         ],
         "summary": "Get Detailed Metrics",
-        "description": "获取详细的系统指标（解析 Prometheus 格式，返回结构化数据）\n\n返回比 /metrics/ 端点更易消费的 JSON 结构，包含：\n- 世界引擎指标（Tick 总数/耗时/错误/当前 ID）\n- 角色引擎指标（Tick 总数/耗时/错误，按角色分组）\n- Action 指标（执行次数/耗时，按 action_id 分组）\n- LLM 指标（调用次数/Token/费用，按 model 分组）\n- 消息指标（处理次数/耗时）\n- 数据库指标（查询耗时分布）\n- 系统状态（活跃角色数/Redis 状态）\n- HTTP 请求指标（请求数/耗时，按 path 分组）",
+        "description": "解析 Prometheus 指标为结构化 JSON（按 sample.name 精确匹配并跳过 _created 序列）。",
         "operationId": "get_detailed_metrics_api_v1_admin_metrics_detail_get",
         "responses": {
           "200": {
@@ -2888,6 +3482,150 @@
           }
         }
       }
+    },
+    "/.well-known/agent.json": {
+      "get": {
+        "tags": [
+          "interop"
+        ],
+        "summary": "Get Town Agent Card",
+        "description": "A2A 标准服务发现端点：暴露 AI Town 能力矩阵与活跃角色技能目录。",
+        "operationId": "get_town_agent_card__well_known_agent_json_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Town Agent Card  Well Known Agent Json Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/characters/{character_id}/agent-card": {
+      "get": {
+        "tags": [
+          "interop"
+        ],
+        "summary": "Get Character Agent Card",
+        "description": "获取单个角色的标准化 A2A Agent Card。",
+        "operationId": "get_character_agent_card_api_v1_characters__character_id__agent_card_get",
+        "parameters": [
+          {
+            "name": "character_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Character Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Character Agent Card Api V1 Characters  Character Id  Agent Card Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/voice/status": {
+      "get": {
+        "tags": [
+          "interop"
+        ],
+        "summary": "Get Voice Status",
+        "description": "查询可插拔 TTS 适配器配置与可用状态。",
+        "operationId": "get_voice_status_api_v1_voice_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Voice Status Api V1 Voice Status Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/characters/{character_id}/speak": {
+      "post": {
+        "tags": [
+          "interop"
+        ],
+        "summary": "Speak As Character",
+        "description": "使用角色卡配置的 voice_preset 将文本合成为音频流（需启用 TTS_PROVIDER）。",
+        "operationId": "speak_as_character_api_v1_characters__character_id__speak_post",
+        "parameters": [
+          {
+            "name": "character_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Character Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpeakRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2924,6 +3662,17 @@
             ],
             "title": "Category"
           },
+          "scene": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scene"
+          },
           "duration_minutes": {
             "anyOf": [
               {
@@ -2934,6 +3683,83 @@
               }
             ],
             "title": "Duration Minutes"
+          },
+          "allow_dynamic_duration": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allow Dynamic Duration"
+          },
+          "energy_cost": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Energy Cost"
+          },
+          "satiety_cost": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Satiety Cost"
+          },
+          "social_cost": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Social Cost"
+          },
+          "money_cost": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Money Cost"
+          },
+          "money_gain": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Money Gain"
+          },
+          "phone_battery_cost": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone Battery Cost"
           }
         },
         "type": "object",
@@ -3159,6 +3985,16 @@
           "user_id": {
             "type": "string",
             "title": "User Id"
+          },
+          "platform": {
+            "type": "string",
+            "title": "Platform",
+            "default": "web"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content",
+            "default": ""
           }
         },
         "type": "object",
@@ -3167,6 +4003,34 @@
           "user_id"
         ],
         "title": "Body_send_message_api_v1_messages_send_post"
+      },
+      "Body_send_message_stream_api_v1_messages_send_stream_post": {
+        "properties": {
+          "character_id": {
+            "type": "string",
+            "title": "Character Id"
+          },
+          "user_id": {
+            "type": "string",
+            "title": "User Id"
+          },
+          "platform": {
+            "type": "string",
+            "title": "Platform",
+            "default": "web"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "character_id",
+          "user_id"
+        ],
+        "title": "Body_send_message_stream_api_v1_messages_send_stream_post"
       },
       "CharacterDetail": {
         "properties": {
@@ -3458,8 +4322,26 @@
             "title": "Platform"
           },
           "last_message_at": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Last Message At"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
           }
         },
         "type": "object",
@@ -3467,8 +4349,7 @@
           "id",
           "character_id",
           "user_id",
-          "platform",
-          "last_message_at"
+          "platform"
         ],
         "title": "ConversationOut"
       },
@@ -3623,6 +4504,76 @@
         "title": "FlexibleOut",
         "description": "透传响应模型：保留全部字段（形状未命名化端点的过渡声明）"
       },
+      "GiftDropOut": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "character_id": {
+            "type": "string",
+            "title": "Character Id"
+          },
+          "character_name": {
+            "type": "string",
+            "title": "Character Name"
+          },
+          "item_id": {
+            "type": "string",
+            "title": "Item Id"
+          },
+          "item_name": {
+            "type": "string",
+            "title": "Item Name"
+          },
+          "new_mood": {
+            "type": "string",
+            "title": "New Mood"
+          },
+          "memory_recorded": {
+            "type": "boolean",
+            "title": "Memory Recorded"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "character_id",
+          "character_name",
+          "item_id",
+          "item_name",
+          "new_mood",
+          "memory_recorded"
+        ],
+        "title": "GiftDropOut"
+      },
+      "GiftDropRequest": {
+        "properties": {
+          "character_id": {
+            "type": "string",
+            "title": "Character Id"
+          },
+          "item_id": {
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Item Id"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 160,
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "character_id",
+          "item_id"
+        ],
+        "title": "GiftDropRequest",
+        "description": "人类远方笔友向小镇指定角色邮寄的礼物与祝福卡片。"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -3696,6 +4647,88 @@
         "title": "HealthOut",
         "description": "健康检查（api/system.py /health）"
       },
+      "KeepsakeOut": {
+        "properties": {
+          "character_id": {
+            "type": "string",
+            "title": "Character Id"
+          },
+          "character_name": {
+            "type": "string",
+            "title": "Character Name"
+          },
+          "occupation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occupation"
+          },
+          "user_id": {
+            "type": "string",
+            "title": "User Id"
+          },
+          "generated_at": {
+            "type": "string",
+            "title": "Generated At"
+          },
+          "evolved_traits": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Evolved Traits",
+            "default": []
+          },
+          "profile_summary": {
+            "type": "string",
+            "title": "Profile Summary",
+            "default": ""
+          },
+          "facts": {
+            "items": {
+              "$ref": "#/components/schemas/PersonMemoryEntryOut"
+            },
+            "type": "array",
+            "title": "Facts",
+            "default": []
+          },
+          "gifts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Gifts",
+            "default": []
+          },
+          "recent_messages": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Recent Messages",
+            "default": []
+          },
+          "markdown": {
+            "type": "string",
+            "title": "Markdown"
+          }
+        },
+        "type": "object",
+        "required": [
+          "character_id",
+          "character_name",
+          "user_id",
+          "generated_at",
+          "markdown"
+        ],
+        "title": "KeepsakeOut"
+      },
       "LogEntryOut": {
         "properties": {
           "timestamp": {
@@ -3746,6 +4779,17 @@
           "user_id": {
             "type": "string",
             "title": "User Id"
+          },
+          "expires_in": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires In"
           }
         },
         "type": "object",
@@ -3781,6 +4825,251 @@
         ],
         "title": "LogsListOut"
       },
+      "MapCharacterOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "occupation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occupation"
+          },
+          "location": {
+            "type": "string",
+            "title": "Location"
+          },
+          "mood": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mood"
+          },
+          "mood_valence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mood Valence"
+          },
+          "mood_arousal": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mood Arousal"
+          },
+          "stamina": {
+            "type": "integer",
+            "title": "Stamina"
+          },
+          "satiety": {
+            "type": "integer",
+            "title": "Satiety"
+          },
+          "current_action_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Action Id"
+          },
+          "current_action_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Action Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "location",
+          "stamina",
+          "satiety"
+        ],
+        "title": "MapCharacterOut"
+      },
+      "MapEdgeOut": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "target": {
+            "type": "string",
+            "title": "Target"
+          },
+          "minutes": {
+            "type": "integer",
+            "title": "Minutes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "target",
+          "minutes"
+        ],
+        "title": "MapEdgeOut"
+      },
+      "MapSceneOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "type": {
+            "type": "string",
+            "title": "Type"
+          },
+          "open_hours": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Open Hours"
+          },
+          "capacity": {
+            "type": "integer",
+            "title": "Capacity"
+          },
+          "activities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Activities"
+          },
+          "workday_only": {
+            "type": "boolean",
+            "title": "Workday Only"
+          },
+          "is_open": {
+            "type": "boolean",
+            "title": "Is Open"
+          },
+          "crowdedness": {
+            "type": "number",
+            "title": "Crowdedness"
+          },
+          "characters": {
+            "items": {
+              "$ref": "#/components/schemas/MapCharacterOut"
+            },
+            "type": "array",
+            "title": "Characters"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "type",
+          "open_hours",
+          "capacity",
+          "activities",
+          "workday_only",
+          "is_open",
+          "crowdedness",
+          "characters"
+        ],
+        "title": "MapSceneOut"
+      },
+      "MapWorldSummaryOut": {
+        "properties": {
+          "tick_id": {
+            "type": "integer",
+            "title": "Tick Id"
+          },
+          "world_time": {
+            "type": "string",
+            "title": "World Time"
+          },
+          "weather": {
+            "type": "string",
+            "title": "Weather"
+          },
+          "temperature": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temperature"
+          },
+          "day_phase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Day Phase"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tick_id",
+          "world_time",
+          "weather"
+        ],
+        "title": "MapWorldSummaryOut"
+      },
       "MemoriesListOut": {
         "properties": {
           "data": {
@@ -3815,6 +5104,11 @@
           "total": {
             "type": "integer",
             "title": "Total"
+          },
+          "has_more": {
+            "type": "boolean",
+            "title": "Has More",
+            "default": false
           }
         },
         "type": "object",
@@ -4089,6 +5383,17 @@
           "total": {
             "type": "integer",
             "title": "Total"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location"
           }
         },
         "type": "object",
@@ -4309,6 +5614,118 @@
           "total"
         ],
         "title": "PersonMemoriesListOut"
+      },
+      "PersonMemoryEntriesListOut": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/PersonMemoryEntryOut"
+            },
+            "type": "array",
+            "title": "Data"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "total"
+        ],
+        "title": "PersonMemoryEntriesListOut"
+      },
+      "PersonMemoryEntryConfirmedOut": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "entry_id": {
+            "type": "string",
+            "title": "Entry Id"
+          },
+          "trust_level": {
+            "type": "string",
+            "title": "Trust Level"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "entry_id",
+          "trust_level"
+        ],
+        "title": "PersonMemoryEntryConfirmedOut"
+      },
+      "PersonMemoryEntryForgottenOut": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "entry_id": {
+            "type": "string",
+            "title": "Entry Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "entry_id"
+        ],
+        "title": "PersonMemoryEntryForgottenOut"
+      },
+      "PersonMemoryEntryOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "platform": {
+            "type": "string",
+            "title": "Platform"
+          },
+          "trust_level": {
+            "type": "string",
+            "title": "Trust Level",
+            "default": "user_claimed"
+          },
+          "valid_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid From"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "content",
+          "platform"
+        ],
+        "title": "PersonMemoryEntryOut"
       },
       "PersonMemoryGetOut": {
         "properties": {
@@ -4588,6 +6005,28 @@
           "relationship_type": {
             "type": "string",
             "title": "Relationship Type"
+          },
+          "last_interaction_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Interaction At"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
           }
         },
         "type": "object",
@@ -4618,6 +6057,111 @@
           "total"
         ],
         "title": "RelationsOut"
+      },
+      "ReplayCharacterOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "occupation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occupation"
+          },
+          "location": {
+            "type": "string",
+            "title": "Location"
+          },
+          "mood": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mood"
+          },
+          "stamina": {
+            "type": "integer",
+            "title": "Stamina"
+          },
+          "satiety": {
+            "type": "integer",
+            "title": "Satiety"
+          },
+          "action_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "location",
+          "stamina",
+          "satiety"
+        ],
+        "title": "ReplayCharacterOut"
+      },
+      "ReplayFrameOut": {
+        "properties": {
+          "timestamp": {
+            "type": "string",
+            "title": "Timestamp"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "weather": {
+            "type": "string",
+            "title": "Weather"
+          },
+          "events": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Events",
+            "default": []
+          },
+          "characters": {
+            "items": {
+              "$ref": "#/components/schemas/ReplayCharacterOut"
+            },
+            "type": "array",
+            "title": "Characters"
+          }
+        },
+        "type": "object",
+        "required": [
+          "timestamp",
+          "label",
+          "weather",
+          "characters"
+        ],
+        "title": "ReplayFrameOut"
       },
       "SceneOut": {
         "properties": {
@@ -4651,6 +6195,20 @@
             ],
             "title": "Type"
           },
+          "open_hours": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Open Hours"
+          },
           "capacity": {
             "anyOf": [
               {
@@ -4662,10 +6220,35 @@
             ],
             "title": "Capacity"
           },
+          "activities": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activities"
+          },
+          "workday_only": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workday Only"
+          },
           "crowdedness": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "number"
               },
               {
                 "type": "null"
@@ -4760,6 +6343,50 @@
             "type": "string",
             "title": "Schedule Type"
           },
+          "hour": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hour"
+          },
+          "activity_level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activity Level"
+          },
+          "is_sleeping": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Sleeping"
+          },
+          "stamina_regen_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stamina Regen Rate"
+          },
           "blocks": {
             "items": {
               "$ref": "#/components/schemas/ScheduleBlockOut"
@@ -4779,7 +6406,14 @@
       "SendMessageDataOut": {
         "properties": {
           "conversation_id": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Conversation Id"
           },
           "message_id": {
@@ -4833,7 +6467,6 @@
         },
         "type": "object",
         "required": [
-          "conversation_id",
           "content"
         ],
         "title": "SendMessageDataOut"
@@ -5022,6 +6655,42 @@
         ],
         "title": "ShareEntryOut"
       },
+      "SharePreferencesOut": {
+        "properties": {
+          "quiet_hours_enabled": {
+            "type": "boolean",
+            "title": "Quiet Hours Enabled"
+          },
+          "quiet_start_hour": {
+            "type": "integer",
+            "title": "Quiet Start Hour"
+          },
+          "quiet_end_hour": {
+            "type": "integer",
+            "title": "Quiet End Hour"
+          },
+          "muted_characters": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Muted Characters"
+          },
+          "adaptive_backoff_enabled": {
+            "type": "boolean",
+            "title": "Adaptive Backoff Enabled"
+          }
+        },
+        "type": "object",
+        "required": [
+          "quiet_hours_enabled",
+          "quiet_start_hour",
+          "quiet_end_hour",
+          "muted_characters",
+          "adaptive_backoff_enabled"
+        ],
+        "title": "SharePreferencesOut"
+      },
       "SharesListOut": {
         "properties": {
           "data": {
@@ -5098,6 +6767,28 @@
           "total"
         ],
         "title": "SnapshotsListOut"
+      },
+      "SpeakRequest": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "format": {
+            "type": "string",
+            "pattern": "^(mp3|opus|wav|aac|flac)$",
+            "title": "Format",
+            "default": "mp3"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "SpeakRequest",
+        "description": "角色语音合成请求。"
       },
       "StateHistoryOut": {
         "properties": {
@@ -5222,16 +6913,20 @@
             "title": "Action Id"
           },
           "updated_at": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Updated At"
           }
         },
         "type": "object",
-        "required": [
-          "updated_at"
-        ],
         "title": "StateHistoryPointOut",
-        "description": "状态历史点（与端点实际返回对齐：时间戳字段为 updated_at）"
+        "description": "状态历史点（时间戳字段为 updated_at）"
       },
       "ToolInvokeOut": {
         "properties": {
@@ -5274,6 +6969,197 @@
           "total"
         ],
         "title": "ToolsListOut"
+      },
+      "TownBulletinCreatedOut": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/TownBulletinEntryOut"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "TownBulletinCreatedOut"
+      },
+      "TownBulletinEntryOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "author": {
+            "type": "string",
+            "title": "Author"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "author",
+          "title",
+          "content",
+          "created_at"
+        ],
+        "title": "TownBulletinEntryOut"
+      },
+      "TownBulletinListOut": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/TownBulletinEntryOut"
+            },
+            "type": "array",
+            "title": "Data"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "total"
+        ],
+        "title": "TownBulletinListOut"
+      },
+      "TownBulletinRequest": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Content"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "content"
+        ],
+        "title": "TownBulletinRequest",
+        "description": "人类远方笔友向小镇广场公告板张贴的话题/消息。"
+      },
+      "TownMapOut": {
+        "properties": {
+          "scenes": {
+            "items": {
+              "$ref": "#/components/schemas/MapSceneOut"
+            },
+            "type": "array",
+            "title": "Scenes"
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/MapEdgeOut"
+            },
+            "type": "array",
+            "title": "Edges"
+          },
+          "world": {
+            "$ref": "#/components/schemas/MapWorldSummaryOut"
+          },
+          "total_characters": {
+            "type": "integer",
+            "title": "Total Characters"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scenes",
+          "edges",
+          "world",
+          "total_characters"
+        ],
+        "title": "TownMapOut"
+      },
+      "TownReplayOut": {
+        "properties": {
+          "frames": {
+            "items": {
+              "$ref": "#/components/schemas/ReplayFrameOut"
+            },
+            "type": "array",
+            "title": "Frames"
+          },
+          "total_frames": {
+            "type": "integer",
+            "title": "Total Frames"
+          },
+          "hours": {
+            "type": "integer",
+            "title": "Hours"
+          },
+          "bucket_minutes": {
+            "type": "integer",
+            "title": "Bucket Minutes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "frames",
+          "total_frames",
+          "hours",
+          "bucket_minutes"
+        ],
+        "title": "TownReplayOut"
+      },
+      "UserSharePreferences": {
+        "properties": {
+          "quiet_hours_enabled": {
+            "type": "boolean",
+            "title": "Quiet Hours Enabled",
+            "default": false
+          },
+          "quiet_start_hour": {
+            "type": "integer",
+            "maximum": 23.0,
+            "minimum": 0.0,
+            "title": "Quiet Start Hour",
+            "default": 23
+          },
+          "quiet_end_hour": {
+            "type": "integer",
+            "maximum": 23.0,
+            "minimum": 0.0,
+            "title": "Quiet End Hour",
+            "default": 8
+          },
+          "muted_characters": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Muted Characters"
+          },
+          "adaptive_backoff_enabled": {
+            "type": "boolean",
+            "title": "Adaptive Backoff Enabled",
+            "default": true
+          }
+        },
+        "type": "object",
+        "title": "UserSharePreferences",
+        "description": "用户侧主动分享防打扰偏好。"
       },
       "ValidationError": {
         "properties": {
@@ -5347,6 +7233,10 @@
                 "type": "object"
               },
               {
+                "items": {},
+                "type": "array"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -5383,6 +7273,10 @@
               {
                 "additionalProperties": true,
                 "type": "object"
+              },
+              {
+                "items": {},
+                "type": "array"
               },
               {
                 "type": "null"

@@ -173,21 +173,9 @@ class RelationGraph:
 
         # 记录关系类型变化
         if new_type_ab != old_type_ab:
-            logger.info(
-                "关系升级: %s -> %s: %s -> %s",
-                char_a,
-                char_b,
-                old_type_ab,
-                new_type_ab,
-            )
+            logger.info(f"关系升级: {char_a} -> {char_b}: {old_type_ab} -> {new_type_ab}")
         if new_type_ba != old_type_ba:
-            logger.info(
-                "关系升级: %s -> %s: %s -> %s",
-                char_b,
-                char_a,
-                old_type_ba,
-                new_type_ba,
-            )
+            logger.info(f"关系升级: {char_b} -> {char_a}: {old_type_ba} -> {new_type_ba}")
 
         return (
             self._to_snapshot(rel_ab),

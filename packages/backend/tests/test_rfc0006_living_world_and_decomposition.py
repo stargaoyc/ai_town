@@ -328,11 +328,13 @@ class TestMemoryConfidenceAndKeepsakeExport:
         async def _fake_session() -> Any:
             yield _FakeSession()
 
+        from src.db.session import db
+
         monkeypatch.setattr(memory_api, "CharacterRepository", _FakeCharRepo)
         monkeypatch.setattr(memory_api, "ConversationRepository", _FakeConvRepo)
         monkeypatch.setattr(memory_api, "MessageRepository", _FakeMsgRepo)
         monkeypatch.setattr(memory_api, "_get_person_memory_service", lambda: _FakePMService())
-        monkeypatch.setattr(memory_api.db, "session", _fake_session)
+        monkeypatch.setattr(db, "session", _fake_session)
 
         json_res = await export_character_keepsake(
             character_id=str(char_id),

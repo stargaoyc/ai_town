@@ -147,10 +147,15 @@ export const api = {
       body: JSON.stringify({ character_id: characterId, item_id: itemId, note }),
     }),
   moveCharacter: (characterId: string, toScene: string) =>
-    request<{ success: boolean; from: string; to: string; duration_minutes: number; path: string[] }>(
-      `/characters/${characterId}/move?to_scene=${encodeURIComponent(toScene)}`,
-      { method: "POST" },
-    ),
+    request<{
+      success: boolean;
+      from: string;
+      to: string;
+      duration_minutes: number;
+      path: string[];
+    }>(`/characters/${characterId}/move?to_scene=${encodeURIComponent(toScene)}`, {
+      method: "POST",
+    }),
 
   // ===== 扩展 API（新功能） =====
 
@@ -423,7 +428,10 @@ export const api = {
       { method: "POST" },
     );
   },
-  exportCharacterKeepsakeMarkdown: async (characterId: string, userId?: string): Promise<string> => {
+  exportCharacterKeepsakeMarkdown: async (
+    characterId: string,
+    userId?: string,
+  ): Promise<string> => {
     const headers: Record<string, string> = {};
     const token = getToken();
     if (token) headers["Authorization"] = `Bearer ${token}`;

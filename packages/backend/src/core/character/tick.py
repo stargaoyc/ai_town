@@ -92,7 +92,11 @@ logger = get_logger(__name__)
 
 # Re-export 保持既有导入路径与测试 monkeypatch 目标兼容
 __all__ = [
+    "ActionRepository",
+    "CharacterRepository",
     "CharacterTickEngine",
+    "EpisodeService",
+    "MemoryRepository",
     "RelationGraph",
     "ToolRegistry",
     "_ACTIVITY_LABELS",
@@ -103,6 +107,7 @@ __all__ = [
     "_clamp_dynamic_duration",
     "_resolve_action_id",
     "_schema_example",
+    "get_schedule_system",
 ]
 
 

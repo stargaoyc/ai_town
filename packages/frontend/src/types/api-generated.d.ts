@@ -13,32 +13,44 @@ export interface paths {
         };
         /**
          * List Notifications
-         * @description 获取通知列表
-         *
-         *     Args:
-         *         limit: 返回数量（最大 200）
-         *         unread_only: 仅返回未读通知
-         *
-         *     Returns:
-         *         通知列表（按时间倒序，最新的在前）
+         * @description 按时间倒序获取当前用户通知列表。
          */
         get: operations["list_notifications_api_v1_notifications_get"];
         put?: never;
         /**
          * Create Notification
-         * @description 手动创建通知（前端"模拟通知"按钮调用）
-         *
-         *     Body:
-         *         type: 通知类型 (share/system/character/qq)
-         *         title: 标题
-         *         content: 内容
+         * @description 创建一条用户通知。
          */
         post: operations["create_notification_api_v1_notifications_post"];
         /**
          * Clear All Notifications
-         * @description 清除所有通知
+         * @description 清除当前用户所有通知。
          */
         delete: operations["clear_all_notifications_api_v1_notifications_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Share Preferences
+         * @description 获取当前用户的主动分享免打扰与静音偏好。
+         */
+        get: operations["get_share_preferences_api_v1_notifications_preferences_get"];
+        /**
+         * Update Share Preferences
+         * @description 更新当前用户的主动分享免打扰时段、按角色静音名单与自适应退避开关。
+         */
+        put: operations["update_share_preferences_api_v1_notifications_preferences_put"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -54,7 +66,7 @@ export interface paths {
         get?: never;
         /**
          * Mark Notification Read
-         * @description 标记单条通知为已读
+         * @description 按通知 ID 幂等标记已读。
          */
         put: operations["mark_notification_read_api_v1_notifications__notif_id__read_put"];
         post?: never;
@@ -74,7 +86,7 @@ export interface paths {
         get?: never;
         /**
          * Mark All Notifications Read
-         * @description 标记所有通知为已读
+         * @description 批量标记当前用户所有通知为已读。
          */
         put: operations["mark_all_notifications_read_api_v1_notifications_read_all_put"];
         post?: never;
@@ -96,7 +108,7 @@ export interface paths {
         post?: never;
         /**
          * Delete Notification
-         * @description 删除单条通知
+         * @description 按通知 ID 删除单条通知。
          */
         delete: operations["delete_notification_api_v1_notifications__notif_id__delete"];
         options?: never;
@@ -158,10 +170,7 @@ export interface paths {
         };
         /**
          * Get Tool Server Detail
-         * @description 获取单个命名空间详情
-         *
-         *     Args:
-         *         server_name: 命名空间名称（如 "shop"）
+         * @description 获取单个命名空间详情。
          */
         get: operations["get_tool_server_detail_api_v1_tools_servers__server_name__get"];
         put?: never;
@@ -322,6 +331,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/characters/{character_id}/person-memory/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Person Memory Entries
+         * @description 查看角色对自己当前仍生效的逐条记忆事实（仅本人或 admin/operator）。
+         */
+        get: operations["list_person_memory_entries_api_v1_characters__character_id__person_memory_entries_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/characters/{character_id}/person-memory/entries/{entry_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Forget Person Memory Entry
+         * @description 让角色“忘掉”某条关于自己的记忆事实（双时态软失效，仅本人或 admin/operator）。
+         */
+        delete: operations["forget_person_memory_entry_api_v1_characters__character_id__person_memory_entries__entry_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/characters/{character_id}/person-memory/entries/{entry_id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Person Memory Entry
+         * @description 将某条待确认事实提升为高可信 `user_confirmed`（仅本人或 admin/operator）。
+         */
+        post: operations["confirm_person_memory_entry_api_v1_characters__character_id__person_memory_entries__entry_id__confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/characters/{character_id}/keepsake": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Character Keepsake
+         * @description 导出当前用户与指定角色的「回忆纪念册」（长期印象 + 有效事实 + 礼物 + 对话摘录）。
+         */
+        get: operations["export_character_keepsake_api_v1_characters__character_id__keepsake_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/characters/{character_id}/person-memory/list": {
         parameters: {
             query?: never;
@@ -380,10 +469,7 @@ export interface paths {
         };
         /**
          * Health
-         * @description 健康检查
-         *
-         *     返回服务状态、各模块运行状态、World Tick ID。
-         *     必须模块失败时 status 为 "degraded"。
+         * @description 健康检查：兼容单进程与 API-only / Worker 拆分部署模式。
          */
         get: operations["health_health_get"];
         put?: never;
@@ -637,12 +723,7 @@ export interface paths {
         put?: never;
         /**
          * Move Character
-         * @description 角色移动到指定场景
-         *
-         *     Args:
-         *         character_id: 角色 ID
-         *         to_scene: 目标场景 ID
-         *         hour: 当前小时（用于开放判断），默认从世界状态获取
+         * @description 管理员/运维手动移动角色：先持锁并提交 PG 事务，再更新 Redis 位置与场景占用。
          */
         post: operations["move_character_api_v1_characters__character_id__move_post"];
         delete?: never;
@@ -750,7 +831,7 @@ export interface paths {
         put?: never;
         /**
          * Record Interaction
-         * @description 记录角色间互动（更新关系）
+         * @description 记录角色间互动并更新关系（需 admin/operator 权限）。
          */
         post: operations["record_interaction_api_v1_characters__character_id__relations__target_id__interact_post"];
         delete?: never;
@@ -953,9 +1034,29 @@ export interface paths {
         };
         /**
          * List Scenes
-         * @description 获取所有场景列表
+         * @description 获取所有场景及其当前拥挤度与在场角色列表。
          */
         get: operations["list_scenes_api_v1_town_scenes_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/town/map": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Town Map
+         * @description 获取可交互 2D 小镇地图实时快照（12 场景状态 + 连通道路 + 全部活跃角色位置与动作）。
+         */
+        get: operations["get_town_map_api_v1_town_map_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -973,11 +1074,75 @@ export interface paths {
         };
         /**
          * Get Scene Detail
-         * @description 获取场景详情（含实时状态）
+         * @description 获取单个场景详情（含实时拥挤度与在场角色）。
          */
         get: operations["get_scene_detail_api_v1_town_scenes__scene_id__get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/town/replay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Town Replay
+         * @description 2D 小镇时间轴回放接口：按时间桶降采样返回过去 N 小时的角色轨迹与天气事件帧。
+         */
+        get: operations["get_town_replay_api_v1_town_replay_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/town/bulletin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Town Bulletin
+         * @description 获取小镇广场公告板近期条目。
+         */
+        get: operations["list_town_bulletin_api_v1_town_bulletin_get"];
+        put?: never;
+        /**
+         * Post Town Bulletin
+         * @description 向小镇中央广场公告板张贴一条话题/公告，居民在后续决策与对话中会自然看到并讨论。
+         */
+        post: operations["post_town_bulletin_api_v1_town_bulletin_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/town/gift-drop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Drop Gift To Character
+         * @description 向小镇指定角色邮寄一份远方礼物与寄语卡片，真实写入其背包、情绪向量与情景记忆。
+         */
+        post: operations["drop_gift_to_character_api_v1_town_gift_drop_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1014,6 +1179,31 @@ export interface paths {
          *         HTTPException: 403 当 JWT 用户的 user_id 与 token sub 不一致
          */
         post: operations["send_message_api_v1_messages_send_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/messages/send/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send Message Stream
+         * @description SSE Token 级流式发送消息接口（`text/event-stream`）。
+         *
+         *     事件协议：
+         *     - `event: delta` -> `data: {"delta": "..."}`
+         *     - `event: done`  -> `data: {"conversation_id", "message_id", "content", "tokens", "cost", "error"}`
+         *     - `event: error` -> `data: {"message": "..."}`
+         */
+        post: operations["send_message_stream_api_v1_messages_send_stream_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1086,15 +1276,7 @@ export interface paths {
         };
         /**
          * Get Message Stats
-         * @description 获取消息统计（token/cost 累计，供成本监控）
-         *
-         *     Args:
-         *         character_id: 可选，按角色过滤
-         *         start_date: 可选，起始日期（ISO 8601）
-         *         end_date: 可选，结束日期（ISO 8601）
-         *
-         *     Returns:
-         *         累计消息数、token 数与 cost（USD），含按角色/按日期分组
+         * @description 获取消息统计（支持按角色与日期范围过滤，需 admin/operator 权限）。
          */
         get: operations["get_message_stats_api_v1_messages_stats_get"];
         put?: never;
@@ -1142,10 +1324,7 @@ export interface paths {
         put?: never;
         /**
          * Force World Tick
-         * @description 强制触发 World Tick（管理接口）
-         *
-         *     Returns:
-         *         执行结果
+         * @description 强制触发 World Tick（支持单进程直接执行与拆分部署跨进程派发至 Worker Leader）。
          */
         post: operations["force_world_tick_api_v1_admin_world_tick_post"];
         delete?: never;
@@ -1165,17 +1344,7 @@ export interface paths {
         put?: never;
         /**
          * Reset World Time
-         * @description 重置世界虚拟时间（管理接口）
-         *
-         *     清除 Redis 中的旧时间状态，让时间演化器在下次 Tick 时重新初始化。
-         *     用于修复初始时间设置错误或需要重置世界时间的场景。
-         *
-         *     Args:
-         *         new_time: 可选，ISO 格式的新初始时间（如 "2026-07-13T08:00:00"）。
-         *                   留空则使用当前现实日期的 08:00 或环境变量配置。
-         *
-         *     Returns:
-         *         重置结果
+         * @description 重置世界虚拟时间（支持单进程直接执行与拆分部署跨进程派发至 Worker Leader）。
          */
         post: operations["reset_world_time_api_v1_admin_world_reset_time_post"];
         delete?: never;
@@ -1435,10 +1604,7 @@ export interface paths {
         };
         /**
          * Metrics Prometheus
-         * @description Prometheus 文本格式指标（管理端专用）
-         *
-         *     公网 /metrics 已被 nginx 刻意 404（防止指标泄露，见部署加固 M11）；
-         *     前端监控面板经此 RBAC 保护端点获取同一份数据。
+         * @description Prometheus 文本格式指标（受 Admin RBAC 保护，公网 /metrics 已由 Nginx 屏蔽）。
          */
         get: operations["metrics_prometheus_api_v1_admin_metrics_prometheus_get"];
         put?: never;
@@ -1458,17 +1624,7 @@ export interface paths {
         };
         /**
          * Get Detailed Metrics
-         * @description 获取详细的系统指标（解析 Prometheus 格式，返回结构化数据）
-         *
-         *     返回比 /metrics/ 端点更易消费的 JSON 结构，包含：
-         *     - 世界引擎指标（Tick 总数/耗时/错误/当前 ID）
-         *     - 角色引擎指标（Tick 总数/耗时/错误，按角色分组）
-         *     - Action 指标（执行次数/耗时，按 action_id 分组）
-         *     - LLM 指标（调用次数/Token/费用，按 model 分组）
-         *     - 消息指标（处理次数/耗时）
-         *     - 数据库指标（查询耗时分布）
-         *     - 系统状态（活跃角色数/Redis 状态）
-         *     - HTTP 请求指标（请求数/耗时，按 path 分组）
+         * @description 解析 Prometheus 指标为结构化 JSON（按 sample.name 精确匹配并跳过 _created 序列）。
          */
         get: operations["get_detailed_metrics_api_v1_admin_metrics_detail_get"];
         put?: never;
@@ -1541,6 +1697,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/.well-known/agent.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Town Agent Card
+         * @description A2A 标准服务发现端点：暴露 AI Town 能力矩阵与活跃角色技能目录。
+         */
+        get: operations["get_town_agent_card__well_known_agent_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/characters/{character_id}/agent-card": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Character Agent Card
+         * @description 获取单个角色的标准化 A2A Agent Card。
+         */
+        get: operations["get_character_agent_card_api_v1_characters__character_id__agent_card_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/voice/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Voice Status
+         * @description 查询可插拔 TTS 适配器配置与可用状态。
+         */
+        get: operations["get_voice_status_api_v1_voice_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/characters/{character_id}/speak": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Speak As Character
+         * @description 使用角色卡配置的 voice_preset 将文本合成为音频流（需启用 TTS_PROVIDER）。
+         */
+        post: operations["speak_as_character_api_v1_characters__character_id__speak_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1555,8 +1791,24 @@ export interface components {
             description?: string | null;
             /** Category */
             category?: string | null;
+            /** Scene */
+            scene?: string | null;
             /** Duration Minutes */
             duration_minutes?: number | null;
+            /** Allow Dynamic Duration */
+            allow_dynamic_duration?: boolean | null;
+            /** Energy Cost */
+            energy_cost?: number | null;
+            /** Satiety Cost */
+            satiety_cost?: number | null;
+            /** Social Cost */
+            social_cost?: number | null;
+            /** Money Cost */
+            money_cost?: number | null;
+            /** Money Gain */
+            money_gain?: number | null;
+            /** Phone Battery Cost */
+            phone_battery_cost?: number | null;
         };
         /** ActionDefsListOut */
         ActionDefsListOut: {
@@ -1639,6 +1891,33 @@ export interface components {
             character_id: string;
             /** User Id */
             user_id: string;
+            /**
+             * Platform
+             * @default web
+             */
+            platform: string;
+            /**
+             * Content
+             * @default
+             */
+            content: string;
+        };
+        /** Body_send_message_stream_api_v1_messages_send_stream_post */
+        Body_send_message_stream_api_v1_messages_send_stream_post: {
+            /** Character Id */
+            character_id: string;
+            /** User Id */
+            user_id: string;
+            /**
+             * Platform
+             * @default web
+             */
+            platform: string;
+            /**
+             * Content
+             * @default
+             */
+            content: string;
         };
         /** CharacterDetail */
         CharacterDetail: {
@@ -1723,7 +2002,9 @@ export interface components {
             /** Platform */
             platform: string;
             /** Last Message At */
-            last_message_at: string;
+            last_message_at?: string | null;
+            /** Created At */
+            created_at?: string | null;
         };
         /** ConversationsListOut */
         ConversationsListOut: {
@@ -1778,6 +2059,38 @@ export interface components {
         FlexibleOut: {
             [key: string]: unknown;
         };
+        /** GiftDropOut */
+        GiftDropOut: {
+            /** Success */
+            success: boolean;
+            /** Character Id */
+            character_id: string;
+            /** Character Name */
+            character_name: string;
+            /** Item Id */
+            item_id: string;
+            /** Item Name */
+            item_name: string;
+            /** New Mood */
+            new_mood: string;
+            /** Memory Recorded */
+            memory_recorded: boolean;
+        };
+        /**
+         * GiftDropRequest
+         * @description 人类远方笔友向小镇指定角色邮寄的礼物与祝福卡片。
+         */
+        GiftDropRequest: {
+            /** Character Id */
+            character_id: string;
+            /** Item Id */
+            item_id: string;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -1812,6 +2125,48 @@ export interface components {
              */
             degraded_reasons: string[];
         };
+        /** KeepsakeOut */
+        KeepsakeOut: {
+            /** Character Id */
+            character_id: string;
+            /** Character Name */
+            character_name: string;
+            /** Occupation */
+            occupation?: string | null;
+            /** User Id */
+            user_id: string;
+            /** Generated At */
+            generated_at: string;
+            /**
+             * Evolved Traits
+             * @default []
+             */
+            evolved_traits: string[];
+            /**
+             * Profile Summary
+             * @default
+             */
+            profile_summary: string;
+            /**
+             * Facts
+             * @default []
+             */
+            facts: components["schemas"]["PersonMemoryEntryOut"][];
+            /**
+             * Gifts
+             * @default []
+             */
+            gifts: string[];
+            /**
+             * Recent Messages
+             * @default []
+             */
+            recent_messages: {
+                [key: string]: unknown;
+            }[];
+            /** Markdown */
+            markdown: string;
+        };
         /**
          * LogEntryOut
          * @description 日志条目（structlog 键值对不定长，透传保留）
@@ -1832,6 +2187,8 @@ export interface components {
             token: string;
             /** User Id */
             user_id: string;
+            /** Expires In */
+            expires_in?: number | null;
         };
         /** LogsListOut */
         LogsListOut: {
@@ -1841,6 +2198,78 @@ export interface components {
             total: number;
             /** Source */
             source: string;
+        };
+        /** MapCharacterOut */
+        MapCharacterOut: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Occupation */
+            occupation?: string | null;
+            /** Location */
+            location: string;
+            /** Mood */
+            mood?: string | null;
+            /** Mood Valence */
+            mood_valence?: number | null;
+            /** Mood Arousal */
+            mood_arousal?: number | null;
+            /** Stamina */
+            stamina: number;
+            /** Satiety */
+            satiety: number;
+            /** Current Action Id */
+            current_action_id?: string | null;
+            /** Current Action Name */
+            current_action_name?: string | null;
+        };
+        /** MapEdgeOut */
+        MapEdgeOut: {
+            /** Source */
+            source: string;
+            /** Target */
+            target: string;
+            /** Minutes */
+            minutes: number;
+        };
+        /** MapSceneOut */
+        MapSceneOut: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Description */
+            description?: string | null;
+            /** Type */
+            type: string;
+            /** Open Hours */
+            open_hours: number[];
+            /** Capacity */
+            capacity: number;
+            /** Activities */
+            activities: string[];
+            /** Workday Only */
+            workday_only: boolean;
+            /** Is Open */
+            is_open: boolean;
+            /** Crowdedness */
+            crowdedness: number;
+            /** Characters */
+            characters: components["schemas"]["MapCharacterOut"][];
+        };
+        /** MapWorldSummaryOut */
+        MapWorldSummaryOut: {
+            /** Tick Id */
+            tick_id: number;
+            /** World Time */
+            world_time: string;
+            /** Weather */
+            weather: string;
+            /** Temperature */
+            temperature?: number | null;
+            /** Day Phase */
+            day_phase?: string | null;
         };
         /**
          * MemoriesListOut
@@ -1868,6 +2297,11 @@ export interface components {
             data: components["schemas"]["MessageOut"][];
             /** Total */
             total: number;
+            /**
+             * Has More
+             * @default false
+             */
+            has_more: boolean;
         };
         /** MessageOut */
         MessageOut: {
@@ -1955,6 +2389,8 @@ export interface components {
             data: components["schemas"]["NearbyCharacterOut"][];
             /** Total */
             total: number;
+            /** Location */
+            location?: string | null;
         };
         /** NotificationCreatedOut */
         NotificationCreatedOut: {
@@ -2029,6 +2465,47 @@ export interface components {
             data: components["schemas"]["PersonMemoryRecordOut"][];
             /** Total */
             total: number;
+        };
+        /** PersonMemoryEntriesListOut */
+        PersonMemoryEntriesListOut: {
+            /** Data */
+            data: components["schemas"]["PersonMemoryEntryOut"][];
+            /** Total */
+            total: number;
+        };
+        /** PersonMemoryEntryConfirmedOut */
+        PersonMemoryEntryConfirmedOut: {
+            /** Success */
+            success: boolean;
+            /** Entry Id */
+            entry_id: string;
+            /** Trust Level */
+            trust_level: string;
+        };
+        /** PersonMemoryEntryForgottenOut */
+        PersonMemoryEntryForgottenOut: {
+            /** Success */
+            success: boolean;
+            /** Entry Id */
+            entry_id: string;
+        };
+        /** PersonMemoryEntryOut */
+        PersonMemoryEntryOut: {
+            /** Id */
+            id: string;
+            /** Content */
+            content: string;
+            /** Platform */
+            platform: string;
+            /**
+             * Trust Level
+             * @default user_claimed
+             */
+            trust_level: string;
+            /** Valid From */
+            valid_from?: string | null;
+            /** Created At */
+            created_at?: string | null;
         };
         /** PersonMemoryGetOut */
         PersonMemoryGetOut: {
@@ -2116,6 +2593,10 @@ export interface components {
             strength: number;
             /** Relationship Type */
             relationship_type: string;
+            /** Last Interaction At */
+            last_interaction_at?: string | null;
+            /** Notes */
+            notes?: string | null;
         };
         /** RelationsOut */
         RelationsOut: {
@@ -2123,6 +2604,41 @@ export interface components {
             data: components["schemas"]["RelationOut"][];
             /** Total */
             total: number;
+        };
+        /** ReplayCharacterOut */
+        ReplayCharacterOut: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Occupation */
+            occupation?: string | null;
+            /** Location */
+            location: string;
+            /** Mood */
+            mood?: string | null;
+            /** Stamina */
+            stamina: number;
+            /** Satiety */
+            satiety: number;
+            /** Action Id */
+            action_id?: string | null;
+        };
+        /** ReplayFrameOut */
+        ReplayFrameOut: {
+            /** Timestamp */
+            timestamp: string;
+            /** Label */
+            label: string;
+            /** Weather */
+            weather: string;
+            /**
+             * Events
+             * @default []
+             */
+            events: string[];
+            /** Characters */
+            characters: components["schemas"]["ReplayCharacterOut"][];
         };
         /** SceneOut */
         SceneOut: {
@@ -2134,8 +2650,14 @@ export interface components {
             description?: string | null;
             /** Type */
             type?: string | null;
+            /** Open Hours */
+            open_hours?: number[] | null;
             /** Capacity */
             capacity?: number | null;
+            /** Activities */
+            activities?: string[] | null;
+            /** Workday Only */
+            workday_only?: boolean | null;
             /** Crowdedness */
             crowdedness?: number | null;
             /** Characters Present */
@@ -2165,6 +2687,14 @@ export interface components {
             character_id: string;
             /** Schedule Type */
             schedule_type: string;
+            /** Hour */
+            hour?: number | null;
+            /** Activity Level */
+            activity_level?: string | null;
+            /** Is Sleeping */
+            is_sleeping?: boolean | null;
+            /** Stamina Regen Rate */
+            stamina_regen_rate?: number | null;
             /**
              * Blocks
              * @default []
@@ -2174,7 +2704,7 @@ export interface components {
         /** SendMessageDataOut */
         SendMessageDataOut: {
             /** Conversation Id */
-            conversation_id: string;
+            conversation_id?: string | null;
             /** Message Id */
             message_id?: string | null;
             /** Content */
@@ -2251,6 +2781,19 @@ export interface components {
             /** Created At */
             created_at: string;
         };
+        /** SharePreferencesOut */
+        SharePreferencesOut: {
+            /** Quiet Hours Enabled */
+            quiet_hours_enabled: boolean;
+            /** Quiet Start Hour */
+            quiet_start_hour: number;
+            /** Quiet End Hour */
+            quiet_end_hour: number;
+            /** Muted Characters */
+            muted_characters: string[];
+            /** Adaptive Backoff Enabled */
+            adaptive_backoff_enabled: boolean;
+        };
         /** SharesListOut */
         SharesListOut: {
             /** Data */
@@ -2278,6 +2821,19 @@ export interface components {
             /** Total */
             total: number;
         };
+        /**
+         * SpeakRequest
+         * @description 角色语音合成请求。
+         */
+        SpeakRequest: {
+            /** Text */
+            text: string;
+            /**
+             * Format
+             * @default mp3
+             */
+            format: string;
+        };
         /** StateHistoryOut */
         StateHistoryOut: {
             /** Data */
@@ -2289,7 +2845,7 @@ export interface components {
         };
         /**
          * StateHistoryPointOut
-         * @description 状态历史点（与端点实际返回对齐：时间戳字段为 updated_at）
+         * @description 状态历史点（时间戳字段为 updated_at）
          */
         StateHistoryPointOut: {
             /** Location */
@@ -2309,7 +2865,7 @@ export interface components {
             /** Action Id */
             action_id?: string | null;
             /** Updated At */
-            updated_at: string;
+            updated_at?: string | null;
         };
         /**
          * ToolInvokeOut
@@ -2331,6 +2887,89 @@ export interface components {
             }[];
             /** Total */
             total: number;
+        };
+        /** TownBulletinCreatedOut */
+        TownBulletinCreatedOut: {
+            data: components["schemas"]["TownBulletinEntryOut"];
+        };
+        /** TownBulletinEntryOut */
+        TownBulletinEntryOut: {
+            /** Id */
+            id: string;
+            /** Author */
+            author: string;
+            /** Title */
+            title: string;
+            /** Content */
+            content: string;
+            /** Created At */
+            created_at: string;
+        };
+        /** TownBulletinListOut */
+        TownBulletinListOut: {
+            /** Data */
+            data: components["schemas"]["TownBulletinEntryOut"][];
+            /** Total */
+            total: number;
+        };
+        /**
+         * TownBulletinRequest
+         * @description 人类远方笔友向小镇广场公告板张贴的话题/消息。
+         */
+        TownBulletinRequest: {
+            /** Title */
+            title: string;
+            /** Content */
+            content: string;
+        };
+        /** TownMapOut */
+        TownMapOut: {
+            /** Scenes */
+            scenes: components["schemas"]["MapSceneOut"][];
+            /** Edges */
+            edges: components["schemas"]["MapEdgeOut"][];
+            world: components["schemas"]["MapWorldSummaryOut"];
+            /** Total Characters */
+            total_characters: number;
+        };
+        /** TownReplayOut */
+        TownReplayOut: {
+            /** Frames */
+            frames: components["schemas"]["ReplayFrameOut"][];
+            /** Total Frames */
+            total_frames: number;
+            /** Hours */
+            hours: number;
+            /** Bucket Minutes */
+            bucket_minutes: number;
+        };
+        /**
+         * UserSharePreferences
+         * @description 用户侧主动分享防打扰偏好。
+         */
+        UserSharePreferences: {
+            /**
+             * Quiet Hours Enabled
+             * @default false
+             */
+            quiet_hours_enabled: boolean;
+            /**
+             * Quiet Start Hour
+             * @default 23
+             */
+            quiet_start_hour: number;
+            /**
+             * Quiet End Hour
+             * @default 8
+             */
+            quiet_end_hour: number;
+            /** Muted Characters */
+            muted_characters?: string[];
+            /**
+             * Adaptive Backoff Enabled
+             * @default true
+             */
+            adaptive_backoff_enabled: boolean;
         };
         /** ValidationError */
         ValidationError: {
@@ -2358,7 +2997,7 @@ export interface components {
             /** Payload */
             payload?: {
                 [key: string]: unknown;
-            } | null;
+            } | unknown[] | null;
             /** Created At */
             created_at?: string | null;
         };
@@ -2369,7 +3008,7 @@ export interface components {
             /** Payload */
             payload?: {
                 [key: string]: unknown;
-            } | null;
+            } | unknown[] | null;
             /** Created At */
             created_at: string;
         };
@@ -2525,6 +3164,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NotificationsClearedOut"];
+                };
+            };
+        };
+    };
+    get_share_preferences_api_v1_notifications_preferences_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharePreferencesOut"];
+                };
+            };
+        };
+    };
+    update_share_preferences_api_v1_notifications_preferences_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserSharePreferences"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharePreferencesOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -2867,6 +3559,148 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PersonMemoryGetOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_person_memory_entries_api_v1_characters__character_id__person_memory_entries_get: {
+        parameters: {
+            query?: {
+                /** @description 用户标识（缺省为当前登录用户） */
+                user_id?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                character_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonMemoryEntriesListOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    forget_person_memory_entry_api_v1_characters__character_id__person_memory_entries__entry_id__delete: {
+        parameters: {
+            query?: {
+                /** @description 用户标识（缺省为当前登录用户） */
+                user_id?: string | null;
+            };
+            header?: never;
+            path: {
+                character_id: string;
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonMemoryEntryForgottenOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_person_memory_entry_api_v1_characters__character_id__person_memory_entries__entry_id__confirm_post: {
+        parameters: {
+            query?: {
+                /** @description 用户标识（缺省为当前登录用户） */
+                user_id?: string | null;
+            };
+            header?: never;
+            path: {
+                character_id: string;
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonMemoryEntryConfirmedOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_character_keepsake_api_v1_characters__character_id__keepsake_get: {
+        parameters: {
+            query?: {
+                /** @description 返回格式：json 或 markdown 文件 */
+                format?: "json" | "markdown";
+                /** @description 用户标识（缺省为当前登录用户） */
+                user_id?: string | null;
+                message_limit?: number;
+            };
+            header?: never;
+            path: {
+                character_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KeepsakeOut"];
                 };
             };
             /** @description Validation Error */
@@ -3627,6 +4461,26 @@ export interface operations {
             };
         };
     };
+    get_town_map_api_v1_town_map_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TownMapOut"];
+                };
+            };
+        };
+    };
     get_scene_detail_api_v1_town_scenes__scene_id__get: {
         parameters: {
             query?: never;
@@ -3658,12 +4512,139 @@ export interface operations {
             };
         };
     };
-    send_message_api_v1_messages_send_post: {
+    get_town_replay_api_v1_town_replay_get: {
         parameters: {
             query?: {
-                platform?: string;
-                content?: string;
+                hours?: number;
+                bucket_minutes?: number;
+                max_frames?: number;
             };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TownReplayOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_town_bulletin_api_v1_town_bulletin_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TownBulletinListOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_town_bulletin_api_v1_town_bulletin_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TownBulletinRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TownBulletinCreatedOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    drop_gift_to_character_api_v1_town_gift_drop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GiftDropRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GiftDropOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    send_message_api_v1_messages_send_post: {
+        parameters: {
+            query?: never;
             header?: never;
             path?: never;
             cookie?: never;
@@ -3681,6 +4662,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SendMessageOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    send_message_stream_api_v1_messages_send_stream_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Body_send_message_stream_api_v1_messages_send_stream_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -4269,6 +5283,118 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FlexibleOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_town_agent_card__well_known_agent_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    get_character_agent_card_api_v1_characters__character_id__agent_card_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                character_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_voice_status_api_v1_voice_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    speak_as_character_api_v1_characters__character_id__speak_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                character_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpeakRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

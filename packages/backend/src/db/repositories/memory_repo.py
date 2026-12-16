@@ -429,16 +429,23 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
             return candidates[:top_k]
 
         semantic_rank = {id(row): rank for rank, row in enumerate(candidates, start=1)}
-        lexical_sorted = sorted(
-            candidates,
-            key=lambda r: cls._lexical_overlap(query_text, str(r.get("content", ""))),
+        lexical_scores = {
+            id(row): cls._lexical_overlap(query_text, str(row.get("content", ""))) for row in candidates
+        }
+        # 仅对存在真实词汇重叠的候选分配词汇倒排秩（零重叠条目不获得词汇加分）
+        lexical_hits = sorted(
+            (r for r in candidates if lexical_scores[id(r)] > 0.0),
+            key=lambda r: lexical_scores[id(r)],
             reverse=True,
         )
-        lexical_rank = {id(row): rank for rank, row in enumerate(lexical_sorted, start=1)}
+        lexical_rank = {id(row): rank for rank, row in enumerate(lexical_hits, start=1)}
 
         fused = sorted(
             candidates,
-            key=lambda r: 0.7 / (_RRF_K + semantic_rank[id(r)]) + 0.3 / (_RRF_K + lexical_rank[id(r)]),
+            key=lambda r: (
+                0.7 / (_RRF_K + semantic_rank[id(r)])
+                + (0.3 / (_RRF_K + lexical_rank[id(r)]) if id(r) in lexical_rank else 0.0)
+            ),
             reverse=True,
         )
         return fused[:top_k]

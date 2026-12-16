@@ -142,11 +142,13 @@ class JsonFieldStreamExtractor:
         return "".join(out)
 
 
-# 出站回复泄露过滤：剥离内部 UUID、字段名或残留 JSON 键
+# 出站回复泄露过滤：剥离内部 UUID、字段名、残留 JSON 键、AI 身份自曝与游戏化数值
 _OUTBOUND_LEAK_PATTERNS: tuple[tuple[str, str], ...] = (
     ("uuid", r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"),
     ("field_name", r"\b(user_id|character_id|action_id|tick_id|conversation_id|episode_id)\b"),
     ("json_key", r'["\u201c](?:response|emotion|action)["\u201d]\s*[:：]'),
+    ("persona_meta", r"(?:作为(?:一个|一名)?\s*)?(?:AI\s*(?:大?语言模型|助手|模型)|大?语言模型|人工智能模型)"),
+    ("stat_value", r"(?:精力|体力|饱腹度|社交精力|手机电量|好感度)(?:值|是|为|[:：])?\s*\d+\s*/\s*100"),
 )
 
 
@@ -561,13 +563,21 @@ class MessageService:
         # 预算归属绑定到用户，避免单用户高频对话挤占全局配额
         bind_cost_scope(character_id=str(character_id), user_id=user_id)
         try:
-            reply_text, tokens, cost, error = await self._generate_reply(
-                character=character,
-                context=context,
-                history=history,
-                user_message=content,
-                on_delta=on_delta,
-            )
+            if on_delta is not None:
+                reply_text, tokens, cost, error = await self._generate_reply(
+                    character=character,
+                    context=context,
+                    history=history,
+                    user_message=content,
+                    on_delta=on_delta,
+                )
+            else:
+                reply_text, tokens, cost, error = await self._generate_reply(
+                    character=character,
+                    context=context,
+                    history=history,
+                    user_message=content,
+                )
         finally:
             clear_cost_scope()
             clear_chat_context()
@@ -707,9 +717,14 @@ class MessageService:
                         live_location = decoded_loc
                 raw_stamina = cached_char.get("stamina")
                 if raw_stamina is not None:
-                    decoded_stamina = decode_state_value("stamina", raw_stamina)
-                    if isinstance(decoded_stamina, int) and not isinstance(decoded_stamina, bool):
-                        live_stamina = decoded_stamina
+                    stamina_text = (
+                        raw_stamina.decode("utf-8") if isinstance(raw_stamina, bytes | bytearray) else str(raw_stamina)
+                    ).strip()
+                    if stamina_text:
+                        try:
+                            live_stamina = int(float(stamina_text))
+                        except (ValueError, TypeError):
+                            logger.warning("state_decode_numeric_failed", key="stamina", raw=stamina_text[:200])
                 raw_mood = cached_char.get("mood")
                 if raw_mood is not None:
                     decoded_mood = decode_state_value("mood", raw_mood)
@@ -717,14 +732,24 @@ class MessageService:
                         live_mood = decoded_mood
                 raw_val = cached_char.get("mood_valence")
                 if raw_val is not None:
-                    decoded_val = decode_state_value("mood_valence", raw_val)
-                    if isinstance(decoded_val, int | float) and not isinstance(decoded_val, bool):
-                        live_valence = float(decoded_val)
+                    val_text = (
+                        raw_val.decode("utf-8") if isinstance(raw_val, bytes | bytearray) else str(raw_val)
+                    ).strip()
+                    if val_text:
+                        try:
+                            live_valence = float(val_text)
+                        except (ValueError, TypeError):
+                            logger.warning("state_decode_float_failed", key="mood_valence", raw=val_text[:200])
                 raw_aro = cached_char.get("mood_arousal")
                 if raw_aro is not None:
-                    decoded_aro = decode_state_value("mood_arousal", raw_aro)
-                    if isinstance(decoded_aro, int | float) and not isinstance(decoded_aro, bool):
-                        live_arousal = float(decoded_aro)
+                    aro_text = (
+                        raw_aro.decode("utf-8") if isinstance(raw_aro, bytes | bytearray) else str(raw_aro)
+                    ).strip()
+                    if aro_text:
+                        try:
+                            live_arousal = float(aro_text)
+                        except (ValueError, TypeError):
+                            logger.warning("state_decode_float_failed", key="mood_arousal", raw=aro_text[:200])
 
         mood_prompt_value = live_mood
         if live_valence is not None and live_arousal is not None:

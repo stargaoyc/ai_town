@@ -574,7 +574,9 @@ export function useForgetPersonMemoryEntry() {
       userId?: string;
     }) => api.forgetPersonMemoryEntry(characterId, entryId, userId),
     onSuccess: (_data, vars) => {
-      qc.invalidateQueries({ queryKey: queryKeys.personMemoryEntries(vars.characterId, vars.userId) });
+      qc.invalidateQueries({
+        queryKey: queryKeys.personMemoryEntries(vars.characterId, vars.userId),
+      });
       if (vars.userId) {
         qc.invalidateQueries({ queryKey: queryKeys.personMemory(vars.characterId, vars.userId) });
       }
@@ -595,7 +597,9 @@ export function useConfirmPersonMemoryEntry() {
       userId?: string;
     }) => api.confirmPersonMemoryEntry(characterId, entryId, userId),
     onSuccess: (_data, vars) => {
-      qc.invalidateQueries({ queryKey: queryKeys.personMemoryEntries(vars.characterId, vars.userId) });
+      qc.invalidateQueries({
+        queryKey: queryKeys.personMemoryEntries(vars.characterId, vars.userId),
+      });
     },
   });
 }

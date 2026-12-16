@@ -96,7 +96,7 @@ async def rehydrate_states(redis: Redis) -> None:
                             "tick_id": str(snapshot.tick_id),
                             "day_phase": day_phase,
                             "season": season,
-                        },  # type: ignore[arg-type]
+                        },
                     )
                     await pipe.execute()
             await redis.hset("world:state", mapping=mapping)  # type: ignore[arg-type]

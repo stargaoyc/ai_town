@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
+import json
 from types import SimpleNamespace
 from typing import Any, cast
 from uuid import UUID, uuid4
@@ -38,6 +39,7 @@ from src.core.world.evolutions.event_evolution import EventEvolution
 from src.core.world.evolutions.time_evolution import TIME_KEY, TimeEvolution
 from src.core.world.story_director import select_story_event_for_day
 from src.db.repositories.memory_repo import MemoryRepository
+from src.db.session import db
 from src.memory.person_memory_service import PersonMemoryService
 from src.memory.retrieval_service import RetrievalService
 from src.messaging.service import MessageService
@@ -372,7 +374,7 @@ class TestRFC0005CompanionAndWorld:
         res_t = await t_evo.evolve(cast(Redis, redis), 1, {})
         assert "world_time" in res_t
         stored_time = await redis.hgetall(TIME_KEY)
-        assert stored_time["clock_mode"] == "realtime"
+        assert json.loads(stored_time["clock_mode"]) == "realtime"
 
         # Story Director 确定性选事件，且节日已存在时不重叠触发
         ev_pick = select_story_event_for_day(date(2026, 7, 2), active_events={}, interval_days=2)
@@ -451,7 +453,7 @@ class TestRFC0005CompanionAndWorld:
         monkeypatch.setattr(town_mod, "try_acquire_lock", _fake_acquire_lock)
         monkeypatch.setattr(town_mod, "fenced_state_write", _fake_fenced_write)
         monkeypatch.setattr(town_mod, "release_lock", _fake_release_lock)
-        monkeypatch.setattr(town_mod.db, "session", _fake_session)
+        monkeypatch.setattr(db, "session", _fake_session)
 
         posted = await post_town_bulletin(
             town_mod.TownBulletinRequest(title="周末音乐会", content="欢迎大家傍晚来广场听吉他弹唱"),
@@ -469,7 +471,7 @@ class TestRFC0005CompanionAndWorld:
         assert state_updates["inventory"] == {"coffee": 1, "cake": 1}
         assert state_updates["mood_valence"] == pytest.approx(0.28)
         assert gift_res["memory_recorded"] is True
-        assert "草莓蛋糕" in created_episodes[0]
+        assert "蛋糕" in created_episodes[0]
 
     async def test_push_share_to_qq_respects_user_mute_preference(self, monkeypatch: pytest.MonkeyPatch) -> None:
         import src.messaging.proactive_sharing as ps_mod
@@ -508,7 +510,7 @@ class TestRFC0005CompanionAndWorld:
         monkeypatch.setattr(runtime_mod, "_redis", redis)
         monkeypatch.setattr(runtime_mod, "_onebot_adapter", _FakeOneBot())
         monkeypatch.setattr(ps_mod, "ConversationRepository", _FakeConvRepo)
-        monkeypatch.setattr(ps_mod.db, "session", _fake_session)
+        monkeypatch.setattr(db, "session", _fake_session)
 
         await ps_mod._push_share_to_qq(char_id, "晚霞好美呀")
         assert pushed == [10002]

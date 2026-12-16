@@ -119,7 +119,8 @@ class DomainEventSubscriber:
             return False
 
         # Outbox 中继封装在 payload 内，直发广播位于顶层，两种格式统一兼容
-        payload = envelope.get("payload") if isinstance(envelope.get("payload"), dict) else envelope
+        raw_payload = envelope.get("payload")
+        payload: dict[str, Any] = raw_payload if isinstance(raw_payload, dict) else envelope
         if payload.get("origin") == RUNTIME_INSTANCE_ID:
             return False
 

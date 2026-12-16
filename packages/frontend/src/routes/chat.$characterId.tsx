@@ -1,7 +1,21 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState, useRef, useEffect } from "react";
 import { motion } from "framer-motion";
-import { Send, Bot, User, ArrowLeft, MessageCircle, Volume2, Square, Loader2, Brain, Mic, MicOff, HeartHandshake, X } from "lucide-react";
+import {
+  Send,
+  Bot,
+  User,
+  ArrowLeft,
+  MessageCircle,
+  Volume2,
+  Square,
+  Loader2,
+  Brain,
+  Mic,
+  MicOff,
+  HeartHandshake,
+  X,
+} from "lucide-react";
 import { GlassCard, LoadingSpinner } from "@/components/ui";
 import { UserMemoryDrawer } from "@/components/chat/UserMemoryDrawer";
 import { useMessages, useSendMessage, useVoiceStatus } from "@/lib/queries";
@@ -31,13 +45,20 @@ function ChatPage() {
   const [wsPending, setWsPending] = useState(false);
   const [optimisticText, setOptimisticText] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [safetyNotice, setSafetyNotice] = useState<{ kind: "crisis" | "guard"; content: string } | null>(null);
+  const [safetyNotice, setSafetyNotice] = useState<{
+    kind: "crisis" | "guard";
+    content: string;
+  } | null>(null);
   const [memoryDrawerOpen, setMemoryDrawerOpen] = useState(false);
   const speech = useSpeechPlayer(characterId, (msg) => setErrorBanner(msg));
   const voiceInput = useVoiceInput((spoken) => {
     setInput((prev) => (prev ? `${prev} ${spoken}` : spoken));
   });
-  const handleReplyMeta = (content: string, messageId: string | null | undefined, error: string | null | undefined) => {
+  const handleReplyMeta = (
+    content: string,
+    messageId: string | null | undefined,
+    error: string | null | undefined,
+  ) => {
     if (error === "crisis_safety_routed") {
       setSafetyNotice({ kind: "crisis", content });
     } else if (error === "prompt_injection_blocked" || (!messageId && content)) {
@@ -79,7 +100,8 @@ function ChatPage() {
       sendMutation.mutate(
         { characterId, userId, content: text },
         {
-          onSuccess: (res) => handleReplyMeta(res.data.content, res.data.message_id, res.data.error),
+          onSuccess: (res) =>
+            handleReplyMeta(res.data.content, res.data.message_id, res.data.error),
           onError: (err) => setErrorBanner(err instanceof Error ? err.message : "发送失败"),
           onSettled: () => setOptimisticText(null),
         },
@@ -118,7 +140,11 @@ function ChatPage() {
         <div className="flex-1">
           <h1 className="text-lg font-semibold text-twilight-600">与角色对话</h1>
           <p className="text-xs text-twilight-400">
-            {wsStatus === "open" ? "实时连接" : wsStatus === "connecting" ? "连接中（支持 HTTP 发送）" : "离线（将通过 HTTP 发送）"}
+            {wsStatus === "open"
+              ? "实时连接"
+              : wsStatus === "connecting"
+                ? "连接中（支持 HTTP 发送）"
+                : "离线（将通过 HTTP 发送）"}
           </p>
         </div>
         <button
@@ -170,7 +196,9 @@ function ChatPage() {
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-start gap-2">
-              {safetyNotice.kind === "crisis" && <HeartHandshake className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />}
+              {safetyNotice.kind === "crisis" && (
+                <HeartHandshake className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              )}
               <div>{safetyNotice.content}</div>
             </div>
             <button
@@ -227,7 +255,9 @@ function ChatPage() {
                 </div>
                 <div className="flex items-center gap-2 mt-1 px-1">
                   <span className="text-[10px] text-twilight-300">
-                    {formatMessageTime(m as { created_at?: string | null; timestamp?: string | null })}
+                    {formatMessageTime(
+                      m as { created_at?: string | null; timestamp?: string | null },
+                    )}
                   </span>
                   {voiceStatus?.enabled && m.sender === "character" && (
                     <button

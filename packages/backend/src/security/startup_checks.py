@@ -52,7 +52,11 @@ def check_default_secrets() -> None:
         if settings.environment == "production":
             logger.error("insecure_default_secret_blocked", secret=label)
             raise RuntimeError(f"{label} must be changed from the default in production mode")
-        logger.warning("insecure_default_secret", secret=label)
+        logger.warning(
+            "insecure_default_secret",
+            secret=label,
+            message=f"{label} is using an insecure default value in development mode",
+        )
 
 
 def check_cors_origins() -> None:

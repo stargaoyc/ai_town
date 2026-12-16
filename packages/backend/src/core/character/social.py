@@ -295,7 +295,7 @@ class SocialMixin:
                         )
                         return None
                     transcript_lines.append(f"{speaker.name}: {line}")
-                    last_speaker_id = str(speaker.id)
+                    last_speaker_id = str(character_id if speaker is character else target_id)
                     logger.info(
                         "chat_with_turn_completed",
                         character_id=str(character_id),

@@ -690,9 +690,11 @@ class TestAuditClosureRegressions:
 
                 return _Pipe()
 
+        from src.db.session import db
+
         monkeypatch.setattr(town_mod, "get_scene_loader", lambda: loader)
         monkeypatch.setattr(town_mod, "get_redis", lambda: _FakeMapRedis())
-        monkeypatch.setattr(town_mod.db, "session", _fake_db_session)
+        monkeypatch.setattr(db, "session", _fake_db_session)
 
         payload = await town_mod.get_town_map()
         assert payload["total_characters"] == 1

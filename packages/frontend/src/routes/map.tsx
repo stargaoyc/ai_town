@@ -1,8 +1,24 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
-import { Clock, LayoutGrid, Map as MapIcon, RotateCcw, Search, Users, ZoomIn, ZoomOut } from "lucide-react";
-import { EmptyState, ErrorDisplay, GlassCard, PageHeader, ProgressBar, SkeletonList } from "@/components/ui";
+import {
+  Clock,
+  LayoutGrid,
+  Map as MapIcon,
+  RotateCcw,
+  Search,
+  Users,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import {
+  EmptyState,
+  ErrorDisplay,
+  GlassCard,
+  PageHeader,
+  ProgressBar,
+  SkeletonList,
+} from "@/components/ui";
 import { TownMapCanvas } from "@/components/map/TownMapCanvas";
 import { TownMapInspector } from "@/components/map/TownMapInspector";
 import { TownInterventionPanel } from "@/components/map/TownInterventionPanel";
@@ -73,13 +89,13 @@ function MapPage() {
       list.push({
         id: ch.id,
         name: ch.name,
-        occupation: ch.occupation,
+        occupation: ch.occupation ?? null,
         location: ch.location,
-        mood: ch.mood,
+        mood: ch.mood ?? null,
         stamina: ch.stamina,
         satiety: ch.satiety,
-        current_action_id: ch.action_id,
-        current_action_name: ch.action_id,
+        current_action_id: ch.action_id ?? null,
+        current_action_name: ch.action_id ?? null,
       });
       grouped.set(ch.location, list);
     }
@@ -140,7 +156,8 @@ function MapPage() {
     if (!queryLower) return null;
     const matched = new Set<string>();
     for (const s of displayScenes) {
-      const sceneHit = s.name.toLowerCase().includes(queryLower) || s.id.toLowerCase().includes(queryLower);
+      const sceneHit =
+        s.name.toLowerCase().includes(queryLower) || s.id.toLowerCase().includes(queryLower);
       const charHit = s.characters.some((c) => c.name.toLowerCase().includes(queryLower));
       if (sceneHit || charHit) matched.add(s.id);
     }
@@ -164,7 +181,8 @@ function MapPage() {
     if (!data) return [];
     return data.edges.filter((e) => {
       const isFocused =
-        activeFocusSceneId !== null && (e.source === activeFocusSceneId || e.target === activeFocusSceneId);
+        activeFocusSceneId !== null &&
+        (e.source === activeFocusSceneId || e.target === activeFocusSceneId);
       return isFocused || e.minutes <= 6;
     });
   }, [data, activeFocusSceneId]);
@@ -184,7 +202,9 @@ function MapPage() {
           setSelectedSceneId(res.to);
         },
         onError: (err) => {
-          toast.error(err instanceof Error ? err.message : "移动失败（可能需管理员权限或场景未开放）");
+          toast.error(
+            err instanceof Error ? err.message : "移动失败（可能需管理员权限或场景未开放）",
+          );
         },
       },
     );
@@ -251,7 +271,9 @@ function MapPage() {
           <span className="text-twilight-300">|</span>
           <span>
             {weatherMeta.emoji} {weatherMeta.label}
-            {!activeFrame && displayWorld.temperature != null ? ` · ${displayWorld.temperature}°C` : ""}
+            {!activeFrame && displayWorld.temperature != null
+              ? ` · ${displayWorld.temperature}°C`
+              : ""}
           </span>
           <span className="text-twilight-300">|</span>
           <span className="inline-flex items-center gap-1">
@@ -272,7 +294,9 @@ function MapPage() {
               >
                 <ZoomOut className="w-3.5 h-3.5" />
               </button>
-              <span className="w-10 text-center font-mono text-[11px]">{Math.round(zoom * 100)}%</span>
+              <span className="w-10 text-center font-mono text-[11px]">
+                {Math.round(zoom * 100)}%
+              </span>
               <button
                 type="button"
                 onClick={() => setZoom((z) => Math.min(1.45, +(z + 0.15).toFixed(2)))}
