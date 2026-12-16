@@ -120,9 +120,7 @@ class TestPgToRedisRepairTickLock:
         redis_now = await it_redis.hgetall(key)
         assert redis_now["location"] == "cafe"
 
-    async def test_repair_proceeds_and_releases_lock_when_free(
-        self, it_session: AsyncSession, it_redis: Redis
-    ) -> None:
+    async def test_repair_proceeds_and_releases_lock_when_free(self, it_session: AsyncSession, it_redis: Redis) -> None:
         state = await _make_character(it_session, location="park", stamina=80)
         key = f"char:{state.character_id}:state"
         await it_redis.hset(key, mapping=encode_state_mapping({"location": "cafe", "stamina": 80}))  # type: ignore[arg-type]

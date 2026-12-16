@@ -49,6 +49,13 @@ export function TownMapInspector({
                 {selectedCharacter.occupation ?? "小镇居民"} ·{" "}
                 {selectedCharacter.current_action_name ?? "自由活动中"}
               </div>
+              {selectedCharacter.mood_valence != null && selectedCharacter.mood_arousal != null && (
+                <div className="text-[11px] text-twilight-400 mt-0.5">
+                  心境效价 {selectedCharacter.mood_valence >= 0 ? "+" : ""}
+                  {selectedCharacter.mood_valence.toFixed(2)} · 唤醒度{" "}
+                  {Math.round(selectedCharacter.mood_arousal * 100)}%
+                </div>
+              )}
             </div>
           </div>
 

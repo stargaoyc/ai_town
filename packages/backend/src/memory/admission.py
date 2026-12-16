@@ -28,12 +28,29 @@ _DELIMITER_RE = re.compile(
 
 
 class TrustLevel(StrEnum):
-    """记忆来源可信度分级。"""
+    """记忆来源可信度分级（含用户侧置信度状态）。"""
 
     SYSTEM_VERIFIED = "system_verified"
     AGENT_OBSERVED = "agent_observed"
+    USER_CONFIRMED = "user_confirmed"
     USER_CLAIMED = "user_claimed"
+    USER_TENTATIVE = "user_tentative"
     GOSSIP_HEARSAY = "gossip_hearsay"
+
+
+# 情绪化/气话/推测性短语信号：首次出现标为 user_tentative，避免一时情绪覆盖稳定长期偏好
+_TENTATIVE_SIGNALS_RE = re.compile(
+    r"(再也不|讨厌死了|算了不想|以后都不|可能吧|大概吧|随便啦|气死了|烦死了)",
+    re.IGNORECASE,
+)
+
+
+def classify_user_fact_trust(fact: str, *, raw_user_message: str = "") -> str:
+    """判定单条用户事实的初始置信度分级（user_tentative vs user_claimed）。"""
+    sample = f"{fact} {raw_user_message}".strip()
+    if sample and _TENTATIVE_SIGNALS_RE.search(sample):
+        return TrustLevel.USER_TENTATIVE.value
+    return TrustLevel.USER_CLAIMED.value
 
 
 def infer_episode_trust_level(source_type: str) -> str:

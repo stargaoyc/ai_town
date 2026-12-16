@@ -420,9 +420,7 @@ class WorldEngine:
                         world_state["scenes"] = result["locations"]
                     if "active_events" in result and isinstance(result["active_events"], list):
                         world_state["events"] = {
-                            str(ev["id"]): ev
-                            for ev in result["active_events"]
-                            if isinstance(ev, dict) and ev.get("id")
+                            str(ev["id"]): ev for ev in result["active_events"] if isinstance(ev, dict) and ev.get("id")
                         }
 
                     logger.debug(

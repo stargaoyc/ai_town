@@ -84,7 +84,7 @@ def _build_character_card(base_url: str, char: Any, tts_enabled: bool) -> dict[s
     }
 
 
-@router.get("/.well-known/agent.json")
+@router.get("/.well-known/agent.json", dependencies=[Depends(rate_limit("agent_card", 60, 60))])
 async def get_town_agent_card(request: Request) -> dict[str, Any]:
     """A2A 标准服务发现端点：暴露 AI Town 能力矩阵与活跃角色技能目录。"""
     base_url = str(request.base_url).rstrip("/")
@@ -120,8 +120,7 @@ async def get_town_agent_card(request: Request) -> dict[str, Any]:
             {
                 "id": f"character:{c.id}",
                 "name": c.name,
-                "description": (c.occupation or "小镇居民")
-                + (f" — {(c.backstory or '')[:80]}" if c.backstory else ""),
+                "description": (c.occupation or "小镇居民") + (f" — {(c.backstory or '')[:80]}" if c.backstory else ""),
                 "tags": ["character", "companion"],
             }
             for c in characters[:30]

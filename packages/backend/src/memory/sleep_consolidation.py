@@ -57,6 +57,13 @@ class SleepConsolidationService:
         self.llm = llm
         self.prompts = prompts
 
+    async def _has_daily_slot(self, character_id: UUID, world_date: str) -> bool:
+        """O(1) 快速检查当日是否已完成整合，避免睡眠窗口内反复查询数据库。"""
+        if self.redis is None or not hasattr(self.redis, "exists"):
+            return False
+        key = _SLEEP_CONSOLIDATION_KEY.format(character_id=character_id, world_date=world_date)
+        return bool(await self.redis.exists(key))
+
     async def _claim_daily_slot(self, character_id: UUID, world_date: str) -> bool:
         if self.redis is None:
             return True
@@ -115,6 +122,9 @@ class SleepConsolidationService:
     ) -> dict[str, Any]:
         """对单个处于睡眠时段的角色执行日终记忆整合与关系印象刷新。"""
         world_date = world_now.date().isoformat()
+        if await self._has_daily_slot(character_id, world_date):
+            return {"consolidated": False, "reason": "already_consolidated"}
+
         since = datetime.now(UTC) - timedelta(hours=window_hours)
         async with self.session_factory() as session:
             mem_repo = MemoryRepository(session)
@@ -169,25 +179,29 @@ class SleepConsolidationService:
             await self._release_daily_slot(character_id, world_date)
             return {"consolidated": False, "reason": "empty_digest"}
 
-        async with self.session_factory() as session:
-            ep_svc = EpisodeService(self.llm, MemoryRepository(session), prompts=self.prompts)
-            await ep_svc.create_episode(
-                character_id=character_id,
-                content=f"[睡前整理 {world_date}] {digest}",
-                action_id="sleep_consolidation",
-                importance=6,
-                source_type="reflection",
-                trust_level=TrustLevel.AGENT_OBSERVED.value,
-            )
-            if top_partner_id is not None and partner_note and self.redis is not None:
-                graph = RelationGraph(session, self.redis)
-                await graph.update_on_interaction(
-                    character_id,
-                    top_partner_id,
-                    delta_ab=0,
-                    delta_ba=0,
-                    notes_ab=partner_note,
+        try:
+            async with self.session_factory() as session:
+                ep_svc = EpisodeService(self.llm, MemoryRepository(session), prompts=self.prompts)
+                await ep_svc.create_episode(
+                    character_id=character_id,
+                    content=f"[睡前整理 {world_date}] {digest}",
+                    action_id="sleep_consolidation",
+                    importance=6,
+                    source_type="reflection",
+                    trust_level=TrustLevel.AGENT_OBSERVED.value,
                 )
+                if top_partner_id is not None and partner_note and self.redis is not None:
+                    graph = RelationGraph(session, self.redis)
+                    await graph.update_on_interaction(
+                        character_id,
+                        top_partner_id,
+                        delta_ab=0,
+                        delta_ba=0,
+                        notes_ab=partner_note,
+                    )
+        except Exception:
+            await self._release_daily_slot(character_id, world_date)
+            raise
 
         logger.info(
             "sleep_consolidation_completed",

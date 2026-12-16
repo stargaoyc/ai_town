@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 import secrets
 import time
 from collections.abc import Callable
@@ -56,14 +55,46 @@ if TYPE_CHECKING:
     from src.llm import LLMClient, PromptTemplates
     from src.messaging.event_queue import EventQueue
 
+from src.adapters.onebot_protocol import (
+    _CQ_AT_PATTERN,
+    _CQ_CODE_RE,
+    _IMAGE_URL_RE,
+    _VIDEO_URL_RE,
+    MAX_SEGMENT_LENGTH,
+    _dispatch_chat_key,
+    _extract_text,
+    _is_mentioned_self,
+    _parse_action_response,
+    _reply_dedup_key,
+    _split_message,
+    _strip_at_prefix,
+    sanitize_outbound_qq_text,
+)
 from src.db.session import db
 from src.messaging import MessageService
 
 logger = get_logger(__name__)
 
+# Re-export 协议助手与常量，保持既有导入路径 100% 兼容
+__all__ = [
+    "MAX_SEGMENT_LENGTH",
+    "ONEBOT_ACTION_RESPONSE_TOTAL",
+    "ONEBOT_DISPATCH_DROPPED_TOTAL",
+    "OneBotAdapter",
+    "_CQ_AT_PATTERN",
+    "_CQ_CODE_RE",
+    "_IMAGE_URL_RE",
+    "_VIDEO_URL_RE",
+    "_dispatch_chat_key",
+    "_extract_text",
+    "_is_mentioned_self",
+    "_parse_action_response",
+    "_reply_dedup_key",
+    "_split_message",
+    "_strip_at_prefix",
+    "sanitize_outbound_qq_text",
+]
 
-# 多段回复：每段最大长度（避免单条过长被截断）
-MAX_SEGMENT_LENGTH = 500
 # 多段回复：段落间发送间隔（秒），模拟真人打字
 SEGMENT_SEND_INTERVAL = 0.6
 # 回复去重键 TTL（秒）：与原实现一致，防止 OneBot 实现重发同一事件导致重复回复
@@ -109,58 +140,6 @@ ONEBOT_DISPATCH_DROPPED_TOTAL = Counter(
     "OneBot 消息事件因派发链满被丢弃次数",
     ["reason"],  # reason: chain_overflow
 )
-
-
-def _reply_dedup_key(self_id: str | None, character_id: UUID, message_id: str) -> str:
-    """回复去重键：必须含 self_id 与角色 ID
-
-    多实例共写同一 Redis、同群服务不同角色时，裸 message_id 键会让两个
-    后端互相压制对方角色的回复；按 (self_id, character_id) 分桶后各账号
-    各角色的回复互不可见。
-    """
-    return f"onebot:msg:{self_id or ''}:{character_id}:{message_id}"
-
-
-def _dispatch_chat_key(event: dict[str, Any]) -> str:
-    """派发排序键：与入站限流键同构（chat_type + chat_id）
-
-    同一会话的事件串行执行保证 FIFO；不同会话互不阻塞。
-    """
-    detail_type = event.get("detail_type") or event.get("message_type")
-    group_id = event.get("group_id")
-    user_id = event.get("user_id")
-    kind, cid = ("g", group_id) if detail_type == "group" and group_id is not None else ("u", user_id)
-    return f"{kind}:{cid}"
-
-
-def _parse_action_response(data: dict[str, Any]) -> dict[str, Any] | None:
-    """识别并归一化 OneBot action 响应帧
-
-    v11/v12 的 action 响应形如 {"status": ..., "retcode": ..., "data": ..., "echo": ...}：
-    - v11：retcode 为 int，0 成功、1 已转异步、1200+ 各类失败
-    - v12：status 为字符串（"ok"/"failed"），retcode 恒为 int
-
-    成功判定：retcode 属于 {0, 1} 且 status 非 "failed"（1=async 视为已受理，
-    结果经回调异步送达，此处只关心同步可判定的失败）。
-
-    Returns:
-        归一化结果 {"ok": bool, "status": str, "retcode": Any, "echo": Any}；
-        非响应帧（正常事件）返回 None
-    """
-    if "post_type" in data or "type" in data:
-        return None
-    if "retcode" not in data or "status" not in data:
-        return None
-
-    retcode = data["retcode"]
-    status = str(data["status"]).lower()
-    ok = retcode in (0, 1) and status != "failed"
-    return {
-        "ok": ok,
-        "status": status,
-        "retcode": retcode,
-        "echo": data.get("echo"),
-    }
 
 
 def _get_default_character_id() -> UUID | None:
@@ -263,228 +242,6 @@ def _get_llm_globals() -> tuple[LLMClient | None, PromptTemplates | None, Redis 
     from src.runtime import get_llm, get_prompts, get_redis
 
     return get_llm(), get_prompts(), get_redis()
-
-
-def _extract_text(event: dict[str, Any]) -> str:
-    """从 OneBot v11/v12 消息事件中提取纯文本
-
-    优先使用 raw_message；缺失则从 message 段数组拼接 text 段。
-    非文本段（图片/语音/视频/文件）以占位符并入正文：
-    此前被静默丢弃，角色对用户发的图完全无感知。
-    """
-    raw_message = event.get("raw_message")
-    if isinstance(raw_message, str) and raw_message.strip():
-        return raw_message.strip()
-
-    message = event.get("message")
-    if isinstance(message, list):
-        parts: list[str] = []
-        for seg in message:
-            if not isinstance(seg, dict):
-                continue
-            seg_type = seg.get("type")
-            data = seg.get("data") or {}
-            if seg_type == "text":
-                text = data.get("text", "")
-                if isinstance(text, str):
-                    parts.append(text)
-            elif seg_type in ("image", "voice", "record", "video", "file"):
-                label = {"voice": "语音", "record": "语音"}.get(seg_type, seg_type)
-                parts.append(f"[{label}]")
-        return "".join(parts).strip()
-
-    return ""
-
-
-# 匹配 [CQ:at,qq=123456] 或 [CQ:at,qq=123456,name=xxx] 格式
-_CQ_AT_PATTERN = re.compile(r"\[CQ:at,qq=(\d+)[^\]]*\]")
-
-
-def _is_mentioned_self(event: dict[str, Any], self_id: str | None) -> bool:
-    """检测群聊消息是否 @ 了机器人
-
-    检测顺序（任一命中即视为被 @）：
-    1. event.to_me == true（OneBot 实现已判定）
-    2. message 段数组含 at 段且 qq == self_id
-    3. raw_message 含 [CQ:at,qq=<self_id>] 码
-
-    Args:
-        event: OneBot 事件字典
-        self_id: 机器人自身 QQ 号（None 时仅靠 to_me 判断）
-
-    Returns:
-        是否被 @
-    """
-    # 1. OneBot 实现已判定
-    if event.get("to_me") is True:
-        return True
-
-    if self_id is None:
-        # 无 self_id 时只能靠 to_me，降级处理
-        return False
-
-    self_id_str = str(self_id)
-
-    # 2. message 段数组检测
-    message = event.get("message")
-    if isinstance(message, list):
-        for seg in message:
-            if isinstance(seg, dict) and seg.get("type") == "at":
-                data = seg.get("data") or {}
-                qq = str(data.get("qq", ""))
-                if qq == self_id_str:
-                    return True
-
-    # 3. raw_message CQ 码检测
-    raw_message = event.get("raw_message")
-    if isinstance(raw_message, str):
-        for match in _CQ_AT_PATTERN.finditer(raw_message):
-            if match.group(1) == self_id_str:
-                return True
-
-    return False
-
-
-def _strip_at_prefix(event: dict[str, Any], self_id: str | None, text: str) -> str:
-    """移除消息中的 @机器人 前缀，保留实际内容
-
-    Args:
-        event: OneBot 事件字典
-        self_id: 机器人自身 QQ 号
-        text: 原始提取文本
-
-    Returns:
-        清理后的文本
-    """
-    if not self_id:
-        return text
-
-    self_id_str = str(self_id)
-
-    # 移除 [CQ:at,qq=<self_id>...] 码
-    def _replace_at(m: re.Match[str]) -> str:
-        return "" if m.group(1) == self_id_str else m.group(0)
-
-    cleaned = _CQ_AT_PATTERN.sub(_replace_at, text)
-
-    # 如果 message 段数组以 at 段开头，移除对应的纯文本空格
-    message = event.get("message")
-    if isinstance(message, list):
-        # 重建纯文本（跳过指向机器人的 at 段）
-        parts: list[str] = []
-        for seg in message:
-            if isinstance(seg, dict):
-                if seg.get("type") == "at":
-                    data = seg.get("data") or {}
-                    if str(data.get("qq", "")) == self_id_str:
-                        continue
-                    # 非 @ 机器人的 at 段保留为文本
-                    parts.append(f"@{data.get('qq', '')}")
-                elif seg.get("type") == "text":
-                    data = seg.get("data") or {}
-                    t = data.get("text", "")
-                    if isinstance(t, str):
-                        parts.append(t)
-        cleaned = "".join(parts).strip()
-
-    return cleaned.strip()
-
-
-# 出站媒体直链（生成→QQ 链路）：仅 http(s) 且以常见媒体扩展名结尾的地址
-# 视频侧补充流式与常见容器格式（m3u8/mp4/mov/webm/avi/mkv/flv）
-_IMAGE_URL_RE = re.compile(
-    r"https?://[^\s\]]+?\.(?:png|jpe?g|gif|webp)(?:\?[^\s\]]*)?",
-    re.IGNORECASE,
-)
-_VIDEO_URL_RE = re.compile(
-    r"https?://[^\s\]]+?\.(?:mp4|mov|webm|avi|mkv|flv|m3u8)(?:\?[^\s\]]*)?",
-    re.IGNORECASE,
-)
-# 其余全部 CQ 码一律剥离——防止提示注入伪造 at/reply/JSON 等动作
-_CQ_CODE_RE = re.compile(r"\[CQ:[^\]]*\]")
-
-
-def sanitize_outbound_qq_text(text: str) -> str:
-    """出站消息净化：剥离其余 CQ 码，正文中的媒体直链转为对应 CQ
-
-    顺序关键：先剥离全部 CQ 码（连同其内部参数一起移除，
-    防止提示注入伪造 at/reply/JSON 等动作或夹带恶意 URL），再从
-    剩余正文中提取图片/视频直链转 [CQ:image]/[CQ:video]。
-
-    全部剥空时返回空串（send_message 对空串直接跳过发送）。
-    """
-    cleaned = _CQ_CODE_RE.sub("", text)
-    images = _IMAGE_URL_RE.findall(cleaned)
-    videos = _VIDEO_URL_RE.findall(cleaned)
-    cleaned = cleaned.strip()
-    cq_suffix = "\n".join([f"[CQ:image,file={u}]" for u in images] + [f"[CQ:video,file={u}]" for u in videos])
-    if cq_suffix:
-        cleaned = (cleaned + "\n" if cleaned else "") + cq_suffix
-    return cleaned
-
-
-def _split_message(text: str) -> list[str]:
-    """将长回复拆分为多段消息
-
-    拆分策略：
-    1. 优先按双换行（段落）拆分
-    2. 单段超过 MAX_SEGMENT_LENGTH 时按单换行继续拆分
-    3. 仍超长则硬切分
-
-    Args:
-        text: 待发送的完整回复文本
-
-    Returns:
-        拆分后的消息段列表（已 strip，过滤空段）
-    """
-    if not text:
-        return []
-
-    text = text.strip()
-    if not text:
-        return []
-
-    # 单段足够短，直接返回
-    if len(text) <= MAX_SEGMENT_LENGTH and "\n\n" not in text:
-        return [text]
-
-    segments: list[str] = []
-
-    # 1. 按双换行（段落）拆分
-    paragraphs = re.split(r"\n\s*\n", text)
-    for para in paragraphs:
-        para = para.strip()
-        if not para:
-            continue
-
-        # 2. 单段仍超长，按单换行拆分
-        if len(para) > MAX_SEGMENT_LENGTH:
-            lines = para.split("\n")
-            buf = ""
-            for line in lines:
-                line = line.strip()
-                if not line:
-                    continue
-                # 3. 仍超长则硬切分
-                while len(line) > MAX_SEGMENT_LENGTH:
-                    if buf:
-                        segments.append(buf)
-                        buf = ""
-                    segments.append(line[:MAX_SEGMENT_LENGTH])
-                    line = line[MAX_SEGMENT_LENGTH:]
-                # 累积到 buf
-                if buf and len(buf) + len(line) + 1 <= MAX_SEGMENT_LENGTH:
-                    buf += "\n" + line
-                else:
-                    if buf:
-                        segments.append(buf)
-                    buf = line
-            if buf:
-                segments.append(buf)
-        else:
-            segments.append(para)
-
-    return [s for s in segments if s.strip()]
 
 
 class OneBotAdapter:

@@ -31,6 +31,8 @@ _RECONCILE_FIELDS = (
     "stamina",
     "satiety",
     "mood",
+    "mood_valence",
+    "mood_arousal",
     "money",
     "phone_battery",
     "social_energy",
@@ -40,6 +42,9 @@ _RECONCILE_FIELDS = (
 
 # 数值字段集合（PG int 列；Redis 侧经 decode_state_value 已还原为 int）
 _INT_FIELDS = frozenset({"stamina", "satiety", "money", "phone_battery", "social_energy"})
+
+# 浮点字段集合（PG float 列；连续二维情绪向量，带浮点精度容差）
+_FLOAT_FIELDS = frozenset({"mood_valence", "mood_arousal"})
 
 # 复合字段集合（PG JSONB 列；dict 语义比较）
 _JSON_FIELDS = frozenset({"inventory", "current_action"})
@@ -65,6 +70,13 @@ def fields_differ(field: str, redis_value: Any, pg_value: Any) -> bool:
     if field in _INT_FIELDS:
         try:
             return int(redis_value) != int(pg_value or 0)
+        except (TypeError, ValueError):
+            return True
+    if field in _FLOAT_FIELDS:
+        try:
+            default_val = 0.0 if field == "mood_valence" else 0.35
+            pg_float = default_val if pg_value is None else float(pg_value)
+            return abs(float(redis_value) - pg_float) > 1e-3
         except (TypeError, ValueError):
             return True
     if field in _JSON_FIELDS:

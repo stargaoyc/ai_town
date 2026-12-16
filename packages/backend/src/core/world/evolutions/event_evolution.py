@@ -11,8 +11,11 @@ from typing import Any
 from redis.asyncio import Redis
 from structlog import get_logger
 
+from src.actions.world_pack import resolve_world_pack_paths
+from src.config import settings
 from src.core.world.evolutions.base import WorldEvolution
 from src.core.world.evolutions.time_evolution import TIME_KEY
+from src.core.world.story_director import load_story_event_pool, select_story_event_for_day
 from src.paths import find_project_root
 
 logger = get_logger(__name__)
@@ -23,10 +26,14 @@ EVENTS_KEY = "world:state:events"
 
 # 节日日历：(month, day) → 事件定义（name / 持续天数 / 描述）
 def _load_festival_calendar(path: Path | None = None) -> dict[tuple[int, int], dict[str, Any]]:
-    """从 configs/events.yaml 加载节日日历并校验日期与持续天数结构。"""
+    """从当前 World Pack（或默认 configs/events.yaml）加载节日日历并校验日期与持续天数结构。"""
     import yaml as _yaml
 
-    calendar_path = path if path is not None else find_project_root() / "configs" / "events.yaml"
+    if path is not None:
+        calendar_path = path
+    else:
+        pack_events = resolve_world_pack_paths().events_yaml
+        calendar_path = pack_events if pack_events.is_file() else find_project_root() / "configs" / "events.yaml"
     if not calendar_path.is_file():
         raise FileNotFoundError(
             f"configs/events.yaml not found at {calendar_path}; 容器部署需挂载 ./configs:/app/configs"
@@ -69,8 +76,10 @@ class EventEvolution(WorldEvolution):
     name = "event"
 
     def __init__(self, calendar_path: Path | None = None) -> None:
-        # 构造时加载节日日历，避免模块 import 阶段触发文件 I/O
+        # 构造时加载节日日历与故事导演事件池，避免模块 import 阶段触发文件 I/O
         self.festival_calendar = _load_festival_calendar(calendar_path)
+        story_path = calendar_path.parent / "story_events.yaml" if calendar_path is not None else None
+        self.story_event_pool = load_story_event_pool(story_path)
 
     async def setup(self, redis: Redis) -> None:
         """首次运行时确保事件哈希为空"""
@@ -120,6 +129,25 @@ class EventEvolution(WorldEvolution):
         for eid in ended:
             logger.info("event_ended", event_id=eid, tick_id=tick_id)
             current.pop(eid, None)
+
+        # 2.5 轻量 Story Director：无活跃节日时按虚拟日周期投放一条小镇生活微事件，打破日常同质化
+        if settings.story_director_enabled and not current:
+            picked = select_story_event_for_day(
+                today,
+                active_events=current,
+                interval_days=settings.story_director_interval_days,
+                pool=self.story_event_pool,
+            )
+            if picked is not None:
+                story_id, story_payload = picked
+                current[story_id] = story_payload
+                logger.info(
+                    "story_director_event_triggered",
+                    event_id=story_id,
+                    name=story_payload["name"],
+                    scene=story_payload.get("scene"),
+                    tick_id=tick_id,
+                )
 
         # 3. 写回 Redis（无活跃事件时清空 Key）
         if current:

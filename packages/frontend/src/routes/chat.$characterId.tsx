@@ -1,12 +1,14 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState, useRef, useEffect } from "react";
 import { motion } from "framer-motion";
-import { Send, Bot, User, ArrowLeft, MessageCircle, Volume2, Square, Loader2 } from "lucide-react";
+import { Send, Bot, User, ArrowLeft, MessageCircle, Volume2, Square, Loader2, Brain, Mic, MicOff, HeartHandshake, X } from "lucide-react";
 import { GlassCard, LoadingSpinner } from "@/components/ui";
+import { UserMemoryDrawer } from "@/components/chat/UserMemoryDrawer";
 import { useMessages, useSendMessage, useVoiceStatus } from "@/lib/queries";
 import { useAuthStore } from "@/stores/auth";
 import { useChatSocket } from "@/hooks/useChatSocket";
 import { useSpeechPlayer } from "@/hooks/useSpeechPlayer";
+import { useVoiceInput } from "@/hooks/useVoiceInput";
 
 export const Route = createFileRoute("/chat/$characterId")({
   component: ChatPage,
@@ -29,13 +31,26 @@ function ChatPage() {
   const [wsPending, setWsPending] = useState(false);
   const [optimisticText, setOptimisticText] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [safetyNotice, setSafetyNotice] = useState<{ kind: "crisis" | "guard"; content: string } | null>(null);
+  const [memoryDrawerOpen, setMemoryDrawerOpen] = useState(false);
   const speech = useSpeechPlayer(characterId, (msg) => setErrorBanner(msg));
+  const voiceInput = useVoiceInput((spoken) => {
+    setInput((prev) => (prev ? `${prev} ${spoken}` : spoken));
+  });
+  const handleReplyMeta = (content: string, messageId: string | null | undefined, error: string | null | undefined) => {
+    if (error === "crisis_safety_routed") {
+      setSafetyNotice({ kind: "crisis", content });
+    } else if (error === "prompt_injection_blocked" || (!messageId && content)) {
+      setSafetyNotice({ kind: "guard", content });
+    }
+  };
   const {
     status: wsStatus,
     send: wsSend,
     streamingContent,
   } = useChatSocket(characterId, {
     onError: (msg) => setErrorBanner(msg),
+    onReply: (frame) => handleReplyMeta(frame.content, frame.message_id, frame.error),
     onSettled: () => {
       setWsPending(false);
       setOptimisticText(null);
@@ -64,6 +79,7 @@ function ChatPage() {
       sendMutation.mutate(
         { characterId, userId, content: text },
         {
+          onSuccess: (res) => handleReplyMeta(res.data.content, res.data.message_id, res.data.error),
           onError: (err) => setErrorBanner(err instanceof Error ? err.message : "发送失败"),
           onSettled: () => setOptimisticText(null),
         },
@@ -105,6 +121,19 @@ function ChatPage() {
             {wsStatus === "open" ? "实时连接" : wsStatus === "connecting" ? "连接中（支持 HTTP 发送）" : "离线（将通过 HTTP 发送）"}
           </p>
         </div>
+        <button
+          type="button"
+          onClick={() => setMemoryDrawerOpen((prev) => !prev)}
+          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-medium border transition-colors ${
+            memoryDrawerOpen
+              ? "bg-sakura-100 text-sakura-600 border-sakura-300"
+              : "bg-white/60 text-twilight-500 border-white/60 hover:text-sakura-600"
+          }`}
+          title="查看或遗忘对方记下的关于你的事实"
+        >
+          <Brain className="w-3.5 h-3.5" />
+          TA 的记忆
+        </button>
         <span
           className={`px-2 py-0.5 rounded-full text-xs font-medium border ${
             wsStatus === "open"
@@ -116,9 +145,43 @@ function ChatPage() {
         </span>
       </div>
 
+      {userId && (
+        <UserMemoryDrawer
+          open={memoryDrawerOpen}
+          characterId={characterId}
+          userId={userId}
+          onClose={() => setMemoryDrawerOpen(false)}
+        />
+      )}
+
       {errorBanner && (
         <div className="mb-3 px-4 py-2 rounded-xl bg-red-50/90 border border-red-200 text-xs text-red-600">
           {errorBanner}
+        </div>
+      )}
+
+      {safetyNotice && (
+        <div
+          className={`mb-3 px-4 py-3 rounded-2xl border text-xs leading-relaxed whitespace-pre-line ${
+            safetyNotice.kind === "crisis"
+              ? "bg-amber-50/95 border-amber-300 text-amber-900 shadow-sm"
+              : "bg-rose-50/90 border-rose-200 text-rose-700"
+          }`}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2">
+              {safetyNotice.kind === "crisis" && <HeartHandshake className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />}
+              <div>{safetyNotice.content}</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSafetyNotice(null)}
+              aria-label="关闭提示"
+              className="p-1 rounded-lg hover:bg-black/5 shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -226,10 +289,24 @@ function ChatPage() {
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="输入消息..."
+          placeholder={voiceInput.listening ? "正在聆听语音输入..." : "输入消息..."}
           rows={1}
           className="flex-1 px-4 py-3 rounded-2xl bg-white/70 border border-white/40 text-sm text-twilight-600 placeholder-twilight-300 resize-none focus:outline-none focus:border-sakura-300/50 transition-colors"
         />
+        {voiceInput.supported && (
+          <button
+            type="button"
+            onClick={voiceInput.toggleListening}
+            title={voiceInput.listening ? "停止语音输入" : "语音输入"}
+            className={`p-3 rounded-2xl border transition-all ${
+              voiceInput.listening
+                ? "bg-rose-500 text-white border-rose-500 animate-pulse"
+                : "bg-white/70 text-twilight-500 border-white/50 hover:text-sakura-600"
+            }`}
+          >
+            {voiceInput.listening ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+          </button>
+        )}
         <button
           onClick={handleSend}
           disabled={!input.trim() || !userId || isSending}

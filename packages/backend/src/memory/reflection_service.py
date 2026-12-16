@@ -232,6 +232,7 @@ class ReflectionService:
                             "properties": {
                                 "meta_summary": {"type": "string"},
                                 "meta_detail": {"type": "string"},
+                                "evolved_trait": {"type": "string"},
                             },
                         },
                     }
@@ -250,6 +251,7 @@ class ReflectionService:
         # 元反思回挂全部来源 tier-1 的 ID——reflections.source_reflection_ids
         # 是元认知溯源的唯一通道（reflection_sources 外键只覆盖 memory_episodes）
         source_ids = [rid for rid, _content in contents]
+        evolved_traits: list[str] = []
         for meta in metas:
             detail = meta.get("meta_detail") or ""
             reflection = Reflection(
@@ -261,9 +263,45 @@ class ReflectionService:
             )
             saved = await self.ref_repo.add(reflection)
             saved.embedding = await self._embed_content(character_id, saved.content)
+            raw_trait = meta.get("evolved_trait")
+            if isinstance(raw_trait, str) and raw_trait.strip():
+                evolved_traits.append(raw_trait.strip()[:32])
+
+        if evolved_traits:
+            await self._record_evolved_traits(character_id, evolved_traits)
 
         logger.info("meta_reflection_completed", character_id=str(character_id), metas=len(metas))
         return saved
+
+    async def _record_evolved_traits(self, character_id: UUID, new_traits: list[str], *, max_traits: int = 3) -> None:
+        """慢变量人格成长：在 characters.traits['evolved_traits'] 沉淀有界成长印记，不改动核心 personality。"""
+        session = getattr(self.ref_repo, "session", None)
+        if session is None or not hasattr(session, "get"):
+            return
+        try:
+            from src.db.models import Character
+
+            char = await session.get(Character, character_id)
+            if char is None:
+                return
+            traits = dict(char.traits or {})
+            existing = [
+                str(t).strip() for t in (traits.get("evolved_traits") or []) if isinstance(t, str) and t.strip()
+            ]
+            merged = list(existing)
+            for item in new_traits:
+                if item not in merged:
+                    merged.append(item)
+            traits["evolved_traits"] = merged[-max_traits:]
+            char.traits = traits
+            await session.flush()
+            logger.info(
+                "character_evolved_traits_updated",
+                character_id=str(character_id),
+                evolved_traits=traits["evolved_traits"],
+            )
+        except Exception as exc:
+            logger.warning("character_evolved_traits_update_failed", character_id=str(character_id), error=str(exc))
 
     async def _embed_content(self, character_id: UUID, content: str) -> list[float] | None:
         """即时生成语义向量（与 EmbeddingWorker 同一 llm.embed 路径），失败返回 None

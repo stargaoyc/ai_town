@@ -1,0 +1,179 @@
+import { useState } from "react";
+import { BookHeart, Brain, CheckCircle2, Eraser, Sparkles, X } from "lucide-react";
+import { EmptyState, GlassCard, LoadingSpinner } from "@/components/ui";
+import { api } from "@/lib/api";
+import {
+  useConfirmPersonMemoryEntry,
+  useForgetPersonMemoryEntry,
+  usePersonMemory,
+  usePersonMemoryEntries,
+} from "@/lib/queries";
+import { toast } from "@/stores/toast";
+
+interface UserMemoryDrawerProps {
+  open: boolean;
+  characterId: string;
+  userId: string;
+  onClose: () => void;
+}
+
+/**
+ * 聊天页「TA 对我的记忆」可编辑抽屉：
+ * - 查看归档主档与逐条双时态事实（区分「已确认 / 近期推测」置信度）
+ * - 一键确认待确认事实或让角色遗忘错误记忆
+ * - 一键导出 Markdown「回忆纪念册」离线珍藏
+ */
+export function UserMemoryDrawer({ open, characterId, userId, onClose }: UserMemoryDrawerProps) {
+  const { data: profileData } = usePersonMemory(characterId, userId);
+  const { data: entriesData, isLoading } = usePersonMemoryEntries(characterId, userId, open);
+  const forgetMutation = useForgetPersonMemoryEntry();
+  const confirmMutation = useConfirmPersonMemoryEntry();
+  const [exporting, setExporting] = useState(false);
+
+  if (!open) return null;
+
+  const entries = entriesData?.data ?? [];
+  const profileContent = profileData?.data?.content?.trim() ?? "";
+
+  const handleForget = (entryId: string) => {
+    forgetMutation.mutate(
+      { characterId, entryId, userId },
+      {
+        onSuccess: () => toast.success("已让对方忘掉这条记忆"),
+        onError: (err) => toast.error(err instanceof Error ? err.message : "遗忘失败"),
+      },
+    );
+  };
+
+  const handleConfirm = (entryId: string) => {
+    confirmMutation.mutate(
+      { characterId, entryId, userId },
+      {
+        onSuccess: () => toast.success("已确认为长期记忆"),
+        onError: (err) => toast.error(err instanceof Error ? err.message : "确认失败"),
+      },
+    );
+  };
+
+  const handleExportKeepsake = async () => {
+    setExporting(true);
+    try {
+      const md = await api.exportCharacterKeepsakeMarkdown(characterId, userId);
+      const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `ai-town-keepsake-${characterId.slice(0, 8)}.md`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success("回忆纪念册已导出");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "导出纪念册失败");
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  return (
+    <GlassCard hover={false} className="mb-4 p-4 border-sakura-200/70 bg-white/80 space-y-3">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-2 text-sm font-semibold text-sakura-600">
+          <Brain className="w-4 h-4" />
+          <span>TA 对你的记忆（双时态事实账本）</span>
+          <span className="text-xs font-normal text-twilight-400">共 {entries.length} 条有效记忆</span>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            disabled={exporting}
+            onClick={handleExportKeepsake}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-sakura-50 text-sakura-600 border border-sakura-200/70 hover:bg-sakura-100 transition-colors disabled:opacity-50"
+            title="导出与该角色的 Markdown 回忆纪念册"
+          >
+            <BookHeart className="w-3.5 h-3.5" />
+            {exporting ? "导出中..." : "导出纪念册"}
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            title="收起记忆面板"
+            className="p-1.5 rounded-lg text-twilight-400 hover:bg-sakura-100/60 hover:text-sakura-600 transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {profileContent && (
+        <div className="rounded-xl bg-sakura-50/70 border border-sakura-200/50 px-3 py-2 text-xs text-twilight-600">
+          <div className="font-medium text-sakura-600 flex items-center gap-1 mb-1">
+            <Sparkles className="w-3 h-3" />
+            长期印象主档
+          </div>
+          <p className="leading-relaxed">{profileContent}</p>
+        </div>
+      )}
+
+      {isLoading ? (
+        <LoadingSpinner text="读取记忆账本..." />
+      ) : entries.length === 0 ? (
+        <EmptyState icon="🫧" title="还没有记下具体事实" subtitle="多聊几句后，对方会慢慢记住你的偏好与约定" />
+      ) : (
+        <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+          {entries.map((entry) => {
+            const isConfirmed = entry.trust_level === "user_confirmed";
+            const isTentative = entry.trust_level === "user_tentative";
+            return (
+              <div
+                key={entry.id}
+                className="flex items-start justify-between gap-3 rounded-xl bg-white/75 border border-white/60 px-3 py-2 text-xs"
+              >
+                <div className="space-y-0.5 min-w-0">
+                  <p className="text-twilight-600 leading-relaxed">{entry.content}</p>
+                  <div className="flex items-center gap-1.5 text-[10px] text-twilight-300 flex-wrap">
+                    <span>来源：{entry.platform}</span>
+                    {entry.created_at && <span>· {entry.created_at.slice(0, 10)}</span>}
+                    {isConfirmed && (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600 border border-emerald-200/70">
+                        已确认
+                      </span>
+                    )}
+                    {isTentative && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200/70">
+                        近期推测
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="shrink-0 flex items-center gap-1.5">
+                  {!isConfirmed && (
+                    <button
+                      type="button"
+                      disabled={confirmMutation.isPending}
+                      onClick={() => handleConfirm(entry.id)}
+                      title="确认为准确长期事实"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 text-emerald-600 border border-emerald-200/60 hover:bg-emerald-100 transition-colors disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="w-3 h-3" />
+                      确认
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={forgetMutation.isPending}
+                    onClick={() => handleForget(entry.id)}
+                    title="标记该事实已失效，后续对话不再召回"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 text-rose-500 border border-rose-200/60 hover:bg-rose-100 transition-colors disabled:opacity-50"
+                  >
+                    <Eraser className="w-3 h-3" />
+                    忘掉
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </GlassCard>
+  );
+}

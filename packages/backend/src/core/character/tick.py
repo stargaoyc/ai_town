@@ -13,7 +13,6 @@
 """
 
 import asyncio
-import json
 import time
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -21,20 +20,36 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from redis.asyncio import Redis
-from sqlalchemy.ext.asyncio import AsyncSession
 from structlog import get_logger
 
 from src.actions import Action, ActionRegistry, DecisionResult
 from src.actions.base import apply_cost_fields
 from src.config import settings
 from src.core.character.actor import ActorEvent
+from src.core.character.decision_builder import (
+    _ACTIVITY_LABELS,
+    _MAX_DYNAMIC_DURATION,
+    _action_param_hint,
+    _build_schedule_text,
+    _clamp_dynamic_duration,
+    _resolve_action_id,
+    _schema_example,
+    build_decision_schema,
+    format_decision_sections,
+    format_personality_with_growth,
+)
+from src.core.character.memory_pipeline import (
+    build_memory_content,
+    compute_action_importance,
+    should_persist_memory,
+)
 from src.core.character.perception import (
-    _DECISION_ITEM_MAX_CHARS,
     PerceptionMixin,
     _world_hour,
     _world_time_from_world,
 )
 from src.core.character.plan_applier import PlanChangeApplier
+from src.core.character.react import _TOOL_MEMORY_IMPORTANCE, ReactMixin
 from src.core.character.social import SocialMixin
 from src.core.character.system1 import DecisionPath, evaluate_fast_path
 from src.core.clock import compute_action_end_time
@@ -75,117 +90,23 @@ from src.tools import ToolRegistry
 logger = get_logger(__name__)
 
 
-# LLM 动态耗时的绝对上限（虚拟分钟）。实际生效仍受 Action.allow_dynamic_duration
-# 门控，但 schema 层不设上限会放行 10^9 级极端值
-_MAX_DYNAMIC_DURATION = 480
+# Re-export 保持既有导入路径与测试 monkeypatch 目标兼容
+__all__ = [
+    "CharacterTickEngine",
+    "RelationGraph",
+    "ToolRegistry",
+    "_ACTIVITY_LABELS",
+    "_MAX_DYNAMIC_DURATION",
+    "_TOOL_MEMORY_IMPORTANCE",
+    "_action_param_hint",
+    "_build_schedule_text",
+    "_clamp_dynamic_duration",
+    "_resolve_action_id",
+    "_schema_example",
+]
 
 
-def _resolve_action_id(raw_action: Any, candidates: list[Action]) -> str:
-    """LLM 返回 action 的落地规则。
-
-    use_tool 是 ReAct 循环的保留字而非注册 Action——它必须原样放行给循环守卫，
-    否则工具调用自特性落地起即为死代码（出生缺陷）；
-    其余未命中候选列表的值一律回退 wait，保证 LLM 无法绕过 precondition 过滤。
-    """
-    action_id = raw_action if raw_action is not None else "wait"
-    if action_id == "use_tool":
-        return action_id
-    valid_action_ids = [a.id for a in candidates]
-    if action_id not in valid_action_ids:
-        logger.warning("invalid_action", action=action_id, fallback="wait")
-        if "wait" in valid_action_ids:
-            return "wait"
-        return valid_action_ids[0] if valid_action_ids else "wait"
-    return str(action_id)
-
-
-def _clamp_dynamic_duration(raw: Any) -> int | None:
-    """钳制 LLM 返回的动态耗时：非法值归 None，合法值收敛到 [1, _MAX_DYNAMIC_DURATION]"""
-    try:
-        value = int(raw) if raw is not None else None
-    except (TypeError, ValueError):
-        return None
-    if value is None:
-        return None
-    return max(1, min(_MAX_DYNAMIC_DURATION, value))
-
-
-def _action_param_hint(action: Action) -> str:
-    """从 params_schema 提取必填参数提示（参数契约进 Prompt）。
-
-    此前 move 的 target_scene 契约只存在于执行器代码里，LLM 只能靠猜，
-    缺参决策 fail-safe 到 wait 白白浪费整个 Tick。
-    """
-    schema = action.params_schema
-    if not schema:
-        return ""
-    required = schema.get("required") or []
-    props = schema.get("properties") or {}
-    parts: list[str] = []
-    for name in required:
-        prop = props.get(name)
-        desc = str(prop.get("description", "") or "") if isinstance(prop, dict) else ""
-        parts.append(f"{name}（{desc}）" if desc else name)
-    if not parts:
-        return ""
-    return f"；需在 params 填写: {'、'.join(parts)}"
-
-
-_ACTIVITY_LABELS = {
-    "sleeping": "睡眠",
-    "drowsy": "低耗（准备入睡）",
-    "active": "活跃",
-    "peak": "高峰",
-}
-
-
-def _schema_example(schema: dict[str, Any]) -> str:
-    """从决策 JSON Schema 生成输出格式示例，保证模板与 Schema 同步。"""
-
-    def example(prop: dict[str, Any]) -> Any:
-        t = prop.get("type")
-        if t == "string":
-            desc = str(prop.get("description", "")).strip()
-            enum = prop.get("enum")
-            return f"<{enum[0]}|...>" if enum else f"<{desc}>" if desc else "<字符串>"
-        if t == "integer":
-            return 0
-        if t == "number":
-            return 0
-        if t == "boolean":
-            return False
-        if t == "array":
-            items = prop.get("items", {})
-            return [example(items)] if items else []
-        if t == "object":
-            return {k: example(v) for k, v in prop.get("properties", {}).items()}
-        return None
-
-    stub = {k: example(v) for k, v in schema.get("properties", {}).items()}
-    return json.dumps(stub, ensure_ascii=False)
-
-
-# 工具调用记忆默认重要度低于永久保留阈值（7），避免高频工具调用永久占满索引
-_TOOL_MEMORY_IMPORTANCE = 6
-
-
-def _build_schedule_text(character: Any, world: dict[str, Any]) -> str:
-    """作息节奏文本（ScheduleSystem 桥接）：时段档位 + 睡眠约束提示"""
-    system = get_schedule_system()
-    if system is None:
-        return "（无作息档案）"
-    traits = character.traits or {}
-    schedule_name = system.get_schedule_from_traits(traits)
-    hour = _world_hour(world)
-    level = str(system.get_activity_level(schedule_name, hour))
-    label = _ACTIVITY_LABELS.get(level, level)
-    text = f"当前为「{label}」时段"
-    if system.is_sleeping(schedule_name, hour):
-        text += "（睡眠时间：应休息/睡眠，不宜外出或社交）"
-    return text
-
-
-class CharacterTickEngine(PerceptionMixin, SocialMixin):
+class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin):
     """角色 Tick 引擎 - 管理所有角色的行为闭环"""
 
     SEMAPHORE: asyncio.Semaphore | None = None  # 并发控制信号量
@@ -493,117 +414,22 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
         state = context["state"]
         world = context["world"]
 
-        # 构建候选 Action 列表文本（附必填参数契约，见 _action_param_hint）
-        candidates_text = "\n".join(
-            [
-                f"- {a.id}: {a.name}（耗时{a.duration_minutes}分钟，体力消耗{a.energy_cost}）{_action_param_hint(a)}"
-                for a in candidates
-            ]
+        sections = format_decision_sections(
+            character=character,
+            state=state,
+            world=world,
+            context=context,
+            candidates=candidates,
         )
 
-        # 构建工具列表文本（角色可调用本地工具获取信息或执行操作）
-        # 无启用工具时 formatter 返回 None，调用方整段跳过工具说明；
-        # 此前无条件追加会让 LLM 在零工具环境下仍尝试 use_tool，烧掉最多 3 轮 ReAct
+        # 构建工具列表文本（无启用工具时 formatter 返回 None，整段跳过工具说明）
         tool_registry = ToolRegistry()
         tools_text = await tool_registry.format_tools_for_prompt()
 
-        # 构建记忆文本（单条截断，见 _DECISION_ITEM_MAX_CHARS）
-        memories_text = (
-            "\n".join(
-                [
-                    m.get("content", str(m))[:_DECISION_ITEM_MAX_CHARS]
-                    if isinstance(m, dict)
-                    else str(m)[:_DECISION_ITEM_MAX_CHARS]
-                    for m in context["memories"]
-                ]
-            )
-            if context["memories"]
-            else "暂无相关记忆"
-        )
-
-        # 注入计划 ID、类型、进度、优先级与截止日，确保 planChanges[].planId 可用
-        _TYPE_LABEL = {"long_term": "长期", "short_term": "短期", "daily": "今日"}
-        plan_lines = []
-        for p in context["plans"][:6]:
-            type_label = _TYPE_LABEL.get(p.type, p.type)
-            deadline_tag = f"，截止 {p.deadline:%m-%d}" if p.deadline else ""
-            plan_lines.append(
-                f"- [{type_label}] {p.title}（ID: {p.id}，进度{p.progress}%，优先级{p.priority}{deadline_tag}）"
-            )
-        plans_text = "\n".join(plan_lines) if plan_lines else "暂无计划"
-
-        # 构建作息节奏文本（ScheduleSystem 桥接：让 LLM 感知当前时段档位与睡眠约束）
-        schedule_text = _build_schedule_text(character, world)
-
-        # 构建同场景其他角色文本（多智能体交互核心）
-        # 让 LLM 知道谁在身边、性格如何、关系如何，决策是否发起 chat_with
-        nearby = context.get("nearby_characters") or []
-        if nearby:
-            nearby_lines = []
-            for n in nearby:
-                action_desc = f"，正在{n['current_action']}" if n.get("current_action") else ""
-                nearby_lines.append(
-                    f"- {n['name']}（ID: {n['id']}）| 性格: {n['personality']} | "
-                    f"关系: {n['relationship_type']}（强度 {n['strength']}）| "
-                    f"情绪: {n.get('mood') or '未知'}{action_desc}"
-                )
-            nearby_text = "\n".join(nearby_lines)
-        else:
-            nearby_text = "（当前场景没有其他角色）"
-
-        # 构建当前场景描述（容量/开放时段/可做活动），供 LLM 校验行为合理性
-        scenes_text = "（场景信息不可用）"
-        scene_loader = get_scene_loader()
-        if scene_loader is not None:
-            scene = scene_loader.get_scene(str(state.get("location") or ""))
-            if scene is not None:
-                open_hours = f"{scene.open_hours[0]}:00-{scene.open_hours[1]}:00"
-                activities_text = "、".join(scene.activities) if scene.activities else "无"
-                scenes_text = f"{scene.name}（容量{scene.capacity}人，开放{open_hours}，可做：{activities_text}）"
-
-        # 定义决策结果 schema（先于 Prompt 渲染：输出格式示例由 schema 派生，单一真相源）
-        schema = {
-            "type": "object",
-            "properties": {
-                "action": {"type": "string"},
-                "reason": {"type": "string"},
-                "params": {"type": "object"},
-                "duration": {"type": "integer"},
-                # 必须在 schema 中显式声明——structured_output 按 schema 属性
-                # 生成 pydantic 模型，未声明的键会被静默丢弃，分享意图将永远为 False
-                "proactiveShareIntent": {"type": "boolean"},
-                "planChanges": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "planId": {"type": "string"},
-                            "action": {"type": "string"},  # update/complete/abandon
-                            "progress": {"type": "integer"},
-                        },
-                    },
-                },
-                "createPlanChanges": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "title": {"type": "string"},
-                            "description": {"type": "string"},
-                            "reason": {"type": "string"},
-                            "type": {"type": "string", "enum": ["long_term", "short_term", "daily"]},
-                            "priority": {"type": "integer"},
-                            "deadline": {"type": "string"},
-                        },
-                        "required": ["title"],
-                    },
-                },
-            },
-            "required": ["action", "reason"],
-        }
+        schema = build_decision_schema()
 
         # 分层渲染决策 Prompt：静态前缀走 system_prompt 激活 Prefix Caching，动态上下文走 user prompt
-        personality_text = ", ".join((character.traits or {}).get("personality", [])) or "无"
+        personality_text = format_personality_with_growth(getattr(character, "traits", None), sep=", ")
         backstory_text = character.backstory or "无"
         output_example = _schema_example(schema)
         system_prompt: str | None = None
@@ -616,6 +442,18 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
                 output_json_example=output_example,
             )
 
+        mood_for_prompt = str(state.get("mood") or "平静")
+        if (
+            settings.continuous_emotion_enabled
+            and state.get("mood_valence") is not None
+            and state.get("mood_arousal") is not None
+        ):
+            from src.core.character.emotion import describe_emotion
+
+            mood_for_prompt = (
+                f"{mood_for_prompt}（{describe_emotion(float(state['mood_valence']), float(state['mood_arousal']))}）"
+            )
+
         prompt = self.prompts.render(
             "decision",
             name=character.name,
@@ -624,19 +462,19 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
             location=state.get("location", "未知"),
             energy=state.get("stamina", 50),
             satiety=state.get("satiety", 50),
-            mood=state.get("mood", "平静"),
+            mood=mood_for_prompt,
             world_time=world.get("world_time", datetime.now(UTC).isoformat()),
             weather=world.get("weather", "sunny"),
-            scenes=scenes_text,
-            schedule=schedule_text,
-            memories=memories_text,
+            scenes=sections["scenes"],
+            schedule=sections["schedule"],
+            memories=sections["memories"],
             reflections=context.get("reflections", "暂无高层认知"),
             diary=context.get("diary", "暂无日记"),
             gossips=context.get("recent_gossip", "暂无听说的消息"),
             world_events=context.get("world_events", "暂无近期世界动态"),
-            plans=plans_text,
-            candidates=candidates_text,
-            nearby_characters=nearby_text,
+            plans=sections["plans"],
+            candidates=sections["candidates"],
+            nearby_characters=sections["nearby_characters"],
             person_memory=context.get("known_users", "（暂无认识的用户）"),
             output_json_example=output_example,
         )
@@ -694,340 +532,6 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
             create_plan_changes=create_plan_changes,
             proactive_share_intent=proactive_share_intent,
         )
-
-    async def _run_react_loop(
-        self,
-        character_id: UUID,
-        context: dict[str, Any],
-        candidates: list[Action],
-        decision: DecisionResult,
-        *,
-        lock_lost: asyncio.Event | None = None,
-    ) -> DecisionResult:
-        """ReAct 循环：工具调用 → 观察结果 → 再次决策（最多 3 轮，防止无限循环）。
-
-        循环退出后若仍停留在 use_tool（LLM 反复要求调工具），强制降级为 wait。
-        """
-        lost = lock_lost if lock_lost is not None else asyncio.Event()
-        tool_observations: list[dict[str, Any]] = []
-
-        for _react_iter in range(3):
-            if decision.action != "use_tool":
-                break
-
-            # 执行工具调用
-            tool_result = await self._execute_tool(character_id, decision, context, lock_lost=lost)
-            if tool_result:
-                tool_observations.append(
-                    {
-                        "tool_name": decision.params.get("tool_name", ""),
-                        "tool_args": decision.params.get("tool_args", {}),
-                        "result": tool_result.get("result", tool_result),
-                        "success": tool_result.get("success", False),
-                        "error": tool_result.get("error"),
-                    }
-                )
-            else:
-                # 缺 tool_name 是唯一返回 None 的路径——不补观察会让
-                # 后续轮次在零反馈下盲猜，白白烧完剩余轮数
-                tool_observations.append(
-                    {
-                        "tool_name": decision.params.get("tool_name", ""),
-                        "tool_args": decision.params.get("tool_args", {}),
-                        "success": False,
-                        "error": "missing tool_name",
-                    }
-                )
-
-            # 对状态变更类工具，应用 deltas
-            if tool_result and tool_result.get("state_mutating"):
-                await self._apply_tool_deltas(character_id, tool_result.get("result", {}), context)
-
-            # 再次决策（带工具观察结果）
-            decision = await self._decide(character_id, context, candidates, tool_observations)
-
-        if decision.action == "use_tool":
-            logger.warning(
-                "react_max_iterations_reached",
-                character_id=str(character_id),
-                tool_observations=tool_observations,
-            )
-            decision.action = "wait"
-
-        return decision
-
-    @trace_span("tool.call")
-    async def _execute_tool(
-        self,
-        character_id: UUID,
-        decision: DecisionResult,
-        context: dict[str, Any],
-        *,
-        lock_lost: asyncio.Event | None = None,
-    ) -> dict[str, Any] | None:
-        """执行工具调用
-
-        当 LLM 决定使用工具时，通过 ToolRegistry 直接调用本地 async 函数，
-        状态变更类工具的 deltas 交由 ReAct 循环应用到内存 state。
-
-        Args:
-            character_id: 角色 ID
-            decision: 决策结果（params 中包含 tool_name 和 tool_args）
-            context: 感知环境结果（含 state、relations）
-            lock_lost: 看门狗失锁信号；置位时跳过工具记忆暂存，
-                与主事务闸口共同保证失锁后不产生任何持久化痕迹
-
-        Returns:
-            工具返回结果字典；params 缺 tool_name 时返回 None
-            （ReAct 循环据此合成失败观察）
-        """
-        lost = lock_lost if lock_lost is not None else asyncio.Event()
-
-        tool_name = decision.params.get("tool_name", "")
-        tool_args = decision.params.get("tool_args", {})
-
-        if not tool_name:
-            logger.warning("tool_call_no_tool_name", character_id=str(character_id))
-            return None
-
-        character = context["character"]
-        logger.info(
-            "tool_call_start",
-            character_id=str(character_id),
-            character_name=character.name,
-            tool_name=tool_name,
-            tool_args=tool_args,
-        )
-
-        # 构建工具上下文：character_id + state + relations（供注入参数）
-        tool_context = {
-            "character_id": str(character_id),
-            "state": context["state"],
-            "relations": context.get("relations", {}),
-        }
-
-        registry = ToolRegistry()
-        result = await registry.call_tool_with_context(tool_name, tool_args, tool_context)
-
-        if result.get("success"):
-            tool_result = result.get("result", {})
-            logger.info(
-                "tool_call_success",
-                character_id=str(character_id),
-                tool_name=tool_name,
-                result_preview=str(tool_result)[:200],
-            )
-
-            # 工具记忆不再在循环内独立提交：暂存到 context，
-            # 由 _execute_action 主事务与 ActionRecord 同事务落库——
-            # 主事务回滚时一并回滚，杜绝「记忆描述了从未持久化的效果」
-            if lost.is_set():
-                logger.warning(
-                    "tool_memory_staging_skipped_lock_lost",
-                    character_id=str(character_id),
-                    tool_name=tool_name,
-                )
-            else:
-                context.setdefault("pending_tool_memories", []).append(
-                    {
-                        "content": f"[工具调用] {tool_name}({tool_args}) → {str(tool_result)[:500]}",
-                        "location": context["state"].get("location"),
-                        "reason": f"使用工具 {tool_name}",
-                        "mood": context["state"].get("mood"),
-                    }
-                )
-        else:
-            logger.warning(
-                "tool_call_failed",
-                character_id=str(character_id),
-                tool_name=tool_name,
-                error=result.get("error"),
-            )
-
-        return result
-
-    async def _apply_tool_deltas(
-        self,
-        character_id: UUID,
-        tool_result: dict[str, Any],
-        context: dict[str, Any],
-    ) -> None:
-        """将工具返回的状态 deltas 应用到角色内存状态
-
-        工具 delta 不再直接写 Redis，仅更新内存 state，
-        由 _execute_action 在 PG 事务提交后统一写 Redis，
-        避免工具变更绕过 PG 事务导致镜像不一致。
-
-        支持的 delta 字段：
-        - money_delta: 金钱变化（正=收入，负=支出）
-        - inventory_delta: {item_id: quantity_change}（正=增加，负=减少）
-        - relation_strength_delta: 好感度变化（需配合 target_id）
-        - mood_delta: 情绪变化（字符串，如 "happy"）
-
-        Args:
-            character_id: 角色 ID
-            tool_result: 工具返回的结果字典
-            context: 感知环境结果
-        """
-        state = context["state"]
-
-        # 金钱变化
-        money_delta = tool_result.get("money_delta")
-        if money_delta and isinstance(money_delta, int | float):
-            current_money = int(state.get("money", 0) or 0)
-            new_money = max(0, current_money + int(money_delta))
-            state["money"] = new_money
-            logger.info(
-                "tool_delta_money",
-                character_id=str(character_id),
-                delta=money_delta,
-                new_money=new_money,
-            )
-
-        # 库存变化
-        inventory_delta = tool_result.get("inventory_delta")
-        if inventory_delta and isinstance(inventory_delta, dict):
-            current_inventory: dict[str, int] = state.get("inventory") or {}
-            for item_id, qty_change in inventory_delta.items():
-                current_qty = int(current_inventory.get(item_id, 0) or 0)
-                new_qty = max(0, current_qty + int(qty_change))
-                if new_qty > 0:
-                    current_inventory[item_id] = new_qty
-                elif item_id in current_inventory:
-                    del current_inventory[item_id]
-            state["inventory"] = current_inventory
-            logger.info(
-                "tool_delta_inventory",
-                character_id=str(character_id),
-                delta=inventory_delta,
-                new_inventory=current_inventory,
-            )
-
-        # 情绪变化
-        mood_delta = tool_result.get("mood_delta")
-        if mood_delta and isinstance(mood_delta, str):
-            state["mood"] = mood_delta
-            logger.info(
-                "tool_delta_mood",
-                character_id=str(character_id),
-                new_mood=mood_delta,
-            )
-
-        # 关系强度变化（暂存到 context，由主事务统一落库）
-        relation_delta = tool_result.get("relation_strength_delta")
-        target_id = tool_result.get("target_id")
-        if relation_delta and target_id:
-            pending = context.setdefault("pending_relation_deltas", [])
-            pending.append({"target_id": str(target_id), "delta": int(relation_delta)})
-            logger.info(
-                "tool_delta_relation_pending",
-                character_id=str(character_id),
-                target_id=str(target_id),
-                delta=relation_delta,
-            )
-
-        # 双向送礼：暂存收礼方库存增量与收礼记忆，在主事务内与送礼方扣减原子落库
-        recipient_inv = tool_result.get("recipient_inventory_delta")
-        if recipient_inv and isinstance(recipient_inv, dict) and target_id:
-            gifts = context.setdefault("pending_recipient_gifts", [])
-            gifts.append(
-                {
-                    "target_id": str(target_id),
-                    "inventory_delta": dict(recipient_inv),
-                    "item_id": str(tool_result.get("item_id") or ""),
-                    "item_name": str(tool_result.get("item_name") or tool_result.get("item_id") or "礼物"),
-                    "location": str(state.get("location") or "unknown"),
-                }
-            )
-
-    async def _apply_pending_artifacts(
-        self,
-        session: AsyncSession,
-        character_id: UUID,
-        context: dict[str, Any],
-    ) -> None:
-        """将 ReAct 阶段暂存的工具产物落入 _execute_action 主事务（单一事务语义）
-
-        - pending_relation_deltas：工具产生的关系增量
-        - pending_tool_memories：工具调用记忆，经 EpisodeService
-          复用 exists_recent_duplicate 近邻去重，与原独立提交路径语义一致
-
-        任一写入失败随主事务整体回滚，杜绝部分提交。
-        """
-        graph = RelationGraph(session, self.redis)
-        for item in context.get("pending_relation_deltas") or []:
-            rel_target = UUID(str(item["target_id"]))
-            delta = int(item["delta"])
-            snap_ab, _snap_ba = await graph.update_on_interaction(character_id, rel_target, strength_delta=delta)
-            context.setdefault("relations", {})[str(rel_target)] = snap_ab.strength
-            logger.info(
-                "tool_delta_relation_applied",
-                character_id=str(character_id),
-                target_id=str(rel_target),
-                delta=delta,
-                new_strength=snap_ab.strength,
-            )
-
-        # 双向送礼落库：增加收礼方库存、刷新其缓存，并写入收礼情景记忆
-        pending_gifts = context.get("pending_recipient_gifts") or []
-        if pending_gifts:
-            char_repo = CharacterRepository(session)
-            gift_mem_repo = MemoryRepository(session)
-            gift_episode_svc = EpisodeService(self.llm, gift_mem_repo, prompts=self.prompts)
-            giver_name = getattr(context.get("character"), "name", None) or str(character_id)
-            for gift in pending_gifts:
-                try:
-                    recipient_id = UUID(str(gift["target_id"]))
-                except (ValueError, TypeError):
-                    continue
-                target_pair = await char_repo.get_character_with_state(recipient_id)
-                if target_pair is None:
-                    continue
-                target_char, target_state = target_pair
-                target_inv = dict(target_state.inventory or {}) if target_state else {}
-                for gid, qty in (gift.get("inventory_delta") or {}).items():
-                    new_qty = max(0, int(target_inv.get(gid, 0) or 0) + int(qty))
-                    if new_qty > 0:
-                        target_inv[gid] = new_qty
-                    elif gid in target_inv:
-                        del target_inv[gid]
-                await char_repo.update_state(recipient_id, inventory=target_inv)
-                if self.redis is not None:
-                    try:
-                        await self.redis.hset(
-                            f"char:{recipient_id}:state",
-                            mapping=encode_state_mapping({"inventory": target_inv}),  # type: ignore[arg-type]
-                        )
-                    except Exception:
-                        pass
-                await gift_episode_svc.create_episode(
-                    recipient_id,
-                    f"收到了{giver_name}送的{gift['item_name']}，觉得很开心。",
-                    action_id="receive_gift",
-                    location=gift.get("location"),
-                    importance=_TOOL_MEMORY_IMPORTANCE,
-                    character_name=target_char.name,
-                    reason=f"收到{giver_name}的礼物",
-                    mood="happy",
-                    related_characters=[character_id],
-                )
-
-        pending_memories = context.get("pending_tool_memories") or []
-        if not pending_memories:
-            return
-        mem_repo = MemoryRepository(session)
-        episode_service = EpisodeService(self.llm, mem_repo, prompts=self.prompts)
-        for item in pending_memories:
-            await episode_service.create_episode(
-                character_id,
-                item["content"],
-                action_id="use_tool",
-                location=item["location"],
-                importance=_TOOL_MEMORY_IMPORTANCE,
-                character_name=context["character"].name,
-                reason=item["reason"],
-                mood=item["mood"],
-            )
 
     @staticmethod
     def _current_world_hour(context: dict[str, Any]) -> int | None:
@@ -1425,6 +929,19 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
                 lock_lost=lost,
             )
 
+            # 主 PG 事务提交后再刷新双向送礼收礼方的 Redis 背包缓存，避免事务回滚产生幽灵缓存
+            for recipient_id, target_inv in context.pop("post_commit_recipient_inventories", []):
+                if self.redis is not None:
+                    try:
+                        await self.redis.hset(
+                            f"char:{recipient_id}:state",
+                            mapping=encode_state_mapping({"inventory": target_inv}),  # type: ignore[arg-type]
+                        )
+                    except Exception:
+                        from src.core.reconcile import request_character_repair
+
+                        await request_character_repair(self.redis, recipient_id)
+
             # 记录执行后状态供记忆沉淀使用
             context["post_state"] = new_state
 
@@ -1518,79 +1035,21 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin):
 
     @staticmethod
     def _build_memory_content(character_name: str, state: dict[str, Any], decision: DecisionResult) -> str:
-        """生成叙事化记忆正文
-
-        此前固定句式「{name}在{location}执行了{action}。理由：{reason}」
-        让所有记忆向量语义雷同、检索区分度低。按动作类别套用差异化
-        叙事骨架，理由自然融入句中而非标签式拼接。
-        """
-        location = state.get("location") or "路上"
-        action = decision.action
-        reason = (decision.reason or "").strip().rstrip("。.")
-
-        _NARRATIVE_SKELETONS = {
-            "move": "{name}动身前往{location}。{reason}",
-            "chat_with": "{name}在{location}和人聊了会儿天。{reason}",
-            "group_activity": "{name}在{location}参加了一次小聚。{reason}",
-            "eat": "{name}在{location}吃了点东西。{reason}",
-            "eat_at_home": "{name}在家简单吃了顿饭。{reason}",
-            "sleep": "{name}在{location}睡了一觉。{reason}",
-            "relax": "{name}在{location}放松了一会儿。{reason}",
-            "read_book": "{name}在{location}静静看了会儿书。{reason}",
-            "use_phone": "{name}在{location}刷了会儿手机。{reason}",
-            "charge_phone": "{name}在家给手机充了电。{reason}",
-            "work_parttime_cafe": "{name}在咖啡店认真打工。{reason}",
-            "work_parttime_store": "{name}在便利店值班打工。{reason}",
-            "study": "{name}在{location}专注学习。{reason}",
-            "wait": "{name}在{location}发了会儿呆。{reason}",
-        }
-        skeleton = _NARRATIVE_SKELETONS.get(action)
-        if skeleton:
-            return skeleton.format(name=character_name, location=location, reason=reason)
-        if reason:
-            return f"{character_name}在{location}{action}。起因是：{reason}"
-        return f"{character_name}在{location}{action}。"
+        """委托 memory_pipeline.build_memory_content 生成差异化叙事记忆正文。"""
+        return build_memory_content(character_name, state, decision)
 
     @staticmethod
     def _should_persist_memory(decision: DecisionResult, context: dict[str, Any], importance: int) -> bool:
-        """记忆写入显著性门禁：满足重要度达标、同场景社交或位置迁移之一才落库。"""
-        if not settings.memory_write_gate_enabled:
-            return True
-        if importance >= settings.memory_write_min_importance:
-            return True
-        if context.get("nearby_characters"):
-            return True
-        old_location = context["state"].get("location")
-        new_location = (context.get("post_state") or {}).get("location")
-        return bool(new_location and old_location != new_location)
+        """委托 memory_pipeline.should_persist_memory 执行显著性门禁判断。"""
+        return should_persist_memory(decision, context, importance)
 
     @trace_span("memory.write")
     async def _memorize(self, character_id: UUID, decision: DecisionResult, context: dict[str, Any]) -> None:
-        """记忆沉淀
-
-        流程：
-        1. 生成记忆内容（基于 Action + 状态）
-        2. 写入 MemoryEpisode
-        3. 检查是否需要反思
-
-        Args:
-            character_id: 角色 ID
-            decision: 决策结果
-            context: 感知环境结果
-        """
+        """记忆沉淀：计算重要度 -> 显著性门禁 -> 写入 MemoryEpisode -> 触发反思检查。"""
         character = context["character"]
         state = context.get("post_state") or context["state"]
 
-        base_importance = settings.action_base_importance.get(decision.action, 5)
-        _EMOTION_KEYWORDS = ["开心", "兴奋", "生气", "难过", "惊讶"]
-        reason_lower = (decision.reason or "").lower()
-        if any(kw in reason_lower for kw in _EMOTION_KEYWORDS):
-            boosted = min(
-                settings.memory_emotion_boost_max_total,
-                base_importance + settings.action_emotion_importance_boost,
-            )
-            base_importance = max(base_importance, boosted)
-        importance = max(1, min(10, base_importance))
+        importance = compute_action_importance(decision)
 
         if not self._should_persist_memory(decision, context, importance):
             MEMORY_WRITE_GATED_TOTAL.labels(action_id=decision.action).inc()

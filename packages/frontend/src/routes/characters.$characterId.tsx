@@ -69,11 +69,19 @@ function CharacterDetailPage() {
   const [input, setInput] = useState("");
   const [optimisticMessages, setOptimisticMessages] = useState<Message[]>([]);
   const [wsPending, setWsPending] = useState(false);
+  const [safetyNotice, setSafetyNotice] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  const handleReplyMeta = (content: string, messageId: string | null | undefined, error: string | null | undefined) => {
+    if (error === "crisis_safety_routed" || error === "prompt_injection_blocked" || (!messageId && content)) {
+      setSafetyNotice(content);
+    }
+  };
 
   // WS 实时通道优先，收到回复或错误时再清理乐观消息（避免 500ms 定时清理造成消息闪失）
   const chat = useChatSocket(characterId, {
     onError: (msg) => toast.error(msg || "消息发送失败"),
+    onReply: (frame) => handleReplyMeta(frame.content, frame.message_id, frame.error),
     onSettled: () => {
       setWsPending(false);
       setOptimisticMessages([]);
@@ -130,7 +138,8 @@ function CharacterDetailPage() {
       sendMessage.mutate(
         { characterId, userId: currentUserId ?? "web_user", content },
         {
-          onSuccess: () => {
+          onSuccess: (res) => {
+            handleReplyMeta(res.data.content, res.data.message_id, res.data.error);
             setOptimisticMessages((prev) => prev.filter((m) => m.id !== optimisticMsg.id));
           },
           onError: () => {
@@ -190,6 +199,18 @@ function CharacterDetailPage() {
               </p>
               {character.backstory && (
                 <p className="text-sm text-twilight-300 mt-2 line-clamp-2">{character.backstory}</p>
+              )}
+              {Array.isArray(character.traits?.evolved_traits) && character.traits.evolved_traits.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 mt-2">
+                  {(character.traits.evolved_traits as string[]).map((trait) => (
+                    <span
+                      key={trait}
+                      className="px-2 py-0.5 rounded-full text-[11px] bg-sakura-50 text-sakura-600 border border-sakura-200/70"
+                    >
+                      🌱 成长：{trait}
+                    </span>
+                  ))}
+                </div>
               )}
             </div>
           </div>
@@ -330,6 +351,18 @@ function CharacterDetailPage() {
               >
                 {messagesFetching ? "加载中..." : "加载更多"}
               </AnimeButton>
+            </div>
+          )}
+          {safetyNotice && (
+            <div className="mb-3 px-4 py-3 rounded-2xl bg-amber-50/95 border border-amber-300 text-xs text-amber-900 leading-relaxed whitespace-pre-line flex items-start justify-between gap-2">
+              <span>{safetyNotice}</span>
+              <button
+                type="button"
+                onClick={() => setSafetyNotice(null)}
+                className="text-amber-700 hover:underline shrink-0"
+              >
+                关闭
+              </button>
             </div>
           )}
           <div className="space-y-2 mb-4 max-h-96 overflow-y-auto pr-2">

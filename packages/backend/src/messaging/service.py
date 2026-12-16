@@ -141,6 +141,7 @@ class JsonFieldStreamExtractor:
             out.append(ch)
         return "".join(out)
 
+
 # 出站回复泄露过滤：剥离内部 UUID、字段名或残留 JSON 键
 _OUTBOUND_LEAK_PATTERNS: tuple[tuple[str, str], ...] = (
     ("uuid", r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"),
@@ -459,6 +460,38 @@ class MessageService:
                 "error": "prompt_injection_blocked",
             }
 
+        # 0.5 心理危机安全闸门：明确自伤/极端危机信号优先于角色扮演，返回权威求助资源且不写入角色长期记忆
+        from src.security.crisis_guard import CrisisGuard
+
+        is_crisis, crisis_rule = CrisisGuard().check_crisis(content)
+        if is_crisis:
+            from src.observability.metrics import MESSAGE_PROCESSED_TOTAL
+
+            MESSAGE_PROCESSED_TOTAL.labels(platform=platform, status="success").inc()
+            support_text = CrisisGuard.support_reply()
+            if on_delta is not None:
+                await on_delta(support_text)
+            logger.warning(
+                "crisis_safety_routed",
+                character_id=str(character_id),
+                user_id=user_id,
+                rule=crisis_rule,
+            )
+            return {
+                "conversation_id": None,
+                "message_id": None,
+                "content": support_text,
+                "tokens": 0,
+                "cost": 0.0,
+                "error": "crisis_safety_routed",
+            }
+
+        # 用户主动发来正常消息：重置该角色对本用户的连续未回复主动分享计数
+        if self.redis is not None:
+            from src.messaging.share_preferences import reset_share_ignored
+
+            await reset_share_ignored(self.redis, user_id, str(character_id))
+
         # 消毒用户输入（移除危险内容 + 控制字符 + 长度截断）
         content = _prompt_guard.sanitize_user_input(content)
 
@@ -640,11 +673,9 @@ class MessageService:
         Returns:
             模板参数字典
         """
-        personality = (character.traits or {}).get("personality", [])
-        if isinstance(personality, list):
-            personality_text = "、".join(personality)
-        else:
-            personality_text = str(personality)
+        from src.core.character.decision_builder import format_personality_with_growth
+
+        personality_text = format_personality_with_growth(getattr(character, "traits", None), sep="、")
 
         # 优先使用已压缩的 context 摘要
         context_summary = ""
@@ -655,6 +686,12 @@ class MessageService:
         live_location = state.location or "未知"
         live_stamina = state.stamina
         live_mood = state.mood or "calm"
+        live_valence: float | None = (
+            float(state.mood_valence) if getattr(state, "mood_valence", None) is not None else None
+        )
+        live_arousal: float | None = (
+            float(state.mood_arousal) if getattr(state, "mood_arousal", None) is not None else None
+        )
         if self.redis:
             from src.core.state_codec import decode_state_value
 
@@ -678,6 +715,24 @@ class MessageService:
                     decoded_mood = decode_state_value("mood", raw_mood)
                     if isinstance(decoded_mood, str) and decoded_mood.strip():
                         live_mood = decoded_mood
+                raw_val = cached_char.get("mood_valence")
+                if raw_val is not None:
+                    decoded_val = decode_state_value("mood_valence", raw_val)
+                    if isinstance(decoded_val, int | float) and not isinstance(decoded_val, bool):
+                        live_valence = float(decoded_val)
+                raw_aro = cached_char.get("mood_arousal")
+                if raw_aro is not None:
+                    decoded_aro = decode_state_value("mood_arousal", raw_aro)
+                    if isinstance(decoded_aro, int | float) and not isinstance(decoded_aro, bool):
+                        live_arousal = float(decoded_aro)
+
+        mood_prompt_value = live_mood
+        if live_valence is not None and live_arousal is not None:
+            from src.config import settings as _cfg
+            from src.core.character.emotion import describe_emotion
+
+            if _cfg.continuous_emotion_enabled:
+                mood_prompt_value = f"{live_mood}（{describe_emotion(live_valence, live_arousal)}）"
 
         # 读取世界状态（虚拟时间/天气）
         world_time = "未知"
@@ -747,7 +802,7 @@ class MessageService:
             "weather": weather,
             "location": live_location,
             "energy": live_stamina,
-            "mood": live_mood,
+            "mood": mood_prompt_value,
             "context_summary": context_summary or "（新对话，暂无摘要）",
             "group_context": group_context_text,
             "person_memory": person_memory_text,
@@ -890,7 +945,8 @@ class MessageService:
             try:
                 gossips = await MemoryRepository(session).fetch_recent_gossip(character_id, hours=24, limit=2)
                 if gossips:
-                    gossip_text = "\n".join(f"- {g}" for g in gossips)
+                    # 与 perception.py 一致，用 <hearsay> 隔离低可信二手传闻边界
+                    gossip_text = "\n".join(f"- <hearsay>{g}</hearsay>" for g in gossips)
             except Exception as e:
                 await session.rollback()
                 logger.warning(

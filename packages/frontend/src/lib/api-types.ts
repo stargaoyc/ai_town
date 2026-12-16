@@ -64,6 +64,8 @@ export interface MapCharacter {
   occupation?: string | null;
   location: string;
   mood?: string | null;
+  mood_valence?: number | null;
+  mood_arousal?: number | null;
   stamina: number;
   satiety: number;
   current_action_id?: string | null;
@@ -225,4 +227,39 @@ export interface VoiceStatus {
   provider: string;
   model: string | null;
   default_voice: string;
+}
+
+export interface PersonMemoryFactEntry {
+  id: string;
+  content: string;
+  platform: string;
+  trust_level: string;
+  valid_from?: string | null;
+  created_at?: string | null;
+}
+
+export interface SharePreferences {
+  quiet_hours_enabled: boolean;
+  quiet_start_hour: number;
+  quiet_end_hour: number;
+  muted_characters: string[];
+  adaptive_backoff_enabled: boolean;
+}
+
+export interface TownBulletinEntry {
+  id: string;
+  author: string;
+  title: string;
+  content: string;
+  created_at: string;
+}
+
+export interface GiftDropResult {
+  success: boolean;
+  character_id: string;
+  character_name: string;
+  item_id: string;
+  item_name: string;
+  new_mood: string;
+  memory_recorded: boolean;
 }

@@ -12,7 +12,7 @@
 
 ## Architecture Highlights
 
-AI Town uses a four-plane modular architecture designed for both single-container local runs and horizontally scaled production deployments (see [RFC-0001](docs/rfc/0001-event-driven-actor-architecture.md), [RFC-0002](docs/rfc/0002-architecture-closure-and-flagship-polish.md), [RFC-0003](docs/rfc/0003-cognitive-memory-and-efficiency-v3.md), and [RFC-0004](docs/rfc/0004-world-pack-replay-and-open-interop.md)):
+AI Town uses a four-plane modular architecture designed for both single-container local runs and horizontally scaled production deployments (see [RFC-0001](docs/rfc/0001-event-driven-actor-architecture.md), [RFC-0002](docs/rfc/0002-architecture-closure-and-flagship-polish.md), [RFC-0003](docs/rfc/0003-cognitive-memory-and-efficiency-v3.md), [RFC-0004](docs/rfc/0004-world-pack-replay-and-open-interop.md), [RFC-0005](docs/rfc/0005-companion-safety-intervention-and-ux.md), and [RFC-0006](docs/rfc/0006-modular-decomposition-and-living-world-v4.md)):
 
 ```text
                         Web (React 19)  /  QQ (OneBot v11/v12)
@@ -52,6 +52,13 @@ AI Town uses a four-plane modular architecture designed for both single-containe
 ### Prerequisites
 - **Docker & Docker Compose** (recommended), or **Python 3.13+ (`uv`)**, **Node.js 22+ (`pnpm 11+`)**, **PostgreSQL 18+ (`pgvector`)**, **Redis 8.0+**
 
+### 0. 30-Second Zero-Config, Zero-Key Demo
+
+```bash
+docker compose -f docker-compose.demo.yml up -d
+# Open http://localhost:80 (demo login: admin / admin123)
+```
+
 ### 1. Docker Compose (All-in-One)
 
 ```bash
@@ -65,6 +72,18 @@ docker compose up -d
 
 - **Web Dashboard & 2D Map**: `http://localhost:80`
 - **Backend OpenAPI Docs**: `http://localhost:8001/docs`
+
+### 1b. Zero-Bill Local Models (Ollama / LM Studio / vLLM)
+
+```bash
+# In .env (use host.docker.internal when running inside Docker):
+OPENAI_API_KEY=ollama
+OPENAI_BASE_URL=http://host.docker.internal:11434/v1
+MODEL_CHAT=qwen2.5:14b
+MODEL_UTILITY=qwen2.5:7b
+EMBEDDING_MODEL_URL=http://host.docker.internal:11434/v1
+MODEL_EMBEDDING=qwen3-embedding:8b
+```
 
 ### 2. Split API + Sharded Worker Deployment
 
@@ -107,6 +126,8 @@ pnpm run lint && pnpm run typecheck && pnpm test -- --run
 - [RFC-0002: Architecture Closure & Flagship Polish](docs/rfc/0002-architecture-closure-and-flagship-polish.md)
 - [RFC-0003: Cognitive Memory, Efficiency & Emotion Dynamics](docs/rfc/0003-cognitive-memory-and-efficiency-v3.md)
 - [RFC-0004: Declarative World Pack, Replay & Open Interop](docs/rfc/0004-world-pack-replay-and-open-interop.md)
+- [RFC-0005: Companion Safety, User-Editable Memory & Pen-Pal Intervention](docs/rfc/0005-companion-safety-intervention-and-ux.md)
+- [RFC-0006: Modular Decomposition, Seed Lore, Personality Growth & Dual-Mode UX](docs/rfc/0006-modular-decomposition-and-living-world-v4.md)
 - [Deployment & Operations Guide](docs/deployment.md)
 - [Configuration Reference](docs/config-reference.md)
 - [Contributing Guide](CONTRIBUTING.md)

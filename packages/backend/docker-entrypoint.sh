@@ -10,4 +10,9 @@ else
     echo "[entrypoint] RUN_MIGRATIONS=0, skipping migrations"
 fi
 
+if [ "${AUTO_SEED_DEMO:-0}" = "1" ]; then
+    echo "[entrypoint] seeding demo characters if empty..."
+    python -m scripts.seed_demo || true
+fi
+
 exec "$@"

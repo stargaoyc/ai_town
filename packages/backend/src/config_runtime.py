@@ -39,6 +39,8 @@ class RuntimeConfig(BaseModel):
     character_max_concurrent: int | None = Field(default=None, description="角色并发上限")
     llm_daily_budget_usd: float | None = Field(default=None, description="LLM 日预算（美元）")
     idle_autopause_minutes: int | None = Field(default=None, description="空闲自动降频阈值（分钟，0=禁用）")
+    world_clock_mode: str | None = Field(default=None, description="世界时钟模式（accelerated / realtime）")
+    story_director_enabled: bool | None = Field(default=None, description="启用轻量小镇故事导演")
     log_level: str | None = Field(default=None, description="日志级别")
 
     @model_validator(mode="after")
@@ -67,6 +69,8 @@ class RuntimeConfig(BaseModel):
             raise ValueError("llm_daily_budget_usd 不能为负数")
         if self.idle_autopause_minutes is not None and self.idle_autopause_minutes < 0:
             raise ValueError("idle_autopause_minutes 不能为负数")
+        if self.world_clock_mode is not None and self.world_clock_mode not in ("accelerated", "realtime"):
+            raise ValueError("world_clock_mode 必须是 accelerated 或 realtime")
         if self.log_level is not None and self.log_level not in ("debug", "info", "warning", "error"):
             raise ValueError("log_level 必须是 debug/info/warning/error")
         return self

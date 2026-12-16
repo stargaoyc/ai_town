@@ -33,26 +33,70 @@ class DailyPlanService:
             实际生成计划数
         """
         day_key = world_now.date()
-        created = 0
+        # 阶段一：短会话筛选需要生成今日计划的活跃角色，避免持 DB 连接等待多轮 LLM 调用
+        pending_chars: list[tuple[Any, str, str, str]] = []
         async with self.session_factory() as session:
             chars = await CharacterRepository(session).get_active_characters()
             plan_repo = PlanRepository(session)
             for char in chars:
                 if await plan_repo.has_daily_plan_on(char.id, day_key):
                     continue
-                created += await self._generate_for_character(plan_repo, char, world_now)
+                personality = ", ".join((char.traits or {}).get("personality", [])) or "无"
+                pending_chars.append((char.id, char.name, personality, char.backstory or "无"))
+
+        # 阶段二：在数据库事务外调用 LLM 生成计划，成功后逐角色短会话落库
+        created = 0
+        for char_id, char_name, personality, backstory in pending_chars:
+            plans = await self._request_daily_plans(
+                char_id=char_id,
+                char_name=char_name,
+                personality=personality,
+                backstory=backstory,
+                world_now=world_now,
+            )
+            if not plans:
+                continue
+            async with self.session_factory() as session:
+                plan_repo = PlanRepository(session)
+                count_for_char = 0
+                for item in plans:
+                    await plan_repo.create_plan(
+                        char_id,
+                        title=item["title"],
+                        description=item["description"],
+                        reason=item["reason"],
+                        type="daily",
+                        priority=3,
+                        plan_date=day_key,
+                    )
+                    count_for_char += 1
+                created += count_for_char
+                if count_for_char:
+                    logger.info(
+                        "daily_plan_created",
+                        character_id=str(char_id),
+                        count=count_for_char,
+                        day=str(day_key),
+                    )
         if created:
             logger.info("daily_plans_generated", day=str(day_key), count=created)
         return created
 
-    async def _generate_for_character(self, plan_repo: PlanRepository, char: Any, world_now: datetime) -> int:
-        """为单个角色生成当日计划（LLM 结构化输出 → 落库）"""
-        personality = ", ".join((char.traits or {}).get("personality", [])) or "无"
+    async def _request_daily_plans(
+        self,
+        *,
+        char_id: Any,
+        char_name: str,
+        personality: str,
+        backstory: str,
+        world_now: datetime,
+    ) -> list[dict[str, Any]]:
+        """在事务外调用 LLM 生成单角色的当日计划条目列表。"""
         prompt = self.prompts.render(
             "daily_plan",
-            character_name=char.name,
+            character_name=char_name,
             personality=personality,
-            backstory=char.backstory or "无",
+            backstory=backstory,
             world_time=world_now.isoformat(),
         )
         schema = {
@@ -78,11 +122,10 @@ class DailyPlanService:
             except TypeError:
                 result = await self.llm.structured_output(prompt, schema)
         except Exception as e:
-            logger.warning("daily_plan_llm_failed", character_id=str(char.id), error=str(e))
-            return 0
+            logger.warning("daily_plan_llm_failed", character_id=str(char_id), error=str(e))
+            return []
 
-        created = 0
-        plan_date = world_now.date()
+        items: list[dict[str, Any]] = []
         for item in result.get("plans", [])[:_DAILY_PLAN_MAX_PER_CHARACTER]:
             if not isinstance(item, dict):
                 continue
@@ -91,21 +134,11 @@ class DailyPlanService:
                 continue
             description = item.get("description")
             reason = item.get("reason")
-            await plan_repo.create_plan(
-                char.id,
-                title=title.strip()[:180],
-                description=description.strip()[:1000] if isinstance(description, str) else None,
-                reason=reason.strip()[:2000] if isinstance(reason, str) and reason.strip() else None,
-                type="daily",
-                priority=3,
-                plan_date=plan_date,
+            items.append(
+                {
+                    "title": title.strip()[:180],
+                    "description": description.strip()[:1000] if isinstance(description, str) else None,
+                    "reason": reason.strip()[:2000] if isinstance(reason, str) and reason.strip() else None,
+                }
             )
-            created += 1
-        if created:
-            logger.info(
-                "daily_plan_created",
-                character_id=str(char.id),
-                count=created,
-                day=str(plan_date),
-            )
-        return created
+        return items

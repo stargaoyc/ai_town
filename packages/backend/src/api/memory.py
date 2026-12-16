@@ -5,10 +5,12 @@
 - 角色对用户的记忆：Person Memory
 """
 
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from sqlalchemy import select
 from structlog import get_logger
 
 from src.auth.rbac import (
@@ -17,6 +19,8 @@ from src.auth.rbac import (
     require_role,
 )
 from src.core.clock import world_time_from_state
+from src.db.models import MemoryEpisode
+from src.db.repositories import CharacterRepository, ConversationRepository, MessageRepository
 from src.db.session import db
 from src.memory.diary_service import DiaryService
 from src.memory.person_memory_service import PersonMemoryService
@@ -24,8 +28,12 @@ from src.runtime import get_redis
 from src.schemas.api_out import (
     DiariesListOut,
     DiaryGeneratedOut,
+    KeepsakeOut,
     MemoriesListOut,
     PersonMemoriesListOut,
+    PersonMemoryEntriesListOut,
+    PersonMemoryEntryConfirmedOut,
+    PersonMemoryEntryForgottenOut,
     PersonMemoryGetOut,
 )
 
@@ -144,6 +152,223 @@ async def get_person_memory(
     if memory is None:
         return {"data": None, "exists": False}
     return {"data": memory, "exists": True}
+
+
+@router.get("/characters/{character_id}/person-memory/entries", response_model=PersonMemoryEntriesListOut)
+async def list_person_memory_entries(
+    character_id: str,
+    user: PrincipalWithRole,
+    user_id: str | None = Query(None, description="用户标识（缺省为当前登录用户）"),
+    limit: int = Query(50, ge=1, le=200),
+) -> dict[str, Any]:
+    """查看角色对自己当前仍生效的逐条记忆事实（仅本人或 admin/operator）。"""
+    target_user_id = (user_id or user["user_id"]).strip()
+    assert_owner_or_privileged(user, target_user_id)
+
+    try:
+        cid = UUID(character_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid UUID format") from None
+
+    service = _get_person_memory_service()
+    entries = await service.list_active_entries(cid, target_user_id, limit=limit)
+    return {"data": entries, "total": len(entries)}
+
+
+@router.delete(
+    "/characters/{character_id}/person-memory/entries/{entry_id}",
+    response_model=PersonMemoryEntryForgottenOut,
+)
+async def forget_person_memory_entry(
+    character_id: str,
+    entry_id: str,
+    user: PrincipalWithRole,
+    user_id: str | None = Query(None, description="用户标识（缺省为当前登录用户）"),
+) -> dict[str, Any]:
+    """让角色“忘掉”某条关于自己的记忆事实（双时态软失效，仅本人或 admin/operator）。"""
+    target_user_id = (user_id or user["user_id"]).strip()
+    assert_owner_or_privileged(user, target_user_id)
+
+    try:
+        cid = UUID(character_id)
+        eid = UUID(entry_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid UUID format") from None
+
+    service = _get_person_memory_service()
+    forgotten = await service.invalidate_entry(cid, target_user_id, eid)
+    if not forgotten:
+        raise HTTPException(status_code=404, detail="Memory entry not found or already forgotten")
+    return {"success": True, "entry_id": str(eid)}
+
+
+@router.post(
+    "/characters/{character_id}/person-memory/entries/{entry_id}/confirm",
+    response_model=PersonMemoryEntryConfirmedOut,
+)
+async def confirm_person_memory_entry(
+    character_id: str,
+    entry_id: str,
+    user: PrincipalWithRole,
+    user_id: str | None = Query(None, description="用户标识（缺省为当前登录用户）"),
+) -> dict[str, Any]:
+    """将某条待确认事实提升为高可信 `user_confirmed`（仅本人或 admin/operator）。"""
+    target_user_id = (user_id or user["user_id"]).strip()
+    assert_owner_or_privileged(user, target_user_id)
+
+    try:
+        cid = UUID(character_id)
+        eid = UUID(entry_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid UUID format") from None
+
+    service = _get_person_memory_service()
+    confirmed = await service.confirm_entry(cid, target_user_id, eid)
+    if not confirmed:
+        raise HTTPException(status_code=404, detail="Memory entry not found or already invalidated")
+    return {"success": True, "entry_id": str(eid), "trust_level": "user_confirmed"}
+
+
+def render_keepsake_markdown(
+    *,
+    character_name: str,
+    occupation: str | None,
+    user_id: str,
+    generated_at: str,
+    evolved_traits: list[str],
+    profile_summary: str,
+    facts: list[dict[str, Any]],
+    gifts: list[str],
+    recent_messages: list[dict[str, Any]],
+) -> str:
+    """将用户与角色的长期互动资产渲染为可离线珍藏的 Markdown 回忆纪念册。"""
+    lines = [
+        f"# 与「{character_name}」的小镇回忆纪念册",
+        "",
+        f"- **角色**：{character_name}" + (f"（{occupation}）" if occupation else ""),
+        f"- **笔友**：{user_id}",
+        f"- **生成时间**：{generated_at[:19].replace('T', ' ')} UTC",
+        "",
+    ]
+    if evolved_traits:
+        lines.extend(["## 近期成长印记", *[f"- {t}" for t in evolved_traits], ""])
+    if profile_summary:
+        lines.extend(["## TA 对你的长期印象", profile_summary, ""])
+    if facts:
+        lines.append("## 共同记下的点滴")
+        for f in facts:
+            badge = "（已确认）" if f.get("trust_level") == "user_confirmed" else ""
+            lines.append(f"- {f.get('content', '')}{badge}")
+        lines.append("")
+    if gifts:
+        lines.extend(["## 寄往小镇的礼物与心意", *[f"- {g}" for g in gifts], ""])
+    if recent_messages:
+        lines.append("## 近期对话摘录")
+        for m in recent_messages:
+            speaker = "我" if m.get("sender") == "user" else character_name
+            ts = str(m.get("created_at") or "")[:16].replace("T", " ")
+            lines.append(f"- **[{ts}] {speaker}**：{m.get('content', '')}")
+        lines.append("")
+    return "\n".join(lines).strip() + "\n"
+
+
+@router.get("/characters/{character_id}/keepsake", response_model=KeepsakeOut)
+async def export_character_keepsake(
+    character_id: str,
+    user: PrincipalWithRole,
+    format: Literal["json", "markdown"] = Query("json", description="返回格式：json 或 markdown 文件"),
+    user_id: str | None = Query(None, description="用户标识（缺省为当前登录用户）"),
+    message_limit: int = Query(40, ge=1, le=200),
+) -> Any:
+    """导出当前用户与指定角色的「回忆纪念册」（长期印象 + 有效事实 + 礼物 + 对话摘录）。"""
+    target_user_id = (user_id or user["user_id"]).strip()
+    assert_owner_or_privileged(user, target_user_id)
+
+    try:
+        cid = UUID(character_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid UUID format") from None
+
+    async with db.session() as session:
+        char = await CharacterRepository(session).get_by_id(cid)
+        if char is None:
+            raise HTTPException(status_code=404, detail="Character not found")
+
+        convs = await ConversationRepository(session).list_by_character(cid, limit=100)
+        own_convs = [c for c in convs if c.user_id == target_user_id]
+        msg_repo = MessageRepository(session)
+        collected_msgs: list[dict[str, Any]] = []
+        for conv in own_convs:
+            rows = await msg_repo.list_by_conversation(conv.id, limit=message_limit, order_desc=True)
+            for m in rows:
+                collected_msgs.append(
+                    {
+                        "id": str(m.id),
+                        "sender": m.sender,
+                        "content": m.content,
+                        "created_at": m.created_at.isoformat() if m.created_at else "",
+                    }
+                )
+        collected_msgs.sort(key=lambda item: item["created_at"])
+        recent_messages = collected_msgs[-message_limit:]
+
+        gift_rows = (
+            await session.execute(
+                select(MemoryEpisode.content)
+                .where(
+                    MemoryEpisode.character_id == cid,
+                    MemoryEpisode.action_id == "receive_user_gift",
+                )
+                .order_by(MemoryEpisode.timestamp.desc())
+                .limit(20)
+            )
+        ).scalars()
+        # 精确匹配寄件人标记，防止子串匹配导致跨用户礼物泄漏（如 user 与 user_2）
+        gift_marker = f"远方朋友 {target_user_id} 寄来的"
+        gifts = [str(g) for g in gift_rows if gift_marker in str(g)]
+
+    pm_service = _get_person_memory_service()
+    profile = await pm_service.get_memory(cid, target_user_id)
+    facts = await pm_service.list_active_entries(cid, target_user_id, limit=100)
+
+    traits = char.traits if isinstance(char.traits, dict) else {}
+    evolved = [str(t) for t in (traits.get("evolved_traits") or []) if isinstance(t, str) and t.strip()]
+    profile_summary = str((profile or {}).get("content") or "").strip()
+    generated_at = datetime.now(UTC).isoformat()
+
+    markdown = render_keepsake_markdown(
+        character_name=char.name,
+        occupation=char.occupation,
+        user_id=target_user_id,
+        generated_at=generated_at,
+        evolved_traits=evolved,
+        profile_summary=profile_summary,
+        facts=facts,
+        gifts=gifts,
+        recent_messages=recent_messages,
+    )
+
+    if format == "markdown":
+        safe_filename = f"ai-town-keepsake-{cid}.md"
+        return Response(
+            content=markdown.encode("utf-8"),
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{safe_filename}"'},
+        )
+
+    return {
+        "character_id": str(cid),
+        "character_name": char.name,
+        "occupation": char.occupation,
+        "user_id": target_user_id,
+        "generated_at": generated_at,
+        "evolved_traits": evolved,
+        "profile_summary": profile_summary,
+        "facts": facts,
+        "gifts": gifts,
+        "recent_messages": recent_messages,
+        "markdown": markdown,
+    }
 
 
 @router.get("/characters/{character_id}/person-memory/list", response_model=PersonMemoriesListOut)

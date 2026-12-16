@@ -8,6 +8,7 @@ import type {
   Conversation,
   DetailedMetrics,
   DiaryEntry,
+  GiftDropResult,
   LogEntry,
   McpServerEntry,
   McpToolEntry,
@@ -18,10 +19,13 @@ import type {
   NearbyCharacterEntry,
   OnebotMessageEntry,
   PersonMemoryEntry,
+  PersonMemoryFactEntry,
   PlanEntry,
   ReflectionEntry,
   RelationEntry,
   Scene,
+  SharePreferences,
+  TownBulletinEntry,
   TownMapData,
   TownReplayData,
   ShareEntry,
@@ -130,6 +134,18 @@ export const api = {
   getTownMap: () => request<TownMapData>("/town/map"),
   getTownReplay: (hours = 24, bucketMinutes = 15) =>
     request<TownReplayData>(`/town/replay?hours=${hours}&bucket_minutes=${bucketMinutes}`),
+  getTownBulletin: (limit = 10) =>
+    request<{ data: TownBulletinEntry[]; total: number }>(`/town/bulletin?limit=${limit}`),
+  postTownBulletin: (title: string, content: string) =>
+    request<{ data: TownBulletinEntry }>("/town/bulletin", {
+      method: "POST",
+      body: JSON.stringify({ title, content }),
+    }),
+  dropGiftToCharacter: (characterId: string, itemId: string, note = "") =>
+    request<GiftDropResult>("/town/gift-drop", {
+      method: "POST",
+      body: JSON.stringify({ character_id: characterId, item_id: itemId, note }),
+    }),
   moveCharacter: (characterId: string, toScene: string) =>
     request<{ success: boolean; from: string; to: string; duration_minutes: number; path: string[] }>(
       `/characters/${characterId}/move?to_scene=${encodeURIComponent(toScene)}`,
@@ -349,6 +365,12 @@ export const api = {
     }),
   clearAllNotifications: () =>
     request<{ success: boolean }>("/notifications", { method: "DELETE" }),
+  getSharePreferences: () => request<SharePreferences>("/notifications/preferences"),
+  updateSharePreferences: (prefs: SharePreferences) =>
+    request<SharePreferences>("/notifications/preferences", {
+      method: "PUT",
+      body: JSON.stringify(prefs),
+    }),
 
   // ===== 日记系统 =====
   getDiaries: (characterId: string, params?: { period?: string; limit?: number }) => {
@@ -380,6 +402,45 @@ export const api = {
     request<{ data: PersonMemoryEntry[]; total: number }>(
       `/characters/${characterId}/person-memory/list?limit=${limit}`,
     ),
+  getPersonMemoryEntries: (characterId: string, userId?: string, limit = 50) => {
+    const search = new URLSearchParams({ limit: String(limit) });
+    if (userId) search.set("user_id", userId);
+    return request<{ data: PersonMemoryFactEntry[]; total: number }>(
+      `/characters/${characterId}/person-memory/entries?${search.toString()}`,
+    );
+  },
+  forgetPersonMemoryEntry: (characterId: string, entryId: string, userId?: string) => {
+    const qs = userId ? `?user_id=${encodeURIComponent(userId)}` : "";
+    return request<{ success: boolean; entry_id: string }>(
+      `/characters/${characterId}/person-memory/entries/${entryId}${qs}`,
+      { method: "DELETE" },
+    );
+  },
+  confirmPersonMemoryEntry: (characterId: string, entryId: string, userId?: string) => {
+    const qs = userId ? `?user_id=${encodeURIComponent(userId)}` : "";
+    return request<{ success: boolean; entry_id: string; trust_level: string }>(
+      `/characters/${characterId}/person-memory/entries/${entryId}/confirm${qs}`,
+      { method: "POST" },
+    );
+  },
+  exportCharacterKeepsakeMarkdown: async (characterId: string, userId?: string): Promise<string> => {
+    const headers: Record<string, string> = {};
+    const token = getToken();
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const apiKey = getApiKey();
+    if (apiKey) headers["X-API-Key"] = apiKey;
+
+    const search = new URLSearchParams({ format: "markdown" });
+    if (userId) search.set("user_id", userId);
+    const res = await fetch(`${BASE_URL}/characters/${characterId}/keepsake?${search.toString()}`, {
+      headers,
+    });
+    if (!res.ok) {
+      const error = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(error.detail || `HTTP ${res.status}`);
+    }
+    return res.text();
+  },
 
   // ===== 语音合成（可插拔 TTS）=====
   getVoiceStatus: () => request<VoiceStatus>("/voice/status"),
@@ -438,4 +499,8 @@ export type {
   DetailedMetrics,
   DiaryEntry,
   PersonMemoryEntry,
+  PersonMemoryFactEntry,
+  SharePreferences,
+  TownBulletinEntry,
+  GiftDropResult,
 } from "./api-types";

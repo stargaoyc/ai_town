@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Delete, delete, false, func, select, true, tuple_, update
+from sqlalchemy import ColumnElement, Delete, delete, false, func, or_, select, true, tuple_, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from structlog import get_logger
@@ -493,6 +493,7 @@ async def run_person_memory_compaction(session_factory: Any | None = None) -> in
         session_factory: 会话上下文工厂；缺省用全局 db.session
     """
     from src.config import settings as _settings
+    from src.memory.admission import TrustLevel
 
     llm = runtime.get_llm()
     prompts = runtime.get_prompts()
@@ -503,6 +504,7 @@ async def run_person_memory_compaction(session_factory: Any | None = None) -> in
     factory = session_factory or db.session
 
     # 阶段一：短会话读取待压缩候选与当前主档，不在数据库事务内等待外部 LLM I/O
+    # 排除 user_tentative（一时情绪化推测），仅将已稳定/已确认事实合入长期主档
     work_items: list[tuple[UUID, str, str, list[UUID], list[str]]] = []
     async with factory() as session:
         count_stmt = (
@@ -514,6 +516,7 @@ async def run_person_memory_compaction(session_factory: Any | None = None) -> in
             .where(
                 PersonMemoryEntry.compacted.is_(False),
                 PersonMemoryEntry.invalidated_at.is_(None),
+                PersonMemoryEntry.trust_level != TrustLevel.USER_TENTATIVE.value,
             )
             .group_by(PersonMemoryEntry.character_id, PersonMemoryEntry.user_id)
             .having(func.count() >= threshold)
@@ -530,6 +533,7 @@ async def run_person_memory_compaction(session_factory: Any | None = None) -> in
                             PersonMemoryEntry.user_id == user_id,
                             PersonMemoryEntry.compacted.is_(False),
                             PersonMemoryEntry.invalidated_at.is_(None),
+                            PersonMemoryEntry.trust_level != TrustLevel.USER_TENTATIVE.value,
                         )
                         .order_by(PersonMemoryEntry.created_at.asc())
                     )
@@ -574,9 +578,7 @@ async def run_person_memory_compaction(session_factory: Any | None = None) -> in
                 .values(content=merged, updated_at=func.now())
             )
             await session.execute(
-                update(PersonMemoryEntry)
-                .where(PersonMemoryEntry.id.in_(entry_ids))
-                .values(compacted=True)
+                update(PersonMemoryEntry).where(PersonMemoryEntry.id.in_(entry_ids)).values(compacted=True)
             )
         compacted_pairs += 1
 
@@ -780,7 +782,7 @@ async def run_cognition_retention_cycle(session_factory: Any | None = None) -> d
                 session,
                 lambda: _pk_batched_delete(
                     PersonMemoryEntry,
-                    PersonMemoryEntry.compacted.is_(True),
+                    or_(PersonMemoryEntry.compacted.is_(True), PersonMemoryEntry.invalidated_at.is_not(None)),
                     PersonMemoryEntry.created_at < pm_cutoff,
                     batch_size=batch_size,
                 ),

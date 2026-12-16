@@ -71,6 +71,8 @@ class EpisodeService:
         Returns:
             重要性评分 1-10，失败时返回 fallback_importance（调用方规则分）
         """
+        if self.llm is None:
+            return fallback_importance
         from src.runtime import get_prompts
 
         prompts = self._prompts or get_prompts()

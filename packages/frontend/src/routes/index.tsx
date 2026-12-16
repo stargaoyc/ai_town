@@ -1,9 +1,8 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { motion } from "framer-motion";
-import { Activity } from "lucide-react";
+import { Activity, Clock, Map as MapIcon, MessageCircle, Sparkles, Users } from "lucide-react";
 import {
   GlassCard,
-  StatCard,
   ErrorDisplay,
   StatusBadge,
   PageHeader,
@@ -32,128 +31,135 @@ function HomePage() {
   const health = useHealth();
   const world = useWorld();
   const characters = useCharacters({ active_only: true });
+  const activeList = characters.data?.data ?? [];
 
   return (
     <div className="space-y-6 animate-fade-in-up">
-      <PageHeader title="Dashboard" subtitle="二次元 AI 小镇陪伴智能体" icon="🌸" />
+      <PageHeader title="欢迎回到 AI Town" subtitle="走进一座持续呼吸的虚拟小镇，与有自己生活的居民相遇" icon="🌸" />
 
-      <GlassCard>
-        <div className="flex items-center justify-between flex-wrap gap-4">
-          <div>
-            <h2 className="text-xl font-semibold text-twilight-500 flex items-center gap-2">
-              <Activity className="w-5 h-5 text-sakura-500" />
-              系统状态
-            </h2>
-            <p className="text-sm text-twilight-400 mt-1">实时监控小镇运行状况</p>
+      {/* 沉浸式陪伴主入口（Residents / Town View） */}
+      <motion.div
+        variants={container}
+        initial="hidden"
+        animate="show"
+        className="grid md:grid-cols-2 gap-5"
+      >
+        <motion.div variants={item}>
+          <Link to="/map">
+            <GlassCard className="cursor-pointer h-full group border-sakura-200/70 bg-gradient-to-br from-white/80 to-sakura-50/50">
+              <div className="flex items-start justify-between">
+                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-sakura-400 to-twilight-400 flex items-center justify-center text-white shadow-md group-hover:scale-105 transition-transform">
+                  <MapIcon className="w-6 h-6" />
+                </div>
+                <span className="px-2.5 py-1 rounded-full text-xs bg-sakura-100/80 text-sakura-600 font-medium">
+                  实时画布 · 轨迹回放
+                </span>
+              </div>
+              <h2 className="font-bold text-sakura-600 text-xl mt-4">走进 2D 小镇实况</h2>
+              <p className="text-sm text-twilight-500 mt-1.5 leading-relaxed">
+                查看 12 处场景昼夜天气与居民动态、拖动时间轴回看你不在时发生的故事，或向居民寄出远方礼物与广场公告。
+              </p>
+              <div className="mt-4 text-sakura-500 text-sm font-semibold">进入小镇地图 →</div>
+            </GlassCard>
+          </Link>
+        </motion.div>
+
+        <motion.div variants={item}>
+          <Link to="/characters">
+            <GlassCard className="cursor-pointer h-full group border-sky-soft-200/70 bg-gradient-to-br from-white/80 to-sky-soft-50/50">
+              <div className="flex items-start justify-between">
+                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-sky-soft-400 to-twilight-400 flex items-center justify-center text-white shadow-md group-hover:scale-105 transition-transform">
+                  <MessageCircle className="w-6 h-6" />
+                </div>
+                <span className="px-2.5 py-1 rounded-full text-xs bg-sky-soft-100/80 text-sky-soft-600 font-medium">
+                  活跃居民 {characters.data?.total ?? 0} 位
+                </span>
+              </div>
+              <h2 className="font-bold text-sky-soft-600 text-xl mt-4">拜访居民与长期对话</h2>
+              <p className="text-sm text-twilight-500 mt-1.5 leading-relaxed">
+                每段对话都建立在角色当日真实经历与双时态长期记忆之上，支持流式回复、语音朗读与记忆自主管理。
+              </p>
+              <div className="mt-4 text-sky-soft-500 text-sm font-semibold">选择对话角色 →</div>
+            </GlassCard>
+          </Link>
+        </motion.div>
+      </motion.div>
+
+      {/* 活跃居民快捷直达 */}
+      {activeList.length > 0 && (
+        <GlassCard hover={false} className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-twilight-600 flex items-center gap-1.5">
+              <Sparkles className="w-4 h-4 text-sakura-500" />
+              小镇居民快捷联络
+            </h3>
+            <Link to="/characters" className="text-xs text-sakura-500 hover:underline">
+              查看全部 →
+            </Link>
           </div>
-          <StatusBadge
-            status={health.data?.status === "ok" ? "ok" : "error"}
-            label={health.data?.status === "ok" ? "🟢 运行中" : "🔴 异常"}
-          />
+          <div className="flex flex-wrap gap-2">
+            {activeList.slice(0, 8).map((ch) => (
+              <Link
+                key={ch.id}
+                to="/chat/$characterId"
+                params={{ characterId: ch.id }}
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/75 border border-sakura-200/60 text-xs text-twilight-600 hover:bg-sakura-50 hover:border-sakura-300 transition-all"
+              >
+                <span className="w-5 h-5 rounded-full bg-gradient-to-br from-sakura-400 to-twilight-400 text-white text-[10px] font-bold flex items-center justify-center">
+                  {ch.name.slice(0, 1)}
+                </span>
+                <span className="font-medium">{ch.name}</span>
+                {ch.occupation && <span className="text-twilight-400">· {ch.occupation}</span>}
+              </Link>
+            ))}
+          </div>
+        </GlassCard>
+      )}
+
+      {/* 次级世界与引擎遥测状态栏 */}
+      <GlassCard hover={false} className="!py-3.5">
+        <div className="flex items-center justify-between flex-wrap gap-3 text-xs text-twilight-500">
+          <div className="flex items-center gap-3 flex-wrap">
+            <span className="font-semibold text-twilight-600 inline-flex items-center gap-1.5">
+              <Activity className="w-4 h-4 text-sakura-500" />
+              世界与引擎状态
+            </span>
+            {health.data && (
+              <>
+                <StatusBadge
+                  status={health.data.status === "ok" ? "ok" : "error"}
+                  label={health.data.status === "ok" ? "运行正常" : "降级"}
+                />
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="w-3.5 h-3.5 text-sakura-400" />
+                  Tick #{health.data.world_tick}
+                </span>
+                <span>天气：{world.data?.weather ?? "—"}</span>
+                <span className="inline-flex items-center gap-1">
+                  <Users className="w-3.5 h-3.5 text-sky-soft-400" />
+                  在镇 {characters.data?.total ?? 0} 人
+                </span>
+              </>
+            )}
+          </div>
+          <div className="flex items-center gap-3">
+            <Link to="/world" className="text-twilight-400 hover:text-sakura-500">
+              世界动态
+            </Link>
+            <Link to="/admin" className="text-twilight-400 hover:text-sakura-500">
+              导演与运维台
+            </Link>
+          </div>
         </div>
-        {/* 降级原因可见化——角色 Tick 缺员时世界仍在推进（小镇假活） */}
         {(health.data?.degraded_reasons?.length ?? 0) > 0 && (
-          <div className="mt-4 rounded-xl bg-amber-50/80 border border-amber-200/60 px-4 py-2.5 text-sm text-amber-700">
-            ⚠️ 系统降级运行：{health.data?.degraded_reasons?.join("、")} 模块未就绪，
-            世界时钟可能仍在推进但角色行为已停滞。
+          <div className="mt-3 rounded-xl bg-amber-50/80 border border-amber-200/60 px-3 py-2 text-xs text-amber-700">
+            ⚠️ 系统降级运行：{health.data?.degraded_reasons?.join("、")} 模块未就绪，世界时钟可能仍在推进但角色行为已停滞。
           </div>
         )}
       </GlassCard>
 
       {health.isLoading && <SkeletonList count={1} />}
       {health.error && <ErrorDisplay error={health.error} />}
-
-      {health.data && (
-        <motion.div
-          variants={container}
-          initial="hidden"
-          animate="show"
-          className="grid grid-cols-2 md:grid-cols-4 gap-4"
-        >
-          <motion.div variants={item}>
-            <StatCard
-              title="World Tick"
-              value={`#${health.data.world_tick}`}
-              icon="⏱️"
-              color="sakura"
-            />
-          </motion.div>
-          <motion.div variants={item}>
-            <StatCard
-              title="Redis"
-              value={health.data.redis === "connected" ? "已连接" : "断开"}
-              icon="🔴"
-              color="sky"
-            />
-          </motion.div>
-          <motion.div variants={item}>
-            <StatCard title="天气" value={world.data?.weather ?? "—"} icon="🌤️" color="twilight" />
-          </motion.div>
-          <motion.div variants={item}>
-            <StatCard
-              title="活跃角色"
-              value={characters.data?.total ?? 0}
-              icon="👥"
-              color="sakura"
-            />
-          </motion.div>
-        </motion.div>
-      )}
-
-      <motion.div
-        variants={container}
-        initial="hidden"
-        animate="show"
-        className="grid md:grid-cols-3 gap-4"
-      >
-        <motion.div variants={item}>
-          <Link to="/characters">
-            <GlassCard className="cursor-pointer h-full group">
-              <div className="flex items-start justify-between">
-                <div className="text-4xl mb-3 group-hover:scale-110 transition-transform">👥</div>
-                <div className="w-8 h-8 rounded-full bg-sakura-100 flex items-center justify-center text-sakura-500 opacity-0 group-hover:opacity-100 transition-opacity">
-                  →
-                </div>
-              </div>
-              <h3 className="font-semibold text-sakura-600 text-lg">角色管理</h3>
-              <p className="text-sm text-twilight-400 mt-1">查看角色状态、对话与记忆</p>
-              <div className="mt-3 text-sakura-400 text-sm font-medium">查看详情 →</div>
-            </GlassCard>
-          </Link>
-        </motion.div>
-
-        <motion.div variants={item}>
-          <Link to="/world">
-            <GlassCard className="cursor-pointer h-full group">
-              <div className="flex items-start justify-between">
-                <div className="text-4xl mb-3 group-hover:scale-110 transition-transform">🌍</div>
-                <div className="w-8 h-8 rounded-full bg-sky-soft-100 flex items-center justify-center text-sky-soft-500 opacity-0 group-hover:opacity-100 transition-opacity">
-                  →
-                </div>
-              </div>
-              <h3 className="font-semibold text-sky-soft-500 text-lg">世界状态</h3>
-              <p className="text-sm text-twilight-400 mt-1">虚拟时间、天气与事件</p>
-              <div className="mt-3 text-sky-soft-400 text-sm font-medium">查看详情 →</div>
-            </GlassCard>
-          </Link>
-        </motion.div>
-
-        <motion.div variants={item}>
-          <Link to="/map">
-            <GlassCard className="cursor-pointer h-full group">
-              <div className="flex items-start justify-between">
-                <div className="text-4xl mb-3 group-hover:scale-110 transition-transform">🗺️</div>
-                <div className="w-8 h-8 rounded-full bg-twilight-100 flex items-center justify-center text-twilight-500 opacity-0 group-hover:opacity-100 transition-opacity">
-                  →
-                </div>
-              </div>
-              <h3 className="font-semibold text-twilight-500 text-lg">小镇地图</h3>
-              <p className="text-sm text-twilight-400 mt-1">场景热力图与角色分布</p>
-              <div className="mt-3 text-twilight-400 text-sm font-medium">查看详情 →</div>
-            </GlassCard>
-          </Link>
-        </motion.div>
-      </motion.div>
     </div>
   );
 }

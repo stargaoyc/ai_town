@@ -451,9 +451,7 @@ class TestAuditClosureRegressions:
         assert await replica_b.revoke_key_async(raw_key, redis=shared_redis) is True
         assert await replica_b.validate_key_async(raw_key, redis=shared_redis) is None
 
-    async def test_admin_command_subscriber_executes_remote_world_tick(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_admin_command_subscriber_executes_remote_world_tick(self, monkeypatch: pytest.MonkeyPatch) -> None:
         import json
 
         import src.messaging.event_subscriber as sub_module
@@ -483,9 +481,7 @@ class TestAuditClosureRegressions:
         assert ok is True
         assert tick_calls == 1
 
-    async def test_shop_price_reflects_world_resource_market_multiplier(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_shop_price_reflects_world_resource_market_multiplier(self, monkeypatch: pytest.MonkeyPatch) -> None:
         import json
 
         import src.tools.shop as shop_module
@@ -644,9 +640,7 @@ class TestAuditClosureRegressions:
         assert events == []
         assert len(captured_sql) == 1
 
-    async def test_town_map_endpoint_returns_scenes_edges_and_characters(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_town_map_endpoint_returns_scenes_edges_and_characters(self, monkeypatch: pytest.MonkeyPatch) -> None:
         import src.api.town as town_mod
 
         root = find_project_root()
@@ -762,9 +756,7 @@ class TestAuditClosureRegressions:
         assert decode_state_value("money", "") == 0
         assert decode_state_value("money", "bad") == 0
 
-    async def test_admin_command_character_tick_routes_by_shard(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_admin_command_character_tick_routes_by_shard(self, monkeypatch: pytest.MonkeyPatch) -> None:
         import json
 
         import src.messaging.event_subscriber as sub_module
@@ -902,9 +894,7 @@ class TestAuditClosureRegressions:
         assert isinstance(ev.payload, list)
         assert isinstance(entry.payload, list)
 
-    async def test_diary_service_generate_diary_returns_iso_strings(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_diary_service_generate_diary_returns_iso_strings(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from src.memory.diary_service import DiaryService
         from src.schemas.api_out import DiaryOut
 
@@ -984,9 +974,7 @@ class TestAuditClosureRegressions:
         assert changes["satiety"] == 40
         assert changes["money"] == 100
 
-    async def test_message_service_redis_overlay_isolates_dirty_fields(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_message_service_redis_overlay_isolates_dirty_fields(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from src.memory.person_memory_service import PersonMemoryService
         from src.messaging.service import MessageService
 
@@ -1082,9 +1070,7 @@ class TestAuditClosureRegressions:
         assert snap["world"]["temperature"] == 26
         assert isinstance(snap["world"]["temperature"], int)
 
-    async def test_trace_span_masks_sensitive_args_and_skips_self(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_trace_span_masks_sensitive_args_and_skips_self(self, monkeypatch: pytest.MonkeyPatch) -> None:
         import src.observability.tracing as tracing_mod
 
         attrs: dict[str, Any] = {}

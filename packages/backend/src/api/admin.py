@@ -904,9 +904,9 @@ async def get_detailed_metrics(user: Admin) -> dict[str, Any]:
                 elif sname == "ai_town_decision_path_total":
                     path = labels.get("path", "unknown")
                     result["characters"].setdefault("decision_paths", {})
-                    result["characters"]["decision_paths"][path] = (
-                        result["characters"]["decision_paths"].get(path, 0) + int(value)
-                    )
+                    result["characters"]["decision_paths"][path] = result["characters"]["decision_paths"].get(
+                        path, 0
+                    ) + int(value)
 
                 # Action
                 elif sname == "ai_town_action_execution_total":
@@ -914,9 +914,9 @@ async def get_detailed_metrics(user: Admin) -> dict[str, Any]:
                     status = labels.get("status", "unknown")
                     result["actions"].setdefault("by_action", {})
                     result["actions"]["by_action"].setdefault(action_id, {"success": 0, "failed": 0})
-                    result["actions"]["by_action"][action_id][status] = (
-                        result["actions"]["by_action"][action_id].get(status, 0) + int(value)
-                    )
+                    result["actions"]["by_action"][action_id][status] = result["actions"]["by_action"][action_id].get(
+                        status, 0
+                    ) + int(value)
 
                 # LLM、Prompt Cache 与分能力熔断
                 elif sname == "ai_town_llm_call_total":
@@ -924,17 +924,15 @@ async def get_detailed_metrics(user: Admin) -> dict[str, Any]:
                     status = labels.get("status", "unknown")
                     result["llm"].setdefault("calls", {})
                     result["llm"]["calls"].setdefault(model, {"success": 0, "failed": 0})
-                    result["llm"]["calls"][model][status] = (
-                        result["llm"]["calls"][model].get(status, 0) + int(value)
-                    )
+                    result["llm"]["calls"][model][status] = result["llm"]["calls"][model].get(status, 0) + int(value)
                 elif sname == "ai_town_llm_tokens_total":
                     model = labels.get("model", "unknown")
                     token_type = labels.get("type", "unknown")
                     result["llm"].setdefault("tokens", {})
                     result["llm"]["tokens"].setdefault(model, {"prompt": 0, "completion": 0})
-                    result["llm"]["tokens"][model][token_type] = (
-                        result["llm"]["tokens"][model].get(token_type, 0) + int(value)
-                    )
+                    result["llm"]["tokens"][model][token_type] = result["llm"]["tokens"][model].get(
+                        token_type, 0
+                    ) + int(value)
                 elif sname in ("ai_town_llm_cost_total_usd_total", "ai_town_llm_cost_total_usd"):
                     result["llm"]["cost_total_usd"] = float(value)
                 elif sname == "ai_town_llm_prompt_cache_tokens_total":
@@ -952,9 +950,9 @@ async def get_detailed_metrics(user: Admin) -> dict[str, Any]:
                     status = labels.get("status", "unknown")
                     result["messages"].setdefault("by_platform", {})
                     result["messages"]["by_platform"].setdefault(platform, {"success": 0, "failed": 0})
-                    result["messages"]["by_platform"][platform][status] = (
-                        result["messages"]["by_platform"][platform].get(status, 0) + int(value)
-                    )
+                    result["messages"]["by_platform"][platform][status] = result["messages"]["by_platform"][
+                        platform
+                    ].get(status, 0) + int(value)
 
                 # 系统
                 elif sname == "ai_town_active_characters":
@@ -1039,6 +1037,9 @@ _CONFIG_LABELS = {
     "character_tick_seconds": "角色 Tick 间隔（秒）",
     "character_max_concurrent": "角色并发上限",
     "llm_daily_budget_usd": "LLM 日预算（美元）",
+    "idle_autopause_minutes": "空闲自动降频阈值（分钟，0=禁用）",
+    "world_clock_mode": "世界时钟模式（accelerated / realtime）",
+    "story_director_enabled": "启用轻量小镇故事导演",
     "log_level": "日志级别",
 }
 

@@ -22,6 +22,9 @@ class _FakeSlotRedis:
     def __init__(self) -> None:
         self.kv: dict[str, str] = {}
 
+    async def exists(self, key: str) -> int:
+        return 1 if key in self.kv else 0
+
     async def set(self, key: str, value: str, ex: int | None = None, nx: bool = False) -> bool:
         del ex
         if nx and key in self.kv:

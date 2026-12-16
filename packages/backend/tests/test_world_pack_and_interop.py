@@ -121,12 +121,29 @@ actions:
         assert fn({**ok_state, "inventory": None}) is False
 
     def test_resolve_world_pack_paths_honors_custom_dir(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from src.core.world.evolutions.event_evolution import _load_festival_calendar
+        from src.core.world.evolutions.resource_evolution import _load_goods_config
+
         custom_dir = tmp_path / "cyber_town"
         custom_dir.mkdir()
+        (custom_dir / "events.yaml").write_text(
+            'events:\n  - id: neon_night\n    name: 霓虹夜祭\n    date: "09-09"\n    duration_days: 2\n',
+            encoding="utf-8",
+        )
+        (custom_dir / "resources.yaml").write_text(
+            "goods:\n  synth_tea:\n    base_inventory: 40\n"
+            "    base_price: 18\n    consumption: 2\n    restock_to: 40\n",
+            encoding="utf-8",
+        )
         monkeypatch.setattr(settings, "world_pack_dir", str(custom_dir))
         paths = resolve_world_pack_paths()
         assert paths.root == custom_dir.resolve()
         assert paths.actions_yaml == custom_dir.resolve() / "actions.yaml"
+
+        cal = _load_festival_calendar()
+        assert (9, 9) in cal and cal[(9, 9)]["name"] == "霓虹夜祭"
+        goods = _load_goods_config()
+        assert "synth_tea" in goods and goods["synth_tea"]["base_price"] == 18
 
 
 class TestTTSAdapterAndInterop:
@@ -276,3 +293,45 @@ class TestBehaviorEvalHarness:
         md = module.render_markdown(report)
         assert "AI Town 行为一致性与长程认知评测报告" in md
         assert "PASS" in md
+
+
+class TestCharacterImporterV3Sync:
+    async def test_import_from_dict_syncs_initial_emotion_vector_and_redis(self) -> None:
+        from src.core.character.emotion import mood_to_vector
+        from src.db.models.character import CharacterState
+        from src.modules.character.importer import CharacterImporter
+
+        added: list[Any] = []
+        redis_writes: dict[str, dict[str, str]] = {}
+
+        class _FakeSession:
+            def add(self, obj: Any) -> None:
+                added.append(obj)
+
+            async def flush(self) -> None:
+                for obj in added:
+                    if getattr(obj, "id", None) is None and hasattr(obj, "name"):
+                        obj.id = uuid4()
+
+        class _FakeRedis:
+            async def hset(self, key: str, mapping: dict[str, str] | None = None, **kwargs: Any) -> int:
+                del kwargs
+                redis_writes[key] = dict(mapping or {})
+                return len(redis_writes[key])
+
+        importer = CharacterImporter(cast(Any, _FakeSession()), cast(Any, _FakeRedis()))
+        char = await importer.import_from_dict(
+            {
+                "name": "晴夏",
+                "occupation": "咖啡师",
+                "initial_state": {"location": "cafe", "mood": "excited"},
+            }
+        )
+        states = [o for o in added if isinstance(o, CharacterState)]
+        assert len(states) == 1
+        expected_v, expected_a = mood_to_vector("excited")
+        assert states[0].mood_valence == expected_v
+        assert states[0].mood_arousal == expected_a
+        cached = redis_writes[f"char:{char.id}:state"]
+        assert float(cached["mood_valence"]) == expected_v
+        assert float(cached["mood_arousal"]) == expected_a

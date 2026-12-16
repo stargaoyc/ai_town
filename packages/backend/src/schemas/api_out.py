@@ -366,6 +366,8 @@ class MapCharacterOut(BaseModel):
     occupation: str | None = None
     location: str
     mood: str | None = None
+    mood_valence: float | None = None
+    mood_arousal: float | None = None
     stamina: int
     satiety: int
     current_action_id: str | None = None
@@ -646,3 +648,80 @@ class ServersHealthOut(BaseModel):
 class ToolsListOut(BaseModel):
     data: list[dict[str, Any]]
     total: int
+
+
+# ===== 用户可控双时态记忆 / 防打扰偏好 / 远方笔友介入（RFC-0005）=====
+
+
+class PersonMemoryEntryOut(BaseModel):
+    id: str
+    content: str
+    platform: str
+    trust_level: str = "user_claimed"
+    valid_from: str | None = None
+    created_at: str | None = None
+
+
+class PersonMemoryEntriesListOut(BaseModel):
+    data: list[PersonMemoryEntryOut]
+    total: int
+
+
+class PersonMemoryEntryForgottenOut(BaseModel):
+    success: bool
+    entry_id: str
+
+
+class PersonMemoryEntryConfirmedOut(BaseModel):
+    success: bool
+    entry_id: str
+    trust_level: str
+
+
+class KeepsakeOut(BaseModel):
+    character_id: str
+    character_name: str
+    occupation: str | None = None
+    user_id: str
+    generated_at: str
+    evolved_traits: list[str] = []
+    profile_summary: str = ""
+    facts: list[PersonMemoryEntryOut] = []
+    gifts: list[str] = []
+    recent_messages: list[dict[str, Any]] = []
+    markdown: str
+
+
+class SharePreferencesOut(BaseModel):
+    quiet_hours_enabled: bool
+    quiet_start_hour: int
+    quiet_end_hour: int
+    muted_characters: list[str]
+    adaptive_backoff_enabled: bool
+
+
+class TownBulletinEntryOut(BaseModel):
+    id: str
+    author: str
+    title: str
+    content: str
+    created_at: str
+
+
+class TownBulletinListOut(BaseModel):
+    data: list[TownBulletinEntryOut]
+    total: int
+
+
+class TownBulletinCreatedOut(BaseModel):
+    data: TownBulletinEntryOut
+
+
+class GiftDropOut(BaseModel):
+    success: bool
+    character_id: str
+    character_name: str
+    item_id: str
+    item_name: str
+    new_mood: str
+    memory_recorded: bool

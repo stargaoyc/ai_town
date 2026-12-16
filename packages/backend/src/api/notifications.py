@@ -7,6 +7,11 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from structlog import get_logger
 
 from src.auth import get_current_user
+from src.messaging.share_preferences import (
+    UserSharePreferences,
+    get_user_share_preferences,
+    save_user_share_preferences,
+)
 from src.runtime import (
     create_notification as create_notification_record,
 )
@@ -24,6 +29,7 @@ from src.schemas.api_out import (
     NotificationsClearedOut,
     NotificationsListOut,
     NotificationsMarkedAllOut,
+    SharePreferencesOut,
 )
 
 router = APIRouter(prefix="/api/v1/notifications", tags=["notifications"])
@@ -68,6 +74,26 @@ async def create_notification(
 
     notif = await create_notification_record(user_id=user_id, notif_type=notif_type, title=title, content=content)
     return {"data": notif}
+
+
+@router.get("/preferences", response_model=SharePreferencesOut)
+async def get_share_preferences(user: CurrentUser) -> dict[str, Any]:
+    """获取当前用户的主动分享免打扰与静音偏好。"""
+    prefs = await get_user_share_preferences(get_redis(), user["user_id"])
+    return prefs.model_dump()
+
+
+@router.put("/preferences", response_model=SharePreferencesOut)
+async def update_share_preferences(
+    body: Annotated[UserSharePreferences, Body(...)],
+    user: CurrentUser,
+) -> dict[str, Any]:
+    """更新当前用户的主动分享免打扰时段、按角色静音名单与自适应退避开关。"""
+    redis = get_redis()
+    if redis is None:
+        raise HTTPException(503, "Redis not available")
+    saved = await save_user_share_preferences(redis, user["user_id"], body)
+    return saved.model_dump()
 
 
 @router.put("/{notif_id}/read", response_model=NotificationMarkedOut)

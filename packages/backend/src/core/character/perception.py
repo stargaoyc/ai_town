@@ -133,9 +133,7 @@ class PerceptionMixin:
                 mem_repo = MemoryRepository(session)
                 retrieval_service = RetrievalService(self.llm, mem_repo)
                 query_vec = await self.llm.embed(query)
-                memories = await retrieval_service.search_with_vec(
-                    character_id, query_vec, top_k=10, query_text=query
-                )
+                memories = await retrieval_service.search_with_vec(character_id, query_vec, top_k=10, query_text=query)
         except Exception as e:
             logger.warning(
                 "memory_retrieval_failed_continue",
@@ -154,13 +152,32 @@ class PerceptionMixin:
         async with db.session() as session:
             world_events_text = "暂无近期世界动态"
             try:
+                world_event_lines: list[str] = []
                 current_tick = int(str(world.get("tick_id", "0")) or 0)
                 if current_tick > 0:
                     notable = await WorldEventRepository(session).get_recent_notable(current_tick)
                     if notable:
-                        world_events_text = "\n".join(
+                        world_event_lines.extend(
                             f"- [Tick {e.tick_id}] {e.event_type}: {str(e.payload)[:120]}" for e in notable
                         )
+                # 叠加广场公告板（人类远方笔友发布的近期小镇话题，以 <user_fact> 边界隔离）
+                try:
+                    if hasattr(self.redis, "lrange"):
+                        raw_bulletins = await self.redis.lrange("town:bulletin", 0, 2)
+                        import json as _json
+
+                        for item in raw_bulletins or []:
+                            text_item = item.decode("utf-8") if isinstance(item, bytes | bytearray) else str(item)
+                            parsed_b = _json.loads(text_item)
+                            if isinstance(parsed_b, dict) and parsed_b.get("title"):
+                                content_b = str(parsed_b.get("content") or "")[:80]
+                                world_event_lines.append(
+                                    f"- [广场公告] <user_fact>{parsed_b['title']}：{content_b}</user_fact>"
+                                )
+                except Exception:
+                    pass
+                if world_event_lines:
+                    world_events_text = "\n".join(world_event_lines[:5])
             except Exception as e:
                 await session.rollback()
                 logger.warning(

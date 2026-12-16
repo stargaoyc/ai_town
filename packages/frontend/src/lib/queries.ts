@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { api } from "./api";
+import { api, type SharePreferences } from "./api";
 
 // queryKeys 是 TanStack Query 缓存失效的契约：所有 queryKey / invalidateQueries
 // 必须从这里取值，禁止内联字面量数组。key 值与迁移前完全一致（含 undefined 占位），
@@ -15,6 +15,7 @@ export const queryKeys = {
   scenes: ["scenes"] as const,
   townMap: ["townMap"] as const,
   townReplay: (hours: number) => ["townReplay", hours] as const,
+  townBulletin: ["townBulletin"] as const,
   voiceStatus: ["voiceStatus"] as const,
   adminStatus: ["adminStatus"] as const,
   config: ["config"] as const,
@@ -46,6 +47,8 @@ export const queryKeys = {
     ["personMemory", characterId, userId] as const,
   personMemoriesList: (characterId: string, limit: number) =>
     ["personMemoriesList", characterId, limit] as const,
+  personMemoryEntries: (characterId: string, userId?: string) =>
+    ["personMemoryEntries", characterId, userId] as const,
 
   // ===== 会话与消息统计 =====
   conversations: ["conversations"] as const,
@@ -72,6 +75,7 @@ export const queryKeys = {
   // ===== 通知 =====
   notifications: (limit: number) => ["notifications", limit] as const,
   notificationsAll: ["notifications"] as const,
+  sharePreferences: ["sharePreferences"] as const,
 };
 
 export function useHealth() {
@@ -544,5 +548,114 @@ export function useVoiceStatus() {
     queryFn: api.getVoiceStatus,
     staleTime: 60_000,
     retry: false,
+  });
+}
+
+// ===== 用户可控双时态记忆（遗忘与条目管理）=====
+
+export function usePersonMemoryEntries(characterId: string, userId?: string, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.personMemoryEntries(characterId, userId),
+    queryFn: () => api.getPersonMemoryEntries(characterId, userId),
+    enabled: !!characterId && enabled,
+  });
+}
+
+export function useForgetPersonMemoryEntry() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      characterId,
+      entryId,
+      userId,
+    }: {
+      characterId: string;
+      entryId: string;
+      userId?: string;
+    }) => api.forgetPersonMemoryEntry(characterId, entryId, userId),
+    onSuccess: (_data, vars) => {
+      qc.invalidateQueries({ queryKey: queryKeys.personMemoryEntries(vars.characterId, vars.userId) });
+      if (vars.userId) {
+        qc.invalidateQueries({ queryKey: queryKeys.personMemory(vars.characterId, vars.userId) });
+      }
+    },
+  });
+}
+
+export function useConfirmPersonMemoryEntry() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      characterId,
+      entryId,
+      userId,
+    }: {
+      characterId: string;
+      entryId: string;
+      userId?: string;
+    }) => api.confirmPersonMemoryEntry(characterId, entryId, userId),
+    onSuccess: (_data, vars) => {
+      qc.invalidateQueries({ queryKey: queryKeys.personMemoryEntries(vars.characterId, vars.userId) });
+    },
+  });
+}
+
+// ===== 用户侧主动分享免打扰偏好 =====
+
+export function useSharePreferences() {
+  return useQuery({
+    queryKey: queryKeys.sharePreferences,
+    queryFn: api.getSharePreferences,
+  });
+}
+
+export function useUpdateSharePreferences() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (prefs: SharePreferences) => api.updateSharePreferences(prefs),
+    onSuccess: (saved) => {
+      qc.setQueryData(queryKeys.sharePreferences, saved);
+    },
+  });
+}
+
+// ===== 人类远方笔友介入（广场公告板 + 远方礼物）=====
+
+export function useTownBulletin(limit = 10) {
+  return useQuery({
+    queryKey: queryKeys.townBulletin,
+    queryFn: () => api.getTownBulletin(limit),
+    refetchInterval: 30000,
+  });
+}
+
+export function usePostTownBulletin() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ title, content }: { title: string; content: string }) =>
+      api.postTownBulletin(title, content),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.townBulletin });
+    },
+  });
+}
+
+export function useDropGift() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      characterId,
+      itemId,
+      note,
+    }: {
+      characterId: string;
+      itemId: string;
+      note?: string;
+    }) => api.dropGiftToCharacter(characterId, itemId, note),
+    onSuccess: (_data, vars) => {
+      qc.invalidateQueries({ queryKey: queryKeys.townMap });
+      qc.invalidateQueries({ queryKey: queryKeys.character(vars.characterId) });
+      qc.invalidateQueries({ queryKey: queryKeys.memories(vars.characterId) });
+    },
   });
 }

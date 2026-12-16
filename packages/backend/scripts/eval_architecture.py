@@ -259,8 +259,7 @@ def render_markdown(m: SimulationMetrics) -> str:
         ("Actor 并发重入冲突数", str(m.actor_serial_violations), "== 0", m.actor_serial_violations == 0),
     ]
     rows = "\n".join(
-        f"| {name} | {actual} | {threshold} | {'PASS' if ok else 'FAIL'} |"
-        for name, actual, threshold, ok in checks
+        f"| {name} | {actual} | {threshold} | {'PASS' if ok else 'FAIL'} |" for name, actual, threshold, ok in checks
     )
     return (
         "# RFC-0001 架构演进离线基准评估报告\n\n"

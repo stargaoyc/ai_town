@@ -198,7 +198,8 @@ class SocialMixin:
         if target_data is None:
             logger.warning("chat_with_target_not_found", target_id=target_id_str)
             return None
-        target_char, _ = target_data
+        target_char, target_state = target_data
+        target_mood: str | None = getattr(target_state, "mood", None)
 
         # 读取关系（用于在 prompt 中说明亲密度，影响对话语气）
         rel_snapshot = None
@@ -270,6 +271,8 @@ class SocialMixin:
                                 from src.core.state_codec import decode_state_value
 
                                 speaker_state = {str(k): decode_state_value(str(k), v) for k, v in redis_state.items()}
+                                if speaker_state.get("mood"):
+                                    target_mood = str(speaker_state["mood"])
                         except Exception as e:
                             logger.debug("chat_target_state_load_failed_continue", error=str(e))
                     line = await self._generate_chat_turn(
@@ -429,7 +432,7 @@ class SocialMixin:
                     source_type="conversation",
                 )
 
-                # 对方记忆：第一人称视角（target 视角）
+                # 对方记忆：第一人称视角（target 视角，使用对方真实情绪而非发起方情绪）
                 await episode_service.create_episode(
                     character_id=target_id,
                     content=(
@@ -439,7 +442,7 @@ class SocialMixin:
                     importance=6,
                     character_name=target_char.name,
                     reason=decision.reason,
-                    mood=state.get("mood"),
+                    mood=target_mood or state.get("mood"),
                     related_characters=[character_id],
                     source_type="conversation",
                 )
@@ -710,9 +713,7 @@ class SocialMixin:
                 # 将异步回应沉淀到双方记忆，保证对话连续可追溯
                 try:
                     async with db.session() as mem_session:
-                        episode_service = EpisodeService(
-                            self.llm, MemoryRepository(mem_session), prompts=self.prompts
-                        )
+                        episode_service = EpisodeService(self.llm, MemoryRepository(mem_session), prompts=self.prompts)
                         await episode_service.create_episode(
                             character_id=character_id,
                             content=f"在{conv.scene}回应了{target_char.name}：{line[:_CHAT_MEMORY_MAX_CHARS]}",

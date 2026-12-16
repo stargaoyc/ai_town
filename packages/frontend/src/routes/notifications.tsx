@@ -23,6 +23,7 @@ import {
   ErrorDisplay,
   ConfirmDialog,
 } from "@/components/ui";
+import { SharePreferencesCard } from "@/components/notifications/SharePreferencesCard";
 import { toast } from "@/stores/toast";
 import {
   useNotifications,
@@ -120,6 +121,8 @@ function NotificationsPage() {
         <StatCard title="系统告警" value={byType("system")} icon="⚠️" color="sky" />
         <StatCard title="角色异常" value={byType("character")} icon="💔" color="sakura" />
       </div>
+
+      <SharePreferencesCard />
 
       {/* 操作工具栏 */}
       <GlassCard hover={false}>

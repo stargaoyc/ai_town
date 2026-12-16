@@ -105,6 +105,7 @@ class ProactiveSharingService:
         self.character_repo = CharacterRepository(session)
         self.conversation_repo = ConversationRepository(session)
         self.message_repo = MessageRepository(session)
+        self._last_delivered_qq_numbers: list[str] = []
 
     async def evaluate_and_share(
         self,
@@ -184,6 +185,7 @@ class ProactiveSharingService:
             "reason": "ok",
             "content": content,
             "recipients": recipients,
+            "qq_numbers": list(self._last_delivered_qq_numbers),
         }
 
     async def send_routine_share(
@@ -232,6 +234,7 @@ class ProactiveSharingService:
             "reason": "ok",
             "content": content,
             "recipients": recipients,
+            "qq_numbers": list(self._last_delivered_qq_numbers),
         }
 
     def _evaluate_intent(
@@ -465,6 +468,7 @@ class ProactiveSharingService:
             limit=100,
         )
 
+        self._last_delivered_qq_numbers = []
         if not conversations:
             return 0
 
@@ -473,26 +477,62 @@ class ProactiveSharingService:
         share_id = str(uuid4())  # 同一次分享的唯一 ID，所有投递共享
         now = datetime.now(UTC)
 
+        from src.messaging.share_preferences import record_share_sent_to_user, should_suppress_share
+
         seen_users: set[str] = set()
         qq_numbers: set[str] = set()
+        suppressed_users: dict[str, str] = {}
         char_id_str = str(character_id)
         char_name = character.name
         for conv in conversations:
+            # 用户侧免打扰时段 / 角色静音 / 连续忽略自适应退避
+            if self.redis is not None and conv.user_id not in suppressed_users:
+                suppress, suppress_reason = await should_suppress_share(self.redis, conv.user_id, char_id_str)
+                if suppress:
+                    suppressed_users[conv.user_id] = suppress_reason or "suppressed"
+                    logger.info(
+                        "proactive_share_suppressed_by_user_pref",
+                        character_id=char_id_str,
+                        user_id=conv.user_id,
+                        reason=suppress_reason,
+                    )
+                    continue
+            elif conv.user_id in suppressed_users:
+                continue
+
             try:
                 # 单条会话使用 SAVEPOINT，避免某条失败回滚前面已成功写入的会话消息
-                async with self.session.begin_nested():
-                    await self.message_repo.add(
-                        conversation_id=conv.id,
-                        sender="character",
-                        content=content,
-                        extra_data={
-                            "share_type": "proactive",
-                            "share_id": share_id,
-                            "character_id": char_id_str,
-                            "character_name": char_name,
-                            "sent_at": now.isoformat(),
-                        },
-                    )
+                if hasattr(self.session, "begin_nested"):
+                    async with self.session.begin_nested():
+                        await self.message_repo.add(
+                            conversation_id=conv.id,
+                            sender="character",
+                            content=content,
+                            extra_data={
+                                "share_type": "proactive",
+                                "share_id": share_id,
+                                "character_id": char_id_str,
+                                "character_name": char_name,
+                                "sent_at": now.isoformat(),
+                            },
+                        )
+                else:
+                    try:
+                        await self.message_repo.add(
+                            conversation_id=conv.id,
+                            sender="character",
+                            content=content,
+                            extra_data={
+                                "share_type": "proactive",
+                                "share_id": share_id,
+                                "character_id": char_id_str,
+                                "character_name": char_name,
+                                "sent_at": now.isoformat(),
+                            },
+                        )
+                    except Exception:
+                        await self.session.rollback()
+                        raise
                 seen_users.add(conv.user_id)
                 if getattr(conv, "platform", None) == "qq":
                     uid_str = str(conv.user_id or "")
@@ -506,6 +546,10 @@ class ProactiveSharingService:
                     error=str(e),
                     exc_info=True,
                 )
+
+        self._last_delivered_qq_numbers = sorted(qq_numbers)
+        if not seen_users:
+            return 0
 
         # 同事务记录 share.created Outbox 事件，供拆分部署下的 API/Gateway 副本跨进程推送 WS 与 QQ
         if seen_users:
@@ -535,6 +579,8 @@ class ProactiveSharingService:
         from src.core.background import spawn_background
 
         for user_id in seen_users:
+            if self.redis is not None:
+                await record_share_sent_to_user(self.redis, user_id, char_id_str)
             spawn_background(
                 self._push_ws_share(user_id, char_id_str, char_name, content, now),
                 name=f"share_ws:{char_id_str}:{user_id}",
@@ -644,12 +690,18 @@ async def run_tick_proactive_share(character_id: UUID) -> None:
     )
 
     if content and recipients > 0:
-        await _push_share_to_qq(character_id, content)
+        await _push_share_to_qq(character_id, content, qq_numbers=result.get("qq_numbers"))
 
 
-async def _push_share_to_qq(character_id: UUID, content: str) -> None:
-    """将主动分享推送到 QQ 平台有活跃会话的用户"""
-    from src.runtime import get_onebot_adapter
+async def _push_share_to_qq(
+    character_id: UUID,
+    content: str,
+    *,
+    qq_numbers: list[str] | None = None,
+) -> None:
+    """将主动分享推送到 QQ 平台未触发防打扰规则的活跃用户。"""
+    from src.messaging.share_preferences import should_suppress_share
+    from src.runtime import get_onebot_adapter, get_redis
 
     try:
         onebot_adapter = get_onebot_adapter()
@@ -660,28 +712,43 @@ async def _push_share_to_qq(character_id: UUID, content: str) -> None:
     if onebot_adapter is None:
         return
 
-    try:
-        async with db.session() as session:
-            conv_repo = ConversationRepository(session)
-            conversations = await conv_repo.list_by_character(
-                character_id=character_id,
-                limit=100,
-            )
-    except Exception as e:
-        logger.warning("qq_share_list_conversations_failed", character_id=str(character_id), error=str(e))
-        return
+    target_qq_numbers: list[str]
+    if qq_numbers is not None:
+        target_qq_numbers = [str(q) for q in qq_numbers if str(q).isdigit()]
+    else:
+        try:
+            async with db.session() as session:
+                conv_repo = ConversationRepository(session)
+                conversations = await conv_repo.list_by_character(
+                    character_id=character_id,
+                    limit=100,
+                )
+        except Exception as e:
+            logger.warning("qq_share_list_conversations_failed", character_id=str(character_id), error=str(e))
+            return
+
+        redis = get_redis()
+        char_id_str = str(character_id)
+        seen_qq: set[str] = set()
+        target_qq_numbers = []
+        for conv in conversations:
+            if conv.platform != "qq":
+                continue
+            user_id_str = conv.user_id or ""
+            if not user_id_str.startswith("qq_"):
+                continue
+            qq_number = user_id_str[3:]
+            if not qq_number or not qq_number.isdigit() or qq_number in seen_qq:
+                continue
+            if redis is not None:
+                suppressed, _reason = await should_suppress_share(redis, user_id_str, char_id_str)
+                if suppressed:
+                    continue
+            seen_qq.add(qq_number)
+            target_qq_numbers.append(qq_number)
 
     qq_pushed = 0
-    for conv in conversations:
-        if conv.platform != "qq":
-            continue
-        user_id_str = conv.user_id or ""
-        if not user_id_str.startswith("qq_"):
-            continue
-        qq_number = user_id_str[3:]
-        if not qq_number or not qq_number.isdigit():
-            continue
-
+    for qq_number in target_qq_numbers:
         try:
             ok = await onebot_adapter.push_share(
                 user_id=int(qq_number),

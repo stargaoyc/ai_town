@@ -684,9 +684,7 @@ async def get_character_messages(
                 "created_at": m.created_at.isoformat() if m.created_at else None,
                 "timestamp": m.created_at.isoformat() if m.created_at else None,
                 "share_type": (
-                    m.extra_data.get("share_type")
-                    if isinstance(getattr(m, "extra_data", None), dict)
-                    else None
+                    m.extra_data.get("share_type") if isinstance(getattr(m, "extra_data", None), dict) else None
                 ),
             }
             for m in all_messages

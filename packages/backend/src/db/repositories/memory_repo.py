@@ -438,10 +438,7 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
 
         fused = sorted(
             candidates,
-            key=lambda r: (
-                0.7 / (_RRF_K + semantic_rank[id(r)])
-                + 0.3 / (_RRF_K + lexical_rank[id(r)])
-            ),
+            key=lambda r: 0.7 / (_RRF_K + semantic_rank[id(r)]) + 0.3 / (_RRF_K + lexical_rank[id(r)]),
             reverse=True,
         )
         return fused[:top_k]
@@ -512,7 +509,13 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         if rows:
             try:
                 hit_ids = [row["id"] for row in rows if row.get("id") is not None]
-                await self.record_access(character_id, hit_ids)
+                if hit_ids:
+                    if hasattr(self.session, "begin_nested"):
+                        # 独立 SAVEPOINT 隔离引用计数更新：失败时仅回滚子事务，避免污染外层只读/写事务
+                        async with self.session.begin_nested():
+                            await self.record_access(character_id, hit_ids)
+                    else:
+                        await self.record_access(character_id, hit_ids)
             except Exception as exc:
                 logger.debug("memory_record_access_failed", error=str(exc))
         logger.info(

@@ -108,10 +108,7 @@ class ActionRegistry:
             "money",
             "energy",
         }
-        state = {
-            k: self._safe_int(v) if k in numeric_fields else v
-            for k, v in state.items()
-        }
+        state = {k: self._safe_int(v) if k in numeric_fields else v for k, v in state.items()}
 
         current_scene = scene if scene is not None else state.get("location")
         candidates: list[Action] = []

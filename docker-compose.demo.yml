@@ -1,0 +1,131 @@
+# docker-compose.demo.yml - 30 秒零配置零 API Key 独立体验编排
+#
+# 本文件完全自包含，不依赖 .env 或 docker-compose.yml 中的必填密钥插值，直接运行：
+#   docker compose -f docker-compose.demo.yml up -d
+#
+# 启动后访问：
+#   - 2D 小镇与陪伴前端：http://localhost:80  （演示账号 admin / admin123）
+#   - 后端 OpenAPI 文档：http://localhost:8001/docs
+#
+# 注意：本文件内置固定演示凭据，仅限本地试玩评估，严禁用于公网生产部署。
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg18
+    container_name: aitown-demo-postgres
+    restart: unless-stopped
+    mem_limit: 1g
+    environment:
+      POSTGRES_DB: ai_town
+      POSTGRES_USER: ai_town
+      POSTGRES_PASSWORD: aitown_demo_password
+      TZ: Asia/Shanghai
+      PGDATA: /var/lib/postgresql/data/pgdata
+    ports:
+      - "127.0.0.1:5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ai_town"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - aitown-demo-net
+
+  redis:
+    image: redis:8-alpine
+    container_name: aitown-demo-redis
+    restart: unless-stopped
+    mem_limit: 512m
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - aitown_demo_redis
+      - --maxmemory
+      - 512mb
+      - --maxmemory-policy
+      - noeviction
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a aitown_demo_redis ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    environment:
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:6379:6379"
+    networks:
+      - aitown-demo-net
+
+  backend:
+    build:
+      context: ./packages/backend
+      dockerfile: Dockerfile
+      args:
+        USE_CN_MIRROR: ${USE_CN_MIRROR:-false}
+    container_name: aitown-demo-backend
+    restart: unless-stopped
+    mem_limit: 2g
+    command:
+      [
+        "uvicorn",
+        "src.main:app",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8000",
+        "--workers",
+        "1",
+        "--proxy-headers",
+        "--forwarded-allow-ips",
+        "*",
+      ]
+    environment:
+      ENVIRONMENT: development
+      DATABASE_URL: postgresql+asyncpg://ai_town:aitown_demo_password@postgres:5432/ai_town
+      REDIS_URL: redis://:aitown_demo_redis@redis:6379/0
+      OPENAI_API_KEY: sk-demo-mock-key
+      JWT_SECRET: demo-local-jwt-secret-key-at-least-32-chars
+      ADMIN_USERNAME: admin
+      ADMIN_PASSWORD: admin123
+      LLM_MOCK_ENABLED: "true"
+      EMBEDDING_PROBE_ENABLED: "false"
+      RUN_MIGRATIONS: "1"
+      AUTO_SEED_DEMO: "1"
+      RUN_BACKGROUND_WORKERS: "true"
+      WORLD_CLOCK_MODE: accelerated
+      STORY_DIRECTOR_ENABLED: "true"
+      CRISIS_GUARD_ENABLED: "true"
+      OTEL_ENDPOINT: ""
+      TZ: Asia/Shanghai
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8001:8000"
+    volumes:
+      - ./configs:/app/configs:ro
+    networks:
+      - aitown-demo-net
+
+  frontend:
+    build:
+      context: .
+      dockerfile: packages/frontend/Dockerfile
+    container_name: aitown-demo-frontend
+    restart: unless-stopped
+    mem_limit: 256m
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:80:8080"
+    networks:
+      - aitown-demo-net
+
+networks:
+  aitown-demo-net:
+    driver: bridge

@@ -107,8 +107,6 @@ class OutboxRelay:
 
             if published_ids:
                 await session.execute(
-                    update(OutboxEvent)
-                    .where(OutboxEvent.id.in_(published_ids))
-                    .values(published_at=datetime.now(UTC))
+                    update(OutboxEvent).where(OutboxEvent.id.in_(published_ids)).values(published_at=datetime.now(UTC))
                 )
             return len(published_ids)

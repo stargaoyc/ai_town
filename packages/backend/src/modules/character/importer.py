@@ -88,13 +88,18 @@ class CharacterImporter:
         await self.session.flush()  # 获取 id
         logger.info("character_created", character_id=str(character.id), name=character.name)
 
-        # 3. 写入 character_states 表（PG 镜像）
+        # 3. 写入 character_states 表（PG 镜像，按初始 mood 同步二维情绪向量）
+        from src.core.character.emotion import mood_to_vector
+
+        init_valence, init_arousal = mood_to_vector(card.initial_state.mood)
         state = CharacterState(
             character_id=character.id,
             location=card.initial_state.location,
             stamina=card.initial_state.stamina,
             satiety=card.initial_state.satiety,
             mood=card.initial_state.mood,
+            mood_valence=init_valence,
+            mood_arousal=init_arousal,
             money=card.initial_state.money,
             phone_battery=card.initial_state.phone_battery,
             social_energy=card.initial_state.social_energy,
@@ -154,11 +159,16 @@ class CharacterImporter:
 
         result = await self.session.execute(select(CharacterState).where(CharacterState.character_id == existing.id))
         state = result.scalar_one_or_none()
+        from src.core.character.emotion import mood_to_vector
+
+        init_valence, init_arousal = mood_to_vector(card.initial_state.mood)
         if state:
             state.location = card.initial_state.location
             state.stamina = card.initial_state.stamina
             state.satiety = card.initial_state.satiety
             state.mood = card.initial_state.mood
+            state.mood_valence = init_valence
+            state.mood_arousal = init_arousal
             state.money = card.initial_state.money
             state.phone_battery = card.initial_state.phone_battery
             state.social_energy = card.initial_state.social_energy
@@ -174,6 +184,8 @@ class CharacterImporter:
                 stamina=card.initial_state.stamina,
                 satiety=card.initial_state.satiety,
                 mood=card.initial_state.mood,
+                mood_valence=init_valence,
+                mood_arousal=init_arousal,
                 money=card.initial_state.money,
                 phone_battery=card.initial_state.phone_battery,
                 social_energy=card.initial_state.social_energy,
@@ -200,6 +212,8 @@ class CharacterImporter:
             "stamina": encode_state_value(state.stamina),
             "satiety": encode_state_value(state.satiety),
             "mood": encode_state_value(state.mood or "calm"),
+            "mood_valence": encode_state_value(float(state.mood_valence) if state.mood_valence is not None else 0.0),
+            "mood_arousal": encode_state_value(float(state.mood_arousal) if state.mood_arousal is not None else 0.35),
             "money": encode_state_value(state.money),
             "phone_battery": encode_state_value(state.phone_battery),
             "social_energy": encode_state_value(state.social_energy),
@@ -207,16 +221,14 @@ class CharacterImporter:
         await self.redis.hset(key, mapping=mapping)  # type: ignore[arg-type]
         logger.debug("character_redis_cache_updated", key=key)
 
-    async def import_directory(self, dir_path: str | Path) -> list[Character]:
-        """批量导入目录下所有 YAML 角色卡
+    async def import_directory(self, dir_path: str | Path | None = None) -> list[Character]:
+        """批量导入目录下所有 YAML 角色卡（缺省使用当前 World Pack 的 characters/ 目录）。"""
+        if dir_path is not None:
+            path = Path(dir_path)
+        else:
+            from src.actions.world_pack import resolve_world_pack_paths
 
-        Args:
-            dir_path: 目录路径
-
-        Returns:
-            成功导入的 Character 列表
-        """
-        path = Path(dir_path)
+            path = resolve_world_pack_paths().characters_dir
         if not path.is_dir():
             raise NotADirectoryError(f"不是目录: {path}")
 

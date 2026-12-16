@@ -9,10 +9,13 @@ export function useSpeechPlayer(characterId: string, onError?: (message: string)
   const [loadingId, setLoadingId] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
+  const requestSeqRef = useRef(0);
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
 
   const stop = useCallback(() => {
+    // 递增请求序号使所有在途异步 TTS 请求失效，防止快切/卸载后旧音频幽灵播放与 ObjectURL 泄漏
+    requestSeqRef.current += 1;
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.onended = null;
@@ -39,22 +42,33 @@ export function useSpeechPlayer(characterId: string, onError?: (message: string)
       if (!trimmed) return;
 
       stop();
+      const mySeq = requestSeqRef.current;
       setLoadingId(messageId);
       try {
         const blob = await api.speakCharacter(characterId, trimmed);
+        if (mySeq !== requestSeqRef.current) {
+          return;
+        }
         const url = URL.createObjectURL(blob);
         objectUrlRef.current = url;
         const audio = new Audio(url);
         audioRef.current = audio;
-        audio.onended = () => stop();
+        audio.onended = () => {
+          if (mySeq === requestSeqRef.current) stop();
+        };
         audio.onerror = () => {
-          stop();
-          onErrorRef.current?.("语音播放失败");
+          if (mySeq === requestSeqRef.current) {
+            stop();
+            onErrorRef.current?.("语音播放失败");
+          }
         };
         setLoadingId(null);
         setPlayingId(messageId);
         await audio.play();
       } catch (err) {
+        if (mySeq !== requestSeqRef.current) {
+          return;
+        }
         stop();
         onErrorRef.current?.(err instanceof Error ? err.message : "语音合成失败");
       }

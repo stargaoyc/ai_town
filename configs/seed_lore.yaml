@@ -1,0 +1,143 @@
+# 冷启动初始世界羁绊配置（configs/seed_lore.yaml）
+#
+# 由 scripts/seed_demo.py 在演示模式导入角色卡后自动幂等加载：
+# 预置少量初始关系、昨日回忆、开篇日记与历史轨迹点，消除新实例启动初期的“空白期”。
+
+version: "1.0"
+
+relations:
+  - from: "春树"
+    to: "小春"
+    strength: 76
+    relationship_type: "close_friend"
+    notes_ab: "从小一起长大的青梅竹马，总爱拉着我一起去拍照"
+    notes_ba: "很靠谱的摄影搭档，每次迷路都是他找到我"
+  - from: "绫音"
+    to: "浩"
+    strength: 62
+    relationship_type: "friend"
+    notes_ab: "海岸边超豪爽的渔夫大叔，知道很多秘密潜点"
+    notes_ba: "刚搬来小镇的冲绳丫头，水性好得让人佩服"
+  - from: "薰"
+    to: "和子"
+    strength: 68
+    relationship_type: "friend"
+    notes_ab: "常来咖啡店看书的退休老师，点单永远是温和的手冲"
+    notes_ba: "咖啡店的年轻人泡咖啡很专注，聊起文学很有见地"
+  - from: "富美子"
+    to: "源太郎"
+    strength: 74
+    relationship_type: "close_friend"
+    notes_ab: "懂花又耐心的老朋友，经常帮我照看刚到的绣球花苗"
+    notes_ba: "花店老板娘一直很热情，店里总是香香的"
+  - from: "阳葵"
+    to: "奏"
+    strength: 58
+    relationship_type: "friend"
+    notes_ab: "傍晚常来神社听风铃的少女，哼的旋律特别治愈"
+    notes_ba: "神社的巫女姐姐很温柔，总在傍晚泡好热茶等我"
+  - from: "大辅"
+    to: "勇"
+    strength: 55
+    relationship_type: "friend"
+    notes_ab: "风雨无阻的邮递员，帮诊所寄送过不少急件"
+    notes_ba: "医术让人放心的医生，每次送信都会提醒我注意膝盖"
+  - from: "绫音"
+    to: "春树"
+    strength: 48
+    relationship_type: "friend"
+    notes_ab: "校报摄影部的同班同学，拍海浪的角度很厉害"
+    notes_ba: "充满活力的转校生，镜头里总是笑得很灿烂"
+  - from: "小春"
+    to: "薰"
+    strength: 52
+    relationship_type: "friend"
+    notes_ab: "咖啡店的甜点和热可可超级好喝，店员很温柔"
+    notes_ba: "放学常和春树一起跑来写作业的可爱高中生"
+
+memories:
+  - character: "绫音"
+    location: "coast"
+    importance: 7
+    content: "昨天退潮时和浩大叔在防波堤外发现了一片清澈的礁石浅湾，约定周末再去探潜。"
+    related: ["浩"]
+  - character: "春树"
+    location: "school"
+    importance: 6
+    content: "和小春一起整理了校报秋季特刊的底片，发现海岸黄昏那张逆光特别出彩。"
+    related: ["小春"]
+  - character: "小春"
+    location: "cafe"
+    importance: 6
+    content: "放学后在咖啡店尝到了薰新试做的焦糖布丁，忍不住一口气吃了两份。"
+    related: ["薰"]
+  - character: "薰"
+    location: "cafe"
+    importance: 7
+    content: "午后和子老师带来了珍藏的旧诗集，聊着聊着忘了时间，窗外刚好飘起细雨。"
+    related: ["和子"]
+  - character: "阳葵"
+    location: "shrine"
+    importance: 6
+    content: "清扫完神社石阶后，奏在银杏树下用口琴吹了一段轻快的曲子，连风铃都跟着响了。"
+    related: ["奏"]
+  - character: "富美子"
+    location: "shopping_street"
+    importance: 6
+    content: "源太郎帮我把新到的蓝雪花移栽到店门口，路过的街坊都停下来夸好看。"
+    related: ["源太郎"]
+  - character: "大辅"
+    location: "plaza"
+    importance: 5
+    content: "在广场偶遇刚送完信的勇叔，叮嘱他降温前记得给关节保暖。"
+    related: ["勇"]
+  - character: "奏"
+    location: "park"
+    importance: 7
+    content: "在公园长椅上录下了海风穿过树梢和风铃重叠的声音，打算写进新歌的前奏。"
+    related: ["阳葵"]
+
+diaries:
+  - character: "春树"
+    title: "风起时的胶片与咖啡香"
+    mood: "happy"
+    content: "今天和小春在学校天台挑完校报照片后顺路去了咖啡店。绫音刚搬来不久，但已经和海岸边大家都打成一片了。夕阳落进海面时我按下快门，突然觉得这座小镇每天都有值得留住的小瞬间。"
+  - character: "薰"
+    title: "雨声、手冲与旧诗集"
+    mood: "calm"
+    content: "下午下了一阵不紧不慢的雨，店里只有磨豆机的声音。和子老师借给我一本发黄的诗集，扉页上还留着铅笔批注。小春放学冲进来避雨时头发沾满水珠，热可可端上去那一刻，整间屋子都暖了起来。"
+  - character: "绫音"
+    title: "新小镇的第一片蓝海"
+    mood: "excited"
+    content: "原本还有点担心离开冲绳会不习惯，结果今天跟着浩大叔去看海，海水清得能一眼看到礁石底！春树还帮我拍了张迎着海风的照片。明天再去公园和广场转转，感觉这里会变成很棒的家。"
+  - character: "阳葵"
+    title: "银杏树下的风铃声"
+    mood: "calm"
+    content: "清晨扫完落叶，檐下的风铃被海风吹得叮当作响。傍晚奏照例来坐了一会儿，给我听她刚写好的旋律。看着山脚下亮起的万家灯火，心里觉得特别安稳。"
+
+# 历史轨迹点（按相对当前时间的偏移分钟生成，让 2D 地图时间轴回放开箱即可播放）
+history_snapshots:
+  - offset_minutes: -90
+    entries:
+      - { character: "绫音", location: "home", mood: "happy", stamina: 88, satiety: 72, action_id: "eat_at_home" }
+      - { character: "春树", location: "home", mood: "calm", stamina: 85, satiety: 70, action_id: "read_book" }
+      - { character: "小春", location: "school", mood: "happy", stamina: 82, satiety: 68, action_id: "study" }
+      - { character: "薰", location: "cafe", mood: "calm", stamina: 80, satiety: 65, action_id: "work_parttime_cafe" }
+      - { character: "阳葵", location: "shrine", mood: "calm", stamina: 86, satiety: 70, action_id: "relax" }
+      - { character: "奏", location: "park", mood: "calm", stamina: 78, satiety: 62, action_id: "relax" }
+  - offset_minutes: -45
+    entries:
+      - { character: "绫音", location: "coast", mood: "excited", stamina: 82, satiety: 64, action_id: "move" }
+      - { character: "春树", location: "school", mood: "happy", stamina: 79, satiety: 62, action_id: "chat_with" }
+      - { character: "小春", location: "cafe", mood: "excited", stamina: 76, satiety: 78, action_id: "eat" }
+      - { character: "薰", location: "cafe", mood: "happy", stamina: 74, satiety: 60, action_id: "chat_with" }
+      - { character: "阳葵", location: "shrine", mood: "happy", stamina: 81, satiety: 65, action_id: "chat_with" }
+      - { character: "奏", location: "shrine", mood: "happy", stamina: 75, satiety: 58, action_id: "move" }
+  - offset_minutes: -10
+    entries:
+      - { character: "绫音", location: "coast", mood: "excited", stamina: 78, satiety: 60, action_id: "relax" }
+      - { character: "春树", location: "plaza", mood: "happy", stamina: 75, satiety: 58, action_id: "move" }
+      - { character: "小春", location: "plaza", mood: "happy", stamina: 74, satiety: 74, action_id: "move" }
+      - { character: "薰", location: "cafe", mood: "calm", stamina: 70, satiety: 56, action_id: "work_parttime_cafe" }
+      - { character: "阳葵", location: "shrine", mood: "calm", stamina: 79, satiety: 62, action_id: "relax" }
+      - { character: "奏", location: "library", mood: "calm", stamina: 72, satiety: 55, action_id: "read_book" }

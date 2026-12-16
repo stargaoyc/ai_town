@@ -5,6 +5,7 @@ import { Clock, LayoutGrid, Map as MapIcon, RotateCcw, Search, Users, ZoomIn, Zo
 import { EmptyState, ErrorDisplay, GlassCard, PageHeader, ProgressBar, SkeletonList } from "@/components/ui";
 import { TownMapCanvas } from "@/components/map/TownMapCanvas";
 import { TownMapInspector } from "@/components/map/TownMapInspector";
+import { TownInterventionPanel } from "@/components/map/TownInterventionPanel";
 import { TownReplayBar } from "@/components/map/TownReplayBar";
 import {
   DEFAULT_WEATHER_META,
@@ -95,10 +96,21 @@ function MapPage() {
   const displayWorld = useMemo(() => {
     if (!data) return null;
     if (!activeFrame) return data.world;
+    const hourMatch = /T(\d{2}):/.exec(activeFrame.timestamp);
+    const frameHour = hourMatch ? Number(hourMatch[1]) : 12;
+    const framePhase =
+      frameHour >= 6 && frameHour < 12
+        ? "morning"
+        : frameHour >= 12 && frameHour < 18
+          ? "afternoon"
+          : frameHour >= 18 && frameHour < 22
+            ? "evening"
+            : "night";
     return {
       ...data.world,
       world_time: activeFrame.timestamp,
       weather: activeFrame.weather,
+      day_phase: framePhase,
     };
   }, [data, activeFrame]);
 
@@ -301,7 +313,12 @@ function MapPage() {
             setPlaying(false);
             setFrameIndex(idx);
           }}
-          onTogglePlay={() => setPlaying((p) => !p)}
+          onTogglePlay={() => {
+            if (!playing && safeFrameIndex >= replayFrames.length - 1 && replayFrames.length > 1) {
+              setFrameIndex(0);
+            }
+            setPlaying((p) => !p);
+          }}
           onCycleSpeed={handleCycleSpeed}
         />
       )}
@@ -333,7 +350,7 @@ function MapPage() {
               }}
             />
           </div>
-          <div className="xl:col-span-4">
+          <div className="xl:col-span-4 space-y-4">
             <TownMapInspector
               scenes={displayScenes}
               scenesById={scenesById}
@@ -348,6 +365,11 @@ function MapPage() {
               }}
               onSelectCharacter={setSelectedCharId}
               onQuickMove={handleQuickMove}
+            />
+            <TownInterventionPanel
+              characters={allCharacters}
+              defaultCharacterId={selectedCharId}
+              disabled={replayMode}
             />
           </div>
         </div>

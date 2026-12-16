@@ -11,6 +11,7 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any, cast
 from uuid import UUID, uuid4
@@ -56,6 +57,14 @@ class FakeSession:
 
     async def rollback(self) -> None:
         self.rollback_count += 1
+
+    @asynccontextmanager
+    async def begin_nested(self) -> Any:
+        try:
+            yield self
+        except Exception:
+            self.rollback_count += 1
+            raise
 
 
 class FakeConversationRepo:
@@ -451,7 +460,8 @@ async def test_chat_ws_rejects_invalid_bearer_subprotocol_token(
     )
 
     error_frame = ws.sent_messages[0]
-    assert ws.accepted_subprotocols == [None]
+    # RFC 6455：客户端携带 bearer 子协议时校验失败亦需回选 bearer，浏览器才能正常收到 error 帧与 1008 关闭码
+    assert ws.accepted_subprotocols == ["bearer"]
     assert error_frame["type"] == "error"
     assert "invalid token" in error_frame["message"]
     assert ws.close_codes == [1008]

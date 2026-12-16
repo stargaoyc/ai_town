@@ -468,9 +468,7 @@ async def ws_chat_endpoint(
             async def _push_delta(delta: str) -> None:
                 try:
                     await asyncio.wait_for(
-                        websocket.send_json(
-                            {"type": "reply_delta", "delta": delta, "character_id": character_id}
-                        ),
+                        websocket.send_json({"type": "reply_delta", "delta": delta, "character_id": character_id}),
                         timeout=_WS_SEND_TIMEOUT_SECONDS,
                     )
                 except Exception:
@@ -506,14 +504,15 @@ async def ws_chat_endpoint(
                 )
                 continue
 
-            # 推送最终权威回复帧（兼容非流式客户端并携带持久化 message_id / usage）
+            # 推送最终权威回复帧（兼容非流式客户端并携带持久化 message_id / usage / error）
             reply_payload = {
                 "type": "reply",
                 "content": result["content"],
-                "conversation_id": str(result["conversation_id"]),
+                "conversation_id": str(result["conversation_id"]) if result["conversation_id"] else "",
                 "message_id": str(result["message_id"]) if result["message_id"] else "",
                 "tokens": result["tokens"],
                 "cost": result["cost"],
+                "error": result.get("error"),
             }
             try:
                 await asyncio.wait_for(websocket.send_json(reply_payload), timeout=_WS_SEND_TIMEOUT_SECONDS)
@@ -668,7 +667,11 @@ async def ws_dashboard_endpoint(
     logger.info("ws_dashboard_connected", user_id=user_id)
 
     async def _push_frames() -> None:
+        from src.core.idle_monitor import record_human_activity
+
         while True:
+            # 仪表盘/2D 地图在线观看同样刷新人类活跃时间戳，确保拆分部署下 Worker 不会误入 Eco 降频
+            await record_human_activity(redis)
             snapshot = await _dashboard_snapshot(redis, user_id)
             await asyncio.wait_for(websocket.send_json(snapshot), timeout=_WS_SEND_TIMEOUT_SECONDS)
             await asyncio.sleep(_DASHBOARD_PUSH_INTERVAL)

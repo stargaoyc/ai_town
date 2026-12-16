@@ -14,6 +14,7 @@ from redis.asyncio import Redis
 from structlog import get_logger
 
 from src.config import settings
+from src.core.clock import WORLD_TIMEZONE
 from src.core.world.evolutions.base import WorldEvolution
 
 logger = get_logger(__name__)
@@ -95,17 +96,25 @@ class TimeEvolution(WorldEvolution):
             logger.info("time_evolution_initialized", world_time=initial.isoformat())
 
     async def evolve(self, redis: Redis, tick_id: int, world_state: dict[str, Any]) -> dict[str, Any]:
-        """推进虚拟时钟一个 Tick"""
-        state = await self.hgetall_json(redis, TIME_KEY)
-        if state and "world_time" in state:
-            current = datetime.fromisoformat(state["world_time"])
+        """推进虚拟时钟一个 Tick（支持 accelerated 加速推演与 realtime 1:1 现实陪伴同步）。"""
+        clock_mode = (settings.world_clock_mode or "accelerated").strip().lower()
+        if clock_mode == "realtime":
+            new_time = datetime.now(WORLD_TIMEZONE).replace(microsecond=0)
+            step_minutes = round(settings.world_tick_seconds / 60.0, 4)
+            clock_multiplier = round(1.0 / 60.0, 6)
         else:
-            # 未初始化时回退到初始时间（可配置）
-            current = _get_initial_world_time()
+            state = await self.hgetall_json(redis, TIME_KEY)
+            if state and "world_time" in state:
+                current = datetime.fromisoformat(state["world_time"])
+            else:
+                # 未初始化时回退到初始时间（可配置）
+                current = _get_initial_world_time()
 
-        # 推进 N 分钟（从配置读取，默认 10）
-        step_minutes = settings.world_tick_minutes
-        new_time = current + timedelta(minutes=step_minutes)
+            # 推进 N 分钟（从配置读取，默认 10）
+            step_minutes = settings.world_tick_minutes
+            new_time = current + timedelta(minutes=step_minutes)
+            clock_multiplier = round(step_minutes / settings.world_tick_seconds, 6)
+
         day_phase = compute_day_phase(new_time.hour)
         season = compute_season(new_time.month)
 
@@ -116,7 +125,8 @@ class TimeEvolution(WorldEvolution):
             "season": season,
             # 时钟倍率随时间状态一起落 Redis，日记等按真实时间换算
             # 窗口的消费方读取同一快照，避免与幂等键口径错位
-            "clock_multiplier": round(step_minutes / settings.world_tick_seconds, 6),
+            "clock_multiplier": clock_multiplier,
+            "clock_mode": clock_mode,
         }
         await self.hset_json(redis, TIME_KEY, new_state)
 

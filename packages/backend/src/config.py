@@ -249,6 +249,13 @@ class Settings(BaseSettings):
     idle_autopause_minutes: int = 0
     idle_eco_multiplier: int = 5
 
+    # 心理危机安全闸门：检测明确自伤/极端危机表达时跳出角色扮演并返回真实援助热线
+    crisis_guard_enabled: bool = True
+    # 虚拟时钟模式：accelerated（默认加速推演）| realtime（1:1 同步现实作息，推荐个人陪伴模式）
+    world_clock_mode: str = "accelerated"
+    # 轻量小镇故事导演（零 LLM 成本，按周期投放生活微事件打破日常同质化）
+    story_director_enabled: bool = True
+    story_director_interval_days: int = 2
     world_tick_seconds: int = 30
     world_tick_minutes: float = 10.0
     world_initial_time: str = ""
@@ -268,6 +275,7 @@ class Settings(BaseSettings):
     # 主动分享配置
     share_cooldown_seconds: int = 1800  # 分享冷却时间（秒），同一角色两次分享的最小间隔
     share_daily_limit: int = 8  # 单角色每日最大主动分享次数（防刷屏）
+    share_adaptive_max_ignored: int = 3  # 同一角色对同一用户连续未回复达 N 次后自动暂停主动推送（0=禁用）
     share_probability_action: float = 0.6  # 特定 Action 完成时的分享概率（0.0-1.0）
     share_probability_mood: float = 0.5  # 强烈情绪时的分享概率（0.0-1.0）
     share_probability_location: float = 0.2  # 位置变化时的分享概率（0.0-1.0）

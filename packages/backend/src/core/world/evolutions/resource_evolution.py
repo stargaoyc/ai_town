@@ -13,6 +13,7 @@ from typing import Any
 from redis.asyncio import Redis
 from structlog import get_logger
 
+from src.actions.world_pack import resolve_world_pack_paths
 from src.core.world.evolutions.base import WorldEvolution
 from src.paths import find_project_root
 
@@ -26,10 +27,14 @@ _GOOD_FIELDS = ("base_inventory", "base_price", "consumption", "restock_to")
 
 
 def _load_goods_config(path: Path | None = None) -> dict[str, dict[str, Any]]:
-    """从 configs/resources.yaml 加载商品配置并执行结构校验。"""
+    """从当前 World Pack（或默认 configs/resources.yaml）加载商品配置并执行结构校验。"""
     import yaml as _yaml
 
-    config_path = path if path is not None else find_project_root() / "configs" / "resources.yaml"
+    if path is not None:
+        config_path = path
+    else:
+        pack_resources = resolve_world_pack_paths().resources_yaml
+        config_path = pack_resources if pack_resources.is_file() else find_project_root() / "configs" / "resources.yaml"
     if not config_path.is_file():
         raise FileNotFoundError(
             f"configs/resources.yaml not found at {config_path}; 容器部署需挂载 ./configs:/app/configs"

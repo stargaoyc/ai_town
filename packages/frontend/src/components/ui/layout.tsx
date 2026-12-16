@@ -2,8 +2,9 @@ import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { LogOut, Menu, User, X } from "lucide-react";
+import { Compass, LogOut, Menu, SlidersHorizontal, User, X } from "lucide-react";
 import { useAuthStore } from "@/stores/auth";
+import { useViewModeStore } from "@/stores/viewMode";
 
 /* =========================================================
    NavLayout — 顶部导航
@@ -12,17 +13,22 @@ import { useAuthStore } from "@/stores/auth";
 export function NavLayout({ children }: { children: ReactNode }) {
   const userId = useAuthStore((s) => s.userId);
   const logout = useAuthStore((s) => s.logout);
+  const viewMode = useViewModeStore((s) => s.mode);
+  const toggleViewMode = useViewModeStore((s) => s.toggleMode);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const drawerCloseRef = useRef<HTMLButtonElement>(null);
-  const links = [
+  const companionLinks = [
     { to: "/", label: "总览", icon: "🏠" },
-    { to: "/characters", label: "角色", icon: "👥" },
-    { to: "/world", label: "世界", icon: "🌍" },
-    { to: "/map", label: "地图", icon: "🗺️" },
-    { to: "/admin", label: "管理", icon: "⚙️" },
+    { to: "/map", label: "小镇", icon: "🗺️" },
+    { to: "/characters", label: "居民", icon: "👥" },
     { to: "/notifications", label: "通知", icon: "🔔" },
+  ];
+  const directorLinks = [
+    { to: "/world", label: "世界", icon: "🌍" },
+    { to: "/admin", label: "导演台", icon: "⚙️" },
     { to: "/settings", label: "设置", icon: "🔧" },
   ];
+  const links = viewMode === "director" ? [...companionLinks, ...directorLinks] : companionLinks;
 
   const initials = userId ? userId.slice(0, 2).toUpperCase() : "??";
 
@@ -66,6 +72,28 @@ export function NavLayout({ children }: { children: ReactNode }) {
           </div>
 
           <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={toggleViewMode}
+              title={viewMode === "companion" ? "切换至导演控制台（展开全部运维入口）" : "切换回纯净居民陪伴视角"}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-all ${
+                viewMode === "director"
+                  ? "bg-twilight-100/90 text-twilight-700 border-twilight-300/70"
+                  : "bg-white/60 text-sakura-600 border-sakura-200/70 hover:bg-sakura-50"
+              }`}
+            >
+              {viewMode === "director" ? (
+                <>
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">导演台</span>
+                </>
+              ) : (
+                <>
+                  <Compass className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">居民视角</span>
+                </>
+              )}
+            </button>
             <motion.button
               whileHover={{ scale: 1.05 }}
               whileTap={{ scale: 0.95 }}

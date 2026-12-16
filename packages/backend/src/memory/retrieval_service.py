@@ -30,11 +30,8 @@ class RetrievalService:
         top_k: int = 10,
     ) -> list[dict[str, Any]]:
         """检索相关记忆（向量召回 + 混合排序 + RRF 词汇重排）。"""
-        start_perf = time.perf_counter()
         query_vec = await self.llm.embed(query)
-        results = await self.search_with_vec(character_id, query_vec, top_k, query_text=query)
-        MEMORY_RETRIEVE_LATENCY.observe(time.perf_counter() - start_perf)
-        return results
+        return await self.search_with_vec(character_id, query_vec, top_k, query_text=query)
 
     async def search_with_vec(
         self,
@@ -44,11 +41,13 @@ class RetrievalService:
         *,
         query_text: str | None = None,
     ) -> list[dict[str, Any]]:
-        """以现成查询向量执行混合检索，支持同一轮 Tick 内跨记忆/反思复用向量。"""
+        """以现成查询向量执行混合检索，支持同一轮 Tick 内跨记忆/反思复用向量，并统一采集检索延迟指标。"""
+        start_perf = time.perf_counter()
         if query_text:
             results = await self.repo.search_hybrid(character_id, query_vec, top_k, query_text=query_text)
         else:
             results = await self.repo.search_hybrid(character_id, query_vec, top_k)
+        MEMORY_RETRIEVE_LATENCY.observe(time.perf_counter() - start_perf)
 
         logger.debug(
             "memory_search_completed",

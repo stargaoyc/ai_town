@@ -23,6 +23,7 @@ interface ReplyFrame {
   message_id: string;
   tokens: number;
   cost: number;
+  error?: string | null;
 }
 
 interface ShareFrame {
@@ -53,6 +54,7 @@ export function useChatSocket(
   options?: {
     onError?: (message: string) => void;
     onSettled?: () => void;
+    onReply?: (frame: ReplyFrame) => void;
     onStreamStart?: () => void;
     onStreamDelta?: (delta: string) => void;
   },
@@ -114,6 +116,7 @@ export function useChatSocket(
             qcRef.current.invalidateQueries({ queryKey: queryKeys.conversations });
             if (frame.type === "reply") {
               setStreamingContent(null);
+              optionsRef.current?.onReply?.(frame);
               optionsRef.current?.onSettled?.();
             }
           } else if (frame.type === "error") {

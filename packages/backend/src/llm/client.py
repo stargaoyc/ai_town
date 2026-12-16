@@ -903,9 +903,7 @@ class LLMClient:
         system_prompt: str | None = None,
     ) -> dict[str, Any]:
         """结构化输出（基于原生 JSON Mode + 递归 Pydantic 校验，支持 utility 档位分流）。"""
-        result, _ = await self.structured_output_with_usage(
-            prompt, schema, system_prompt=system_prompt, model=model
-        )
+        result, _ = await self.structured_output_with_usage(prompt, schema, system_prompt=system_prompt, model=model)
         return result
 
     @trace_span("llm.structured_output")
@@ -1146,9 +1144,7 @@ class LLMClient:
         if reserved > 0:
             _cost_reserved.set((0.0, None))
             scope, identifier = _current_cost_scope()
-            await budget_mgr.settle(
-                reserved, cost, tokens, scope=scope, identifier=identifier, date_str=date_str
-            )
+            await budget_mgr.settle(reserved, cost, tokens, scope=scope, identifier=identifier, date_str=date_str)
             return
         if tokens > 0 or cost > 0:
             scope, identifier = _current_cost_scope()

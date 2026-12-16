@@ -17,7 +17,7 @@ from structlog import get_logger
 
 from src.config import settings
 from src.db.models import PersonMemory, PersonMemoryEntry
-from src.memory.admission import TrustLevel, admit_memory_text
+from src.memory.admission import TrustLevel, admit_memory_text, classify_user_fact_trust
 from src.runtime import get_llm
 
 logger = get_logger(__name__)
@@ -74,6 +74,102 @@ class PersonMemoryService:
                 "preferences": memory.preferences,
                 "last_interaction_at": memory.last_interaction_at.isoformat() if memory.last_interaction_at else None,
             }
+
+    async def list_active_entries(
+        self,
+        character_id: UUID,
+        user_id: str,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """列出角色对某用户当前仍生效的未压缩事实条目（供用户查看与自主管理）。"""
+        limit = min(max(limit, 1), 200)
+        async with self.session_factory() as session:
+            stmt = (
+                select(PersonMemoryEntry)
+                .where(
+                    PersonMemoryEntry.character_id == character_id,
+                    PersonMemoryEntry.user_id == user_id,
+                    PersonMemoryEntry.compacted.is_(False),
+                    PersonMemoryEntry.invalidated_at.is_(None),
+                )
+                .order_by(PersonMemoryEntry.created_at.desc())
+                .limit(limit)
+            )
+            entries = list((await session.execute(stmt)).scalars())
+        return [
+            {
+                "id": str(entry.id),
+                "content": entry.content,
+                "platform": entry.platform,
+                "trust_level": getattr(entry, "trust_level", "user_claimed"),
+                "valid_from": entry.valid_from.isoformat() if getattr(entry, "valid_from", None) else None,
+                "created_at": entry.created_at.isoformat() if entry.created_at else None,
+            }
+            for entry in entries
+        ]
+
+    async def invalidate_entry(
+        self,
+        character_id: UUID,
+        user_id: str,
+        entry_id: UUID,
+    ) -> bool:
+        """用户主动将某条事实标记为已失效（双时态软遗忘，严格校验归属防越权）。"""
+        now = datetime.now(UTC)
+        async with self.session_factory() as session:
+            stmt = (
+                update(PersonMemoryEntry)
+                .where(
+                    PersonMemoryEntry.id == entry_id,
+                    PersonMemoryEntry.character_id == character_id,
+                    PersonMemoryEntry.user_id == user_id,
+                    PersonMemoryEntry.invalidated_at.is_(None),
+                )
+                .values(invalidated_at=now)
+                .returning(PersonMemoryEntry.id)
+            )
+            updated_id = (await session.execute(stmt)).scalar_one_or_none()
+            await session.commit()
+        if updated_id is not None:
+            logger.info(
+                "person_memory_entry_forgotten_by_user",
+                character_id=str(character_id),
+                user_id=user_id,
+                entry_id=str(entry_id),
+            )
+            return True
+        return False
+
+    async def confirm_entry(
+        self,
+        character_id: UUID,
+        user_id: str,
+        entry_id: UUID,
+    ) -> bool:
+        """用户主动确认某条事实为高可信长期事实（trust_level -> user_confirmed）。"""
+        async with self.session_factory() as session:
+            stmt = (
+                update(PersonMemoryEntry)
+                .where(
+                    PersonMemoryEntry.id == entry_id,
+                    PersonMemoryEntry.character_id == character_id,
+                    PersonMemoryEntry.user_id == user_id,
+                    PersonMemoryEntry.invalidated_at.is_(None),
+                )
+                .values(trust_level=TrustLevel.USER_CONFIRMED.value)
+                .returning(PersonMemoryEntry.id)
+            )
+            updated_id = (await session.execute(stmt)).scalar_one_or_none()
+            await session.commit()
+        if updated_id is not None:
+            logger.info(
+                "person_memory_entry_confirmed_by_user",
+                character_id=str(character_id),
+                user_id=user_id,
+                entry_id=str(entry_id),
+            )
+            return True
+        return False
 
     async def update_memory(
         self,
@@ -156,26 +252,37 @@ class PersonMemoryService:
                 # 抽取为空也要留下交互痕迹：回退单条事实（截断防膨胀）
                 facts = [f"用户提到：{user_message[:120]}"]
 
-            # 写前记忆准入控制：拦截可能携带延迟提示注入的事实条目
+            # 写前记忆准入控制 + 置信度分级（情绪化/气话标为 user_tentative，防单次气话误覆写稳定偏好）
             admitted_facts: list[str] = []
+            fact_trust_levels: list[str] = []
             for fact in facts:
-                ok, cleaned, _reason = admit_memory_text(fact, trust_level=TrustLevel.USER_CLAIMED.value)
+                trust = classify_user_fact_trust(fact, raw_user_message=user_message)
+                ok, cleaned, _reason = admit_memory_text(fact, trust_level=trust)
                 if ok and cleaned:
                     admitted_facts.append(cleaned)
+                    fact_trust_levels.append(trust)
 
             if not admitted_facts:
                 logger.info("person_memory_all_facts_rejected", character_id=str(character_id), user_id=user_id)
                 return {"appended": 0, "invalidated": 0}
 
-            invalidate_uuids = self._resolve_invalidate_ids(raw_invalidate, active_entries)
+            all_tentative = all(t == TrustLevel.USER_TENTATIVE.value for t in fact_trust_levels)
+            invalidate_uuids = [] if all_tentative else self._resolve_invalidate_ids(raw_invalidate, active_entries)
             created_ids = await self._append_entries(
                 character_id,
                 user_id,
                 platform,
                 admitted_facts,
                 invalidate_ids=invalidate_uuids,
+                trust_levels=fact_trust_levels,
             )
-            await self._upsert_memory(character_id, user_id, platform, preferences)
+            # 若本轮全为情绪化待确认事实，仅累加互动热度，不覆盖既有结构化 preferences
+            await self._upsert_memory(
+                character_id,
+                user_id,
+                platform,
+                None if all_tentative else preferences,
+            )
             logger.info(
                 "person_memory_updated",
                 character_id=str(character_id),
@@ -266,13 +373,19 @@ class PersonMemoryService:
         facts: list[str],
         *,
         invalidate_ids: list[UUID] | None = None,
+        trust_levels: list[str] | None = None,
     ) -> list[UUID]:
         """追加事实条目并在同事务内将冲突旧条目标记失效（先在事务外生成向量，释放 DB 连接）。"""
         embedded: list[tuple[str, list[float] | None]] = [(fact, await self._embed_fact(fact)) for fact in facts]
         now = datetime.now(UTC)
         created_entries: list[PersonMemoryEntry] = []
         async with self.session_factory() as session:
-            for fact, vec in embedded:
+            for idx, (fact, vec) in enumerate(embedded):
+                entry_trust = (
+                    trust_levels[idx]
+                    if trust_levels is not None and idx < len(trust_levels)
+                    else TrustLevel.USER_CLAIMED.value
+                )
                 entry = PersonMemoryEntry(
                     character_id=character_id,
                     user_id=user_id,
@@ -280,7 +393,7 @@ class PersonMemoryService:
                     content=fact,
                     embedding=vec,
                     valid_from=now,
-                    trust_level=TrustLevel.USER_CLAIMED.value,
+                    trust_level=entry_trust,
                 )
                 session.add(entry)
                 created_entries.append(entry)
@@ -379,7 +492,11 @@ class PersonMemoryService:
 
         async with self.session_factory() as session:
             stmt = (
-                select(PersonMemoryEntry.content, PersonMemoryEntry.embedding)
+                select(
+                    PersonMemoryEntry.content,
+                    PersonMemoryEntry.embedding,
+                    PersonMemoryEntry.trust_level,
+                )
                 .where(
                     PersonMemoryEntry.character_id == character_id,
                     PersonMemoryEntry.user_id == user_id,
@@ -389,7 +506,16 @@ class PersonMemoryService:
                 .order_by(PersonMemoryEntry.created_at.desc())
                 .limit(50)
             )
-            rows = [(row[0], row[1]) for row in (await session.execute(stmt)).all()]
+            raw_rows = (await session.execute(stmt)).all()
+            rows: list[tuple[str, Any]] = []
+            for row in raw_rows:
+                text_val = str(row[0])
+                emb_val = row[1]
+                trust_val = str(row[2]) if len(row) > 2 and row[2] else TrustLevel.USER_CLAIMED.value
+                display_fact = (
+                    f"{text_val}（近期情绪推测，待确认）" if trust_val == TrustLevel.USER_TENTATIVE.value else text_val
+                )
+                rows.append((display_fact, emb_val))
 
         # 有 query_hint 且候选含向量时按余弦相似度取前 8，无向量或失败时回退二元组重叠
         recent: list[str]
@@ -424,19 +550,19 @@ class PersonMemoryService:
         return "\n".join(parts) if parts else "（初次与该用户交流）"
 
     @staticmethod
-    def _bigram_select(rows: list[tuple[str, Any]], query_hint: str) -> list[str]:
+    def _bigram_select(rows: list[tuple[str, Any]], query_hint: str, limit: int = 8) -> list[str]:
         """字符二元组重叠回退选择（无语义，仅供向量缺失时兜底）"""
         candidates = [c for c, _ in rows]
         hint_bigrams = _char_bigrams(query_hint)
         if not hint_bigrams:
-            return candidates[:8]
+            return candidates[:limit]
         scored = sorted(
             ((len(hint_bigrams & _char_bigrams(c)) / max(len(hint_bigrams), 1), c) for c in candidates),
             key=lambda pair: pair[0],
             reverse=True,
         )
-        matched = [c for score, c in scored[:8] if score > 0]
-        return matched if matched else candidates[:8]
+        matched = [c for score, c in scored[:limit] if score > 0]
+        return matched if matched else candidates[:limit]
 
     @staticmethod
     def _cosine(a: list[float], b: list[float]) -> float:

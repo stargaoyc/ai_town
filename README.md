@@ -51,7 +51,7 @@
 | 工具调用 | 本地工具注册表（ToolRegistry，18 个进程内 async 工具，ReAct 循环） |
 | 可观测性 | OpenTelemetry + Langfuse 自托管 + Prometheus + Grafana + Jaeger + Loki |
 
-> 数据与状态统一以 **PostgreSQL 18 + pgvector** 为单一事实真相源（详见 [RFC-0001](docs/rfc/0001-event-driven-actor-architecture.md) 与 [RFC-0002](docs/rfc/0002-architecture-closure-and-flagship-polish.md)）。主键采用 **UUID v7**（时间有序，索引友好）。
+> 数据与状态统一以 **PostgreSQL 18 + pgvector** 为单一事实真相源（详见 [RFC-0001](docs/rfc/0001-event-driven-actor-architecture.md)、[RFC-0002](docs/rfc/0002-architecture-closure-and-flagship-polish.md)、[RFC-0003](docs/rfc/0003-cognitive-memory-and-efficiency-v3.md)、[RFC-0004](docs/rfc/0004-world-pack-replay-and-open-interop.md)、[RFC-0005](docs/rfc/0005-companion-safety-intervention-and-ux.md) 与 [RFC-0006](docs/rfc/0006-modular-decomposition-and-living-world-v4.md)）。主键采用 **UUID v7**（时间有序，索引友好）。
 
 ---
 
@@ -69,7 +69,10 @@
 ### 一键编排（推荐）
 
 ```bash
-# 1. 复制环境变量配置
+# 0. （最快）30 秒零配置零 API Key 体验（完全独立编排，无需建 .env，自动预导入示例角色）
+docker compose -f docker-compose.demo.yml up -d
+
+# 1. 正式部署：复制环境变量配置
 cp .env.example .env
 #    编辑 .env，至少填写：
 #    - POSTGRES_PASSWORD / REDIS_PASSWORD（compose 强制必填）
@@ -115,6 +118,19 @@ uvicorn src.main:app --reload --port 8000
 cd packages/frontend
 pnpm install
 pnpm dev                         # http://localhost:5173
+```
+
+### 使用本地免费模型（Ollama / LM Studio / vLLM）
+
+无需云端 API 费用，只需在 `.env` 中替换以下 5 行即可连接本地 OpenAI 兼容服务（以 Ollama 为例，容器内访问宿主机使用 `host.docker.internal`）：
+
+```bash
+OPENAI_API_KEY=ollama
+OPENAI_BASE_URL=http://host.docker.internal:11434/v1
+MODEL_CHAT=qwen2.5:14b
+MODEL_UTILITY=qwen2.5:7b
+EMBEDDING_MODEL_URL=http://host.docker.internal:11434/v1
+MODEL_EMBEDDING=qwen3-embedding:8b
 ```
 
 ### 自托管 Langfuse 配置
@@ -217,12 +233,13 @@ ai-town/
 │   │   │   ├── security/       # Prompt 注入防护、启动校验、限流
 │   │   │   ├── scheduler/      # 调度器（后台任务 + 保留周期 + 分区管理）
 │   │   │   ├── observability/  # OTel + Langfuse + Prometheus 可观测性
+│   │   │   ├── voice/          # 可插拔 TTS 语音适配器（OpenAI Audio Speech 协议兼容）
 │   │   │   ├── runtime.py      # 运行时依赖容器与进程实例标识
 │   │   │   ├── worker.py       # 独立仿真与维护 Worker 入口（python -m src.worker）
 │   │   │   └── main.py         # FastAPI 入口（lifespan + 路由聚合）
-│   │   ├── alembic/            # 26 个数据库迁移
+│   │   ├── alembic/            # 27 个数据库迁移
 │   │   ├── eval_data/          # 检索质量评估标注集
-│   │   ├── scripts/            # 运维与评测脚本（eval_architecture / 迁移协调 / 维度同步 / 检索评估）
+│   │   ├── scripts/            # 运维与评测脚本（eval_architecture / eval_behavior / 迁移协调 / 维度同步）
 │   │   ├── Dockerfile          # 多阶段构建（uv + Python 3.13-slim）
 │   │   └── tests/              # 测试（单元测试 + 集成测试）
 │   ├── frontend/               # React 19 前端
@@ -262,7 +279,11 @@ ai-town/
 ```bash
 OPENAI_API_KEY=sk-...                              # OpenAI 兼容 API Key
 OPENAI_BASE_URL=https://api.openai.com/v1          # 可指向任何 OpenAI 兼容服务
-MODEL_CHAT=agnes-2.5-flash                          # 日常对话模型
+MODEL_CHAT=gpt-4o-mini                              # 日常对话与深度决策模型
+MODEL_UTILITY=                                      # 可选轻量工具模型（留空自动回退 MODEL_CHAT）
+WORLD_PACK_DIR=                                     # 自定义声明式 World Pack 目录（留空用 configs/）
+IDLE_AUTOPAUSE_MINUTES=0                            # 无人在线自动 Eco 降频阈值（分钟，0=禁用）
+TTS_PROVIDER=none                                   # 可插拔 TTS（none / openai，激活角色 voice_preset）
 MODEL_IMAGE=agnes-image-2.1-flash                   # 图像生成模型
 MODEL_VIDEO=agnes-video-v2.0                        # 视频生成模型
 MODEL_EMBEDDING=text-embedding-3-small             # 向量化模型（可切换至 Qwen3-Embedding-8B 等）
