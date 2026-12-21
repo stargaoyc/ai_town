@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { createRootRoute, Outlet, redirect, Link } from "@tanstack/react-router";
 import { useRouterState } from "@tanstack/react-router";
 import { TanStackRouterDevtools } from "@tanstack/react-router-devtools";
@@ -5,6 +6,7 @@ import { NavLayout, Toaster, GlassCard, EmptyState } from "@/components/ui";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { AnimeBackground } from "@/components/AnimeBackground";
 import { useAuthStore } from "@/stores/auth";
+import { isDirectorRoute } from "@/stores/viewMode";
 import { useDashboardSocket } from "@/hooks/useDashboardSocket";
 
 export const Route = createRootRoute({
@@ -12,11 +14,14 @@ export const Route = createRootRoute({
   errorComponent: RootErrorComponent,
   notFoundComponent: RootNotFoundComponent,
   beforeLoad: ({ location }) => {
-    const { isAuthenticated } = useAuthStore.getState();
+    const { isAuthenticated, canAccessDirector } = useAuthStore.getState();
     if (!isAuthenticated && location.pathname !== "/login") {
       throw redirect({ to: "/login" });
     }
     if (isAuthenticated && location.pathname === "/login") {
+      throw redirect({ to: "/" });
+    }
+    if (isAuthenticated && !canAccessDirector && isDirectorRoute(location.pathname)) {
       throw redirect({ to: "/" });
     }
   },
@@ -75,6 +80,14 @@ function RootComponent() {
   // 使用 useRouterState 响应式获取当前路径
   const currentPath = useRouterState({ select: (s) => s.location.pathname });
   const isLoginPage = currentPath === "/login";
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const syncRole = useAuthStore((s) => s.syncRole);
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      void syncRole();
+    }
+  }, [isAuthenticated, syncRole]);
 
   // 登录后订阅仪表盘实时推送（世界状态/通知未读数），降低轮询频率
   useDashboardSocket();

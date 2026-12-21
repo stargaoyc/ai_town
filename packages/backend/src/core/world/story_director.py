@@ -25,7 +25,7 @@ DEFAULT_STORY_EVENTS: tuple[dict[str, Any], ...] = (
     {
         "id": "cafe_matcha_limited",
         "name": "咖啡店限定抹茶巴斯克",
-        "description": "咖啡店推出限时不限量供应的宇治抹茶巴斯克，每天限量 3 份，很快成了街坊话题。",
+        "description": "咖啡店推出限时限量供应的宇治抹茶巴斯克，每天限量 3 份，很快成了街坊话题。",
         "duration_days": 2,
         "scene": "cafe",
     },

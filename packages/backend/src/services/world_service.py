@@ -115,14 +115,16 @@ class WorldService:
                 WorldEvent.tick_id >= start_tick,
                 WorldEvent.tick_id <= end_tick,
             )
-            .order_by(WorldEvent.tick_id, WorldEvent.created_at)
+            .order_by(WorldEvent.tick_id.desc(), WorldEvent.created_at.desc())
             .limit(limit)
         )
         if event_type:
             stmt = stmt.where(WorldEvent.event_type == event_type)
 
         result = await self._session.execute(stmt)
+        # 按最新截取 limit 条后再翻回时间正序，避免长运行后时间线永远停在开服最早 100 条
         events = list(result.scalars())
+        events.reverse()
         return [
             {
                 "id": str(e.id),

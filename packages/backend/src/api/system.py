@@ -15,6 +15,9 @@ from structlog import get_logger
 
 from src.api.tools import _NAMESPACES as _TOOL_NAMESPACES
 from src.auth import create_token
+from src.auth.jwt_handler import _resolve_role
+from src.auth.rbac import PrincipalWithRole
+from src.auth.roles import ALL_ROLES, ROLE_ADMIN, ROLE_VIEWER
 from src.config import settings
 from src.runtime import (
     get_character_engine,
@@ -31,7 +34,7 @@ from src.runtime import (
     get_schedule_system,
     get_world_engine,
 )
-from src.schemas.api_out import DurationCalculateOut, LoginOut, ModulesListOut
+from src.schemas.api_out import AuthMeOut, DurationCalculateOut, LoginOut, ModulesListOut
 from src.schemas.world import HealthOut
 from src.security.rate_limit_dep import rate_limit
 
@@ -103,35 +106,87 @@ async def health() -> HealthOut:
     )
 
 
+def _parse_user_accounts(raw: str) -> dict[str, tuple[str, str | None]]:
+    """解析 USER_ACCOUNTS（username:password[:role]，逗号分隔）。"""
+    accounts: dict[str, tuple[str, str | None]] = {}
+    for entry in (raw or "").split(","):
+        item = entry.strip()
+        if not item or ":" not in item:
+            continue
+        parts = item.split(":", 2)
+        if len(parts) < 2:
+            continue
+        uname = parts[0].strip()
+        pwd = parts[1].strip()
+        role_raw = parts[2].strip().lower() if len(parts) == 3 and parts[2].strip() else None
+        if not uname or not pwd:
+            continue
+        valid_role = role_raw if role_raw in ALL_ROLES else None
+        accounts[uname] = (pwd, valid_role)
+    return accounts
+
+
+def _explicit_rbac_role(username: str) -> str | None:
+    """若 RBAC_ROLES 显式映射了该用户，返回其合法角色，否则返回 None。"""
+    for item in (settings.rbac_roles or "").split(","):
+        entry = item.strip()
+        if not entry or ":" not in entry:
+            continue
+        name, role = entry.split(":", 1)
+        if name.strip() == username:
+            cleaned = role.strip().lower()
+            return cleaned if cleaned in ALL_ROLES else ROLE_VIEWER
+    return None
+
+
 @router.post(
     "/api/v1/auth/login", response_model=LoginOut, dependencies=[Depends(rate_limit("login", 5, 60, fail_closed=True))]
 )
 async def login(body: dict[str, Any]) -> dict[str, Any]:
-    """登录接口 - 账号密码换取 JWT Token
+    """登录接口 - 账号密码换取带 RBAC 角色的 JWT Token
 
-    请求体: {"username": "admin", "password": "admin123"}
-    返回: {"token": "jwt_token", "user_id": "admin", "expires_in": 86400}
+    支持主管理员账号（ADMIN_USERNAME/ADMIN_PASSWORD）与扩展多角色账号（USER_ACCOUNTS），
+    在同一部署下按角色区分居民陪伴视角（viewer）与导演运维控制台（operator/admin）。
     """
-    username = body.get("username", "")
-    password = body.get("password", "")
+    username = str(body.get("username") or "").strip()
+    password = str(body.get("password") or "")
     if not username or not password:
         raise HTTPException(status_code=400, detail="username and password are required")
 
-    # 校验账号密码
-    if not secrets.compare_digest(username, settings.admin_username) or not secrets.compare_digest(
+    resolved_role: str | None = None
+    if secrets.compare_digest(username, settings.admin_username) and secrets.compare_digest(
         password, settings.admin_password
     ):
+        resolved_role = _explicit_rbac_role(username) or ROLE_ADMIN
+    else:
+        accounts = _parse_user_accounts(settings.user_accounts)
+        account_entry = accounts.get(username)
+        if account_entry is not None and secrets.compare_digest(password, account_entry[0]):
+            explicit = _explicit_rbac_role(username)
+            resolved_role = explicit or account_entry[1] or _resolve_role(username)
+
+    if resolved_role is None:
         logger.warning("auth_login_failed", username=username)
         raise HTTPException(status_code=401, detail="Invalid username or password")
 
-    # 生成 JWT Token
-    token = create_token(username)
-    logger.info("auth_login_success", user_id=username)
+    token = create_token(username, claims={"role": resolved_role})
+    logger.info("auth_login_success", user_id=username, role=resolved_role)
 
     return {
         "token": token,
         "user_id": username,
+        "role": resolved_role,
         "expires_in": settings.jwt_expire_hours * 3600,
+    }
+
+
+@router.get("/api/v1/auth/me", response_model=AuthMeOut)
+async def auth_me(user: PrincipalWithRole) -> dict[str, Any]:
+    """返回当前登录主体与 RBAC 角色，供前端同步基于角色的视角与路由守卫。"""
+    return {
+        "user_id": user["user_id"],
+        "role": user["role"],
+        "auth_method": user["auth_method"],
     }
 
 

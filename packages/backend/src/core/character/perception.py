@@ -15,6 +15,7 @@ from src.core.clock import world_time_from_state as _world_time_from_world
 from src.core.state_codec import decode_state_value
 from src.db.models import Reflection
 from src.db.repositories import (
+    ActionRepository,
     CharacterRepository,
     DiaryRepository,
     MemoryRepository,
@@ -109,6 +110,7 @@ class PerceptionMixin:
             "recent_gossip": "暂无听说的消息",
             "world_events": "暂无近期世界动态",
             "plans": [],
+            "recent_actions": [],
             "nearby_characters": [],
             "relations": {},
             "known_users": "（暂无认识的用户）",
@@ -125,7 +127,7 @@ class PerceptionMixin:
         async with db.session() as session:
             plans = await PlanRepository(session).get_active_plans(character_id, world_time=world_now)
 
-        # 语义检索相关记忆；embedding 失败时降级为空列表不阻断 Tick
+        # 先在 DB 会话外生成语义查询向量，避免持数据库连接等待外部 HTTP RTT
         hour_now = _world_hour(world)
         time_band = "凌晨" if hour_now < 6 else "上午" if hour_now < 12 else "下午" if hour_now < 18 else "晚上"
         plan_titles = "、".join(p.title for p in plans[:3]) if plans else "无"
@@ -136,11 +138,7 @@ class PerceptionMixin:
         memories = []
         query_vec: list[float] = []
         try:
-            async with db.session() as session:
-                mem_repo = MemoryRepository(session)
-                retrieval_service = RetrievalService(self.llm, mem_repo)
-                query_vec = await self.llm.embed(query)
-                memories = await retrieval_service.search_with_vec(character_id, query_vec, top_k=10, query_text=query)
+            query_vec = await self.llm.embed(query)
         except Exception as e:
             logger.warning(
                 "memory_retrieval_failed_continue",
@@ -148,18 +146,63 @@ class PerceptionMixin:
                 error=str(e),
             )
 
-        # 单会话批量加载世界动态、反思、日报、传闻、关系与同场景角色
+        # 单会话批量加载记忆、世界动态、反思、日报、传闻、关系与同场景角色（全程无外部 HTTP 阻塞）
         reflections_text = "暂无高层认知"
         diary_text = "暂无日记"
         gossips_text = "暂无听说的消息"
         relations_map: dict[str, int] = {}
         relation_types: dict[str, str] = {}
         nearby_characters: list[dict[str, Any]] = []
+        recent_actions: list[dict[str, Any]] = []
         current_location = state.get("location")
         async with db.session() as session:
+            if query_vec:
+                try:
+                    mem_repo = MemoryRepository(session)
+                    retrieval_service = RetrievalService(self.llm, mem_repo)
+                    memories = await retrieval_service.search_with_vec(
+                        character_id, query_vec, top_k=10, query_text=query
+                    )
+                except Exception as e:
+                    await session.rollback()
+                    logger.warning(
+                        "memory_retrieval_failed_continue",
+                        character_id=str(character_id),
+                        error=str(e),
+                    )
             world_events_text = "暂无近期世界动态"
             try:
                 world_event_lines: list[str] = []
+                # 优先展示进行中的 Story Director 微事件与节日（附带目标场景强联动提示）
+                try:
+                    if hasattr(self.redis, "hgetall"):
+                        import json as _json
+
+                        from src.core.world.evolutions.event_evolution import EVENTS_KEY
+                        from src.runtime import get_scene_loader
+
+                        raw_active_ev = await self.redis.hgetall(EVENTS_KEY)
+                        scene_loader = get_scene_loader()
+                        for _ek, raw_ev in (raw_active_ev or {}).items():
+                            ev_text = raw_ev.decode("utf-8") if isinstance(raw_ev, bytes | bytearray) else str(raw_ev)
+                            ev_obj = _json.loads(ev_text)
+                            if not isinstance(ev_obj, dict) or not ev_obj.get("name"):
+                                continue
+                            ev_scene = str(ev_obj.get("scene") or "").strip()
+                            ev_desc = str(ev_obj.get("description") or "")[:90]
+                            if ev_scene:
+                                scene_obj = scene_loader.get_scene(ev_scene) if scene_loader is not None else None
+                                scene_label = scene_obj.name if scene_obj is not None else ev_scene
+                                here_tag = "（就在你当前所在场景！）" if ev_scene == current_location else ""
+                                world_event_lines.append(
+                                    f"- [小镇进行中事件 @ {scene_label}({ev_scene})] "
+                                    f"{ev_obj['name']}：{ev_desc}{here_tag}"
+                                )
+                            else:
+                                world_event_lines.append(f"- [小镇进行中节日] {ev_obj['name']}：{ev_desc}")
+                except Exception:
+                    pass
+
                 current_tick = int(str(world.get("tick_id", "0")) or 0)
                 if current_tick > 0:
                     notable = await WorldEventRepository(session).get_recent_notable(current_tick)
@@ -184,11 +227,30 @@ class PerceptionMixin:
                 except Exception:
                     pass
                 if world_event_lines:
-                    world_events_text = "\n".join(world_event_lines[:5])
+                    world_events_text = "\n".join(world_event_lines[:6])
             except Exception as e:
                 await session.rollback()
                 logger.warning(
                     "world_events_load_failed_continue",
+                    character_id=str(character_id),
+                    error=str(e),
+                )
+
+            # 加载近 5 次历史动作，供反重复多样性提示使用（复用单短会话，零额外连接）
+            try:
+                past_actions = await ActionRepository(session).get_by_character(character_id, limit=5)
+                recent_actions = [
+                    {
+                        "action_id": a.action_id,
+                        "action_name": a.action_name,
+                        "location": a.location,
+                    }
+                    for a in past_actions
+                ]
+            except Exception as e:
+                await session.rollback()
+                logger.warning(
+                    "recent_actions_load_failed_continue",
                     character_id=str(character_id),
                     error=str(e),
                 )
@@ -304,6 +366,7 @@ class PerceptionMixin:
             "recent_gossip": gossips_text,
             "world_events": world_events_text,
             "plans": plans,
+            "recent_actions": recent_actions,
             "nearby_characters": nearby_characters,
             "relations": relations_map,
             "known_users": known_users_text,

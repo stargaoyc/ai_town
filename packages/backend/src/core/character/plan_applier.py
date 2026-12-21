@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
@@ -11,7 +12,7 @@ from structlog import get_logger
 
 from src.actions import DecisionResult
 from src.config import settings
-from src.core.clock import parse_world_time
+from src.core.clock import WORLD_TIMEZONE, parse_world_time
 from src.db.models import Plan
 from src.db.repositories import PlanRepository
 
@@ -254,22 +255,31 @@ class PlanChangeApplier:
         changes: list[dict[str, Any]],
         world_time: datetime | None = None,
     ) -> int:
-        """将 LLM 决策的新建计划落库；创建前按标题重叠度与 deadline 时间窗去重。"""
+        """将 LLM 决策的新建计划落库；创建前按标题重叠度与 deadline 时间窗去重（含同批次内去重）。"""
         created = 0
-        existing = await plan_repo.get_active_plans(character_id, world_time=world_time)
+        seen_plans: list[Any] = list(await plan_repo.get_active_plans(character_id, world_time=world_time))
         for fields in PlanChangeApplier.normalize_creates(changes):
-            if PlanChangeApplier._is_duplicate(fields, existing):
+            if PlanChangeApplier._is_duplicate(fields, seen_plans):
                 logger.info(
                     "plan_create_skipped_duplicate",
                     character_id=str(character_id),
                     title=fields.get("title"),
                 )
                 continue
-            await plan_repo.create_plan(character_id, **fields)
+            created_plan = await plan_repo.create_plan(character_id, **fields)
+            seen_plans.append(
+                created_plan
+                if created_plan is not None and hasattr(created_plan, "title")
+                else SimpleNamespace(title=fields.get("title", ""), deadline=fields.get("deadline"))
+            )
             created += 1
         if created:
             logger.info("plans_created_from_decision", character_id=str(character_id), count=created)
         return created
+
+    @staticmethod
+    def _normalize_dt(dt: datetime) -> datetime:
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=WORLD_TIMEZONE)
 
     @staticmethod
     def _is_duplicate(fields: dict[str, Any], existing: Sequence[Plan]) -> bool:
@@ -288,11 +298,11 @@ class PlanChangeApplier:
             overlap = PlanChangeApplier._char_bigram_overlap(title, plan.title)
             if overlap < settings.plan_create_dedup_overlap:
                 continue
-            # 标题相似：再比较 deadline 时间窗
+            # 标题相似：再比较 deadline 时间窗（统一时区防 naive/aware 相减抛 TypeError）
             if deadline is None and plan.deadline is None:
                 return True
             if deadline is not None and plan.deadline is not None:
-                gap = abs(deadline - plan.deadline)
+                gap = abs(PlanChangeApplier._normalize_dt(deadline) - PlanChangeApplier._normalize_dt(plan.deadline))
                 if gap <= window:
                     return True
             # 一个有 deadline 一个没有 → 不视为重复（时间语义不同）

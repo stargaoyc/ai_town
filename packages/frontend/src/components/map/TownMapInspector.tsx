@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { ExternalLink, MessageCircle, Navigation, Sparkles } from "lucide-react";
 import { GlassCard, ProgressBar, StatusBadge } from "@/components/ui";
 import type { MapCharacter, MapScene } from "@/lib/api-types";
+import { useAuthStore } from "@/stores/auth";
 import { avatarColor, MOOD_EMOJI, SCENE_LAYOUT } from "./mapConstants";
 
 interface TownMapInspectorProps {
@@ -29,6 +30,8 @@ export function TownMapInspector({
   onSelectCharacter,
   onQuickMove,
 }: TownMapInspectorProps) {
+  const canAccessDirector = useAuthStore((s) => s.canAccessDirector);
+
   return (
     <div className="space-y-4">
       {selectedCharacter && (
@@ -95,33 +98,35 @@ export function TownMapInspector({
             </Link>
           </div>
 
-          <div className="pt-2 border-t border-white/40">
-            <label className="text-[11px] text-twilight-400 flex items-center gap-1 mb-1.5">
-              <Navigation className="w-3 h-3" />
-              快速移动至其他场景（需管理员/运维权限）
-            </label>
-            <select
-              defaultValue=""
-              disabled={moving}
-              onChange={(e) => {
-                const target = e.target.value;
-                if (target) onQuickMove(selectedCharacter.id, target);
-                e.target.value = "";
-              }}
-              className="w-full px-3 py-1.5 rounded-xl bg-white/80 border border-white/60 text-xs text-twilight-600 focus:outline-none"
-            >
-              <option value="" disabled>
-                选择目标场景...
-              </option>
-              {scenes
-                .filter((s) => s.id !== selectedCharacter.location)
-                .map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {SCENE_LAYOUT[s.id]?.emoji ?? "📍"} {s.name}（{s.is_open ? "开放" : "打烊"}）
-                  </option>
-                ))}
-            </select>
-          </div>
+          {canAccessDirector && (
+            <div className="pt-2 border-t border-white/40">
+              <label className="text-[11px] text-twilight-400 flex items-center gap-1 mb-1.5">
+                <Navigation className="w-3 h-3" />
+                快速移动至其他场景（导演/运维）
+              </label>
+              <select
+                defaultValue=""
+                disabled={moving}
+                onChange={(e) => {
+                  const target = e.target.value;
+                  if (target) onQuickMove(selectedCharacter.id, target);
+                  e.target.value = "";
+                }}
+                className="w-full px-3 py-1.5 rounded-xl bg-white/80 border border-white/60 text-xs text-twilight-600 focus:outline-none"
+              >
+                <option value="" disabled>
+                  选择目标场景...
+                </option>
+                {scenes
+                  .filter((s) => s.id !== selectedCharacter.location)
+                  .map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {SCENE_LAYOUT[s.id]?.emoji ?? "📍"} {s.name}（{s.is_open ? "开放" : "打烊"}）
+                    </option>
+                  ))}
+              </select>
+            </div>
+          )}
         </GlassCard>
       )}
 

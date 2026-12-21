@@ -33,7 +33,7 @@ os.environ.setdefault("JWT_SECRET", "eval-secret-0123456789abcdef-0123456789abcd
 from src.actions import ActionRegistry, register_all
 from src.actions.base import apply_cost_fields
 from src.core.character.actor import ActorEvent, ActorEventKind, ActorSupervisor, owns_character_shard
-from src.core.character.system1 import DecisionPath, evaluate_fast_path
+from src.core.character.system1 import DecisionPath, evaluate_fast_path, has_physiological_emergency
 from src.core.clock import WORLD_TIMEZONE, compute_action_end_time
 from src.llm.fallback import ModelSourcePool
 from src.llm.prompts import PromptTemplates
@@ -53,6 +53,7 @@ class SimulationMetrics:
     v1_llm_calls: int
     v2_llm_calls: int
     skip_busy_count: int
+    emergency_preempt_count: int
     system1_count: int
     system2_count: int
     v1_duration_compliance_pct: float
@@ -145,6 +146,7 @@ def run_simulation(num_characters: int = 24, world_ticks: int = 144, seed: int =
 
     world_now = datetime(2026, 7, 1, 8, 0, tzinfo=WORLD_TIMEZONE)
     skip_busy = 0
+    emergency_preempts = 0
     sys1 = 0
     sys2 = 0
     busy_opportunities = 0
@@ -163,6 +165,7 @@ def run_simulation(num_characters: int = 24, world_ticks: int = 144, seed: int =
             is_sleeping = schedule.is_sleeping(char_schedules[i], hour)
             # 模拟 5% 概率外部社交/世界中断
             has_interrupt = rng.random() < 0.05
+            is_emergency = has_physiological_emergency(state)
 
             cur = state.get("current_action")
             was_active = bool(
@@ -172,7 +175,10 @@ def run_simulation(num_characters: int = 24, world_ticks: int = 144, seed: int =
                 and world_now < datetime.fromisoformat(str(cur["virtual_end_time"]))
             )
             if was_active and not has_interrupt:
-                busy_opportunities += 1
+                if is_emergency:
+                    emergency_preempts += 1
+                else:
+                    busy_opportunities += 1
 
             outcome = evaluate_fast_path(
                 state=state,
@@ -225,6 +231,7 @@ def run_simulation(num_characters: int = 24, world_ticks: int = 144, seed: int =
         v1_llm_calls=v1_llm_calls,
         v2_llm_calls=v2_llm_calls,
         skip_busy_count=skip_busy,
+        emergency_preempt_count=emergency_preempts,
         system1_count=sys1,
         system2_count=sys2,
         v1_duration_compliance_pct=0.0,
@@ -239,8 +246,9 @@ def run_simulation(num_characters: int = 24, world_ticks: int = 144, seed: int =
     )
 
 
-def render_markdown(m: SimulationMetrics) -> str:
-    checks = [
+def evaluate_checks(m: SimulationMetrics) -> list[tuple[str, str, str, bool]]:
+    """按 RFC-0001 门槛校验全部架构指标。"""
+    return [
         ("每虚拟日 LLM 调用削减率", f"{m.llm_reduction_pct:.2f}%", ">= 65.00%", m.llm_reduction_pct >= 65.0),
         ("动作耗时遵守率", f"{m.v2_duration_compliance_pct:.2f}%", ">= 98.00%", m.v2_duration_compliance_pct >= 98.0),
         ("System 1 + 忙碌跳过分流率", f"{m.fast_path_ratio_pct:.2f}%", ">= 60.00%", m.fast_path_ratio_pct >= 60.0),
@@ -258,6 +266,10 @@ def render_markdown(m: SimulationMetrics) -> str:
         ),
         ("Actor 并发重入冲突数", str(m.actor_serial_violations), "== 0", m.actor_serial_violations == 0),
     ]
+
+
+def render_markdown(m: SimulationMetrics) -> str:
+    checks = evaluate_checks(m)
     rows = "\n".join(
         f"| {name} | {actual} | {threshold} | {'PASS' if ok else 'FAIL'} |" for name, actual, threshold, ok in checks
     )
@@ -266,7 +278,8 @@ def render_markdown(m: SimulationMetrics) -> str:
         f"- **基准场景**：{m.characters} 角色 × {m.world_ticks} 世界 Tick（1 虚拟日，20x 时钟倍率）\n"
         f"- **v1 LLM 调用次数**：{m.v1_llm_calls}\n"
         f"- **v2 LLM 调用次数**：{m.v2_llm_calls}"
-        f"（skip_busy={m.skip_busy_count}, system1={m.system1_count}, system2={m.system2_count}）\n"
+        f"（skip_busy={m.skip_busy_count}, emergency_preempt={m.emergency_preempt_count},"
+        f" system1={m.system1_count}, system2={m.system2_count}）\n"
         f"- **4 分片角色最大偏移**：{m.shard_balance_max_skew}\n\n"
         "## 验收指标对比\n\n"
         "| 评估指标 | v2 实测 | RFC-0001 门槛 | 状态 |\n"
@@ -291,6 +304,9 @@ def main() -> None:
         args.output.write_text(content, encoding="utf-8")
     else:
         print(content)
+
+    if not all(ok for _, _, _, ok in evaluate_checks(metrics)):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

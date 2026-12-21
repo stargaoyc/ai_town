@@ -26,6 +26,7 @@ import type {
   Scene,
   SharePreferences,
   TownBulletinEntry,
+  TownDigestData,
   TownMapData,
   TownReplayData,
   ShareEntry,
@@ -63,6 +64,7 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
     if (res.status === 401) {
       localStorage.removeItem("token");
       localStorage.removeItem("user_id");
+      localStorage.removeItem("user_role");
       if (window.location.pathname !== "/login") {
         // api.ts 位于 React 之外，无法用 router 导航；location.replace 避免
         // 回退键回到已失效的会话页
@@ -77,6 +79,8 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
 }
 
 export const api = {
+  getAuthMe: () => request<{ user_id: string; role: string; auth_method: string }>("/auth/me"),
+
   getHealth: () =>
     fetch("/health").then((r) => r.json()) as Promise<{
       status: string;
@@ -450,6 +454,9 @@ export const api = {
     return res.text();
   },
 
+  // ===== 今日小镇速报 =====
+  getTownDigest: (hours = 24) => request<TownDigestData>(`/town/digest?hours=${hours}`),
+
   // ===== 语音合成（可插拔 TTS）=====
   getVoiceStatus: () => request<VoiceStatus>("/voice/status"),
   speakCharacter: async (characterId: string, text: string, format = "mp3"): Promise<Blob> => {
@@ -510,5 +517,6 @@ export type {
   PersonMemoryFactEntry,
   SharePreferences,
   TownBulletinEntry,
+  TownDigestData,
   GiftDropResult,
 } from "./api-types";

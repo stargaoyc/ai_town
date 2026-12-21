@@ -95,6 +95,9 @@ class Settings(BaseSettings):
     api_key_role: str = "admin"
     admin_username: str = "admin"
     admin_password: str = "admin123"
+    # 扩展账号表（逗号分隔：username:password[:role]，role 可选 viewer/operator/admin，缺省回退 RBAC_ROLES 或 viewer）
+    # 用于在同一部署下区分普通陪伴居民（viewer）与导演/运维人员（operator/admin）
+    user_accounts: str = ""
     # Alertmanager webhook 回流鉴权 token：未配置时告警端点返回 403，
     # 与 alertmanager.yml 的 bearer_token 占位符替换值保持一致
     alert_webhook_token: str = ""

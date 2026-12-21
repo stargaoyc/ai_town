@@ -158,7 +158,11 @@ class TestTTSAdapterAndInterop:
     ) -> None:
         captured: dict[str, Any] = {}
 
+        import src.voice.tts as tts_mod
+
         class _FakeAsyncClient:
+            is_closed = False
+
             def __init__(self, timeout: float = 30.0) -> None:
                 del timeout
 
@@ -168,7 +172,18 @@ class TestTTSAdapterAndInterop:
             async def __aexit__(self, *args: object) -> None:
                 return None
 
-            async def post(self, url: str, *, json: dict[str, Any], headers: dict[str, str]) -> httpx.Response:
+            async def aclose(self) -> None:
+                self.is_closed = True
+
+            async def post(
+                self,
+                url: str,
+                *,
+                json: dict[str, Any],
+                headers: dict[str, str],
+                timeout: float | None = None,
+            ) -> httpx.Response:
+                del timeout
                 captured["url"] = url
                 captured["json"] = json
                 captured["headers"] = headers
@@ -179,6 +194,7 @@ class TestTTSAdapterAndInterop:
                     request=httpx.Request("POST", url),
                 )
 
+        monkeypatch.setattr(tts_mod, "_shared_http_client", None)
         monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
         provider = OpenAICompatibleTTSProvider(
             base_url="https://tts.example/v1/",
@@ -307,6 +323,26 @@ class TestBehaviorEvalHarness:
         md = module.render_markdown(report)
         assert "AI Town 行为一致性与长程认知评测报告" in md
         assert "PASS" in md
+
+    def test_offline_architecture_eval_passes_all_thresholds(self) -> None:
+        import sys
+
+        script_path = find_project_root() / "packages" / "backend" / "scripts" / "eval_architecture.py"
+        spec = importlib.util.spec_from_file_location("eval_architecture_module", script_path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            sys.modules.pop(spec.name, None)
+
+        metrics = module.run_simulation()
+        checks = module.evaluate_checks(metrics)
+        assert all(ok for _, _, _, ok in checks), f"Failed checks: {[c for c in checks if not c[3]]}"
+        assert metrics.v2_duration_compliance_pct == 100.0
+        md = module.render_markdown(metrics)
+        assert "FAIL" not in md
 
 
 class TestCharacterImporterV3Sync:

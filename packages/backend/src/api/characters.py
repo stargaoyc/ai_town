@@ -258,17 +258,9 @@ async def move_character(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid UUID format") from None
 
-    current_state = await redis.hgetall(f"char:{cid}:state")
-    from_scene = str(current_state.get("location", "home"))
-
     if hour is None:
         world_state = await redis.hgetall("world:state")
         hour = _world_hour_from_state(world_state)
-
-    # 先做纯校验（不改写 Redis 场景计数），避免锁冲突或事务回滚时污染计数
-    result = await movement_system.calculate_move(from_scene, to_scene, hour=hour)
-    if not result.success:
-        raise HTTPException(status_code=400, detail=result.reason)
 
     from src.core.locks import (
         SHORT_CRITICAL_SECTION_TTL,
@@ -279,11 +271,29 @@ async def move_character(
     )
     from src.db.models import ActionRecord
 
+    # 先获取角色 Tick 锁再读取 from_scene，消除「读旧位置 -> 锁被释放 -> 写新位置」TOCTOU 导致的幽灵场景占用
     tick_lock_key = f"{TICK_LOCK_PREFIX}{cid}"
     move_token = await try_acquire_lock(redis, tick_lock_key, SHORT_CRITICAL_SECTION_TTL)
     if move_token is None:
         raise HTTPException(status_code=409, detail="角色 Tick 正在运行，请稍后重试")
     try:
+        current_state = await redis.hgetall(f"char:{cid}:state")
+        raw_from = current_state.get("location") if current_state else None
+        from_scene = (
+            raw_from.decode("utf-8") if isinstance(raw_from, bytes | bytearray) else str(raw_from or "")
+        ).strip()
+        if not from_scene:
+            async with db.session() as read_session:
+                pair = await CharacterRepository(read_session).get_character_with_state(cid)
+            if pair is None:
+                raise HTTPException(status_code=404, detail="Character not found")
+            from_scene = pair[1].location or "home"
+
+        # 在锁内做纯校验（不改写 Redis 场景计数），避免失败时污染计数
+        result = await movement_system.calculate_move(from_scene, to_scene, hour=hour)
+        if not result.success:
+            raise HTTPException(status_code=400, detail=result.reason)
+
         async with db.session() as session:
             await ActionRepository(session).add(
                 ActionRecord(

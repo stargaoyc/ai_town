@@ -149,8 +149,10 @@ class EventEvolution(WorldEvolution):
                     tick_id=tick_id,
                 )
 
-        # 3. 写回 Redis（无活跃事件时清空 Key）
+        # 3. 写回 Redis（同步 HDEL 已过期事件，避免新事件同日激活时旧字段滞留成僵尸条目）
         if current:
+            if ended:
+                await redis.hdel(EVENTS_KEY, *ended)
             await self.hset_json(redis, EVENTS_KEY, current)
         else:
             await redis.delete(EVENTS_KEY)

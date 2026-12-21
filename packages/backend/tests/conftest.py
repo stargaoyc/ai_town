@@ -22,6 +22,16 @@ class FakeRedis:
     """SceneLoader 构造用替身：load_configs_sync 不触碰 Redis，仅满足类型"""
 
 
+@pytest.fixture(autouse=True)
+def _reset_structlog_defaults() -> Any:
+    """隔离部分单测对 setup_logging() 的全局配置修改，避免污染后续 capture_logs() 断言。"""
+    import structlog
+
+    structlog.reset_defaults()
+    yield
+    structlog.reset_defaults()
+
+
 @pytest.fixture
 def sample_state() -> dict[str, Any]:
     """标准角色状态字典"""

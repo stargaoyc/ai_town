@@ -2,7 +2,7 @@
 
 - 状态：Accepted
 - 日期：2026-08-23
-- 关联：docs/design-improvement-and-fixes.md 、AGENTS.md §3.3
+- 关联：docs/archive/design-improvement-and-fixes.md 、AGENTS.md §3.3
 
 ## 背景（Context）
 

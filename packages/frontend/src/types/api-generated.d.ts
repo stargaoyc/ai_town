@@ -491,12 +491,32 @@ export interface paths {
         put?: never;
         /**
          * Login
-         * @description 登录接口 - 账号密码换取 JWT Token
+         * @description 登录接口 - 账号密码换取带 RBAC 角色的 JWT Token
          *
-         *     请求体: {"username": "admin", "password": "admin123"}
-         *     返回: {"token": "jwt_token", "user_id": "admin", "expires_in": 86400}
+         *     支持主管理员账号（ADMIN_USERNAME/ADMIN_PASSWORD）与扩展多角色账号（USER_ACCOUNTS），
+         *     在同一部署下按角色区分居民陪伴视角（viewer）与导演运维控制台（operator/admin）。
          */
         post: operations["login_api_v1_auth_login_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Auth Me
+         * @description 返回当前登录主体与 RBAC 角色，供前端同步基于角色的视角与路由守卫。
+         */
+        get: operations["auth_me_api_v1_auth_me_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1143,6 +1163,26 @@ export interface paths {
          * @description 向小镇指定角色邮寄一份远方礼物与寄语卡片，真实写入其背包、情绪向量与情景记忆。
          */
         post: operations["drop_gift_to_character_api_v1_town_gift_drop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/town/digest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Town Digest
+         * @description 今日小镇速报（「你离开期间」摘要：天气与活跃事件 + 居民互动 + 礼物 + 日记精选）。
+         */
+        get: operations["get_town_digest_api_v1_town_digest_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1885,6 +1925,15 @@ export interface components {
             /** Read */
             read: boolean;
         };
+        /** AuthMeOut */
+        AuthMeOut: {
+            /** User Id */
+            user_id: string;
+            /** Role */
+            role: string;
+            /** Auth Method */
+            auth_method: string;
+        };
         /** Body_send_message_api_v1_messages_send_post */
         Body_send_message_api_v1_messages_send_post: {
             /** Character Id */
@@ -2187,6 +2236,11 @@ export interface components {
             token: string;
             /** User Id */
             user_id: string;
+            /**
+             * Role
+             * @default viewer
+             */
+            role: string;
             /** Expires In */
             expires_in?: number | null;
         };
@@ -2921,6 +2975,75 @@ export interface components {
             title: string;
             /** Content */
             content: string;
+        };
+        /** TownDigestActiveEventOut */
+        TownDigestActiveEventOut: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Scene */
+            scene?: string | null;
+            /**
+             * Source
+             * @default festival
+             */
+            source: string;
+        };
+        /** TownDigestHighlightOut */
+        TownDigestHighlightOut: {
+            /** Kind */
+            kind: string;
+            /** Title */
+            title: string;
+            /** Summary */
+            summary: string;
+            /** Character Id */
+            character_id?: string | null;
+            /** Character Name */
+            character_name?: string | null;
+            /** Scene */
+            scene?: string | null;
+            /** Timestamp */
+            timestamp?: string | null;
+        };
+        /** TownDigestOut */
+        TownDigestOut: {
+            /** Generated At */
+            generated_at: string;
+            /** Hours */
+            hours: number;
+            /** World Time */
+            world_time: string;
+            /** Weather */
+            weather: string;
+            /** Day Phase */
+            day_phase?: string | null;
+            /**
+             * Active Events
+             * @default []
+             */
+            active_events: components["schemas"]["TownDigestActiveEventOut"][];
+            /**
+             * Highlights
+             * @default []
+             */
+            highlights: components["schemas"]["TownDigestHighlightOut"][];
+            /**
+             * Bulletins Count
+             * @default 0
+             */
+            bulletins_count: number;
+            /**
+             * Recent Interactions Count
+             * @default 0
+             */
+            recent_interactions_count: number;
         };
         /** TownMapOut */
         TownMapOut: {
@@ -3835,6 +3958,26 @@ export interface operations {
             };
         };
     };
+    auth_me_api_v1_auth_me_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthMeOut"];
+                };
+            };
+        };
+    };
     receive_alerts_api_v1_system_alerts_webhook_post: {
         parameters: {
             query?: never;
@@ -4629,6 +4772,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GiftDropOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_town_digest_api_v1_town_digest_get: {
+        parameters: {
+            query?: {
+                hours?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TownDigestOut"];
                 };
             };
             /** @description Validation Error */

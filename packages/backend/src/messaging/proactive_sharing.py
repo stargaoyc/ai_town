@@ -37,7 +37,7 @@ from src.db.repositories import (
     ConversationRepository,
     MessageRepository,
 )
-from src.db.session import db
+from src.db.session import db as db
 from src.llm import LLMClient, PromptTemplates
 from src.messaging.service import _filter_outbound_reply
 from src.observability.metrics import OUTBOX_EVENTS_TOTAL
@@ -106,6 +106,62 @@ class ProactiveSharingService:
         self.conversation_repo = ConversationRepository(session)
         self.message_repo = MessageRepository(session)
         self._last_delivered_qq_numbers: list[str] = []
+
+    async def prepare_share_candidate(
+        self,
+        character_id: UUID,
+        action: ActionRecord | None = None,
+        state: CharacterState | None = None,
+    ) -> tuple[Character | None, CharacterState | None, str]:
+        """阶段一（短会话）：完成角色检查、分享意图判定与冷却/日限额门控，不执行 LLM 调用。"""
+        character_data = await self.character_repo.get_character_with_state(character_id)
+        if character_data is None:
+            return None, None, "character_not_found"
+
+        character, current_state = character_data
+        if state is None:
+            state = current_state
+        if not character.is_active:
+            return None, None, "character_inactive"
+
+        should_share, intent_reason = self._evaluate_intent(action, state)
+        if not should_share:
+            return None, None, intent_reason
+
+        if not await self._check_cooldown(character_id):
+            return None, None, "cooldown_active"
+
+        if await self._get_today_share_count(character_id) >= settings.share_daily_limit:
+            return None, None, "daily_limit_reached"
+
+        return character, state, "ok"
+
+    async def deliver_prepared_share(
+        self,
+        character_id: UUID,
+        character: Character,
+        state: CharacterState,
+        content: str,
+        action: ActionRecord | None = None,
+    ) -> dict[str, Any]:
+        """阶段三（短会话）：将事务外生成好的文案落库并扇出至在线用户。"""
+        recipients = await self._deliver_share(character_id, character, content)
+        logger.info(
+            "proactive_share_sent",
+            character_id=str(character_id),
+            character_name=character.name,
+            content_length=len(content),
+            recipients=recipients,
+            trigger_action=action.action_id if action else None,
+            mood=state.mood,
+        )
+        return {
+            "shared": True,
+            "reason": "ok",
+            "content": content,
+            "recipients": recipients,
+            "qq_numbers": list(self._last_delivered_qq_numbers),
+        }
 
     async def evaluate_and_share(
         self,
@@ -648,16 +704,44 @@ async def run_tick_proactive_share(character_id: UUID) -> None:
         logger.debug("proactive_share_runtime_unavailable", character_id=str(character_id))
         return
 
+    # 阶段一（短会话）：读取最近动作并完成分享资格与冷却/日限额门控，立即归还 DB 连接
     action_record = None
+    character_obj: Character | None = None
+    state_obj: CharacterState | None = None
+    skip_reason = "ok"
     try:
         async with db.session() as session:
             action_repo = ActionRepository(session)
             recent_actions = await action_repo.get_by_character(character_id, limit=1)
             if recent_actions:
                 action_record = recent_actions[0]
+            pre_svc = ProactiveSharingService(
+                session=session,
+                llm=llm,
+                prompts=prompts,
+                ws_manager=get_ws_manager(),
+                redis=redis,
+            )
+            character_obj, state_obj, skip_reason = await pre_svc.prepare_share_candidate(
+                character_id=character_id,
+                action=action_record,
+                state=None,
+            )
     except Exception as e:
-        logger.warning("proactive_share_load_action_failed", character_id=str(character_id), error=str(e))
+        logger.warning("proactive_share_prepare_failed", character_id=str(character_id), error=str(e))
+        return
 
+    if character_obj is None or state_obj is None:
+        logger.debug("proactive_share_skipped", character_id=str(character_id), reason=skip_reason)
+        return
+
+    # 阶段二（事务外）：调用 LLM 生成分享文案，绝不持数据库连接等待外部 HTTP RTT
+    content = await pre_svc._generate_share_content(character_obj, action_record, state_obj)
+    if not content:
+        logger.debug("proactive_share_skipped", character_id=str(character_id), reason="content_generation_failed")
+        return
+
+    # 阶段三（短会话）：写入消息与 Outbox 并扇出投递
     async with db.session() as session:
         sharing_svc = ProactiveSharingService(
             session=session,
@@ -666,10 +750,12 @@ async def run_tick_proactive_share(character_id: UUID) -> None:
             ws_manager=get_ws_manager(),
             redis=redis,
         )
-        result = await sharing_svc.evaluate_and_share(
+        result = await sharing_svc.deliver_prepared_share(
             character_id=character_id,
+            character=character_obj,
+            state=state_obj,
+            content=content,
             action=action_record,
-            state=None,
         )
 
     if not result.get("shared"):

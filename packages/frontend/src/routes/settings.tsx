@@ -26,6 +26,7 @@ import {
   ConfirmDialog,
 } from "@/components/ui";
 import { toast } from "@/stores/toast";
+import { useAuthStore } from "@/stores/auth";
 import {
   useAdminStatus,
   useModules,
@@ -69,6 +70,7 @@ function mapModuleStatus(status: string): "ok" | "error" | "warning" | "idle" {
 }
 
 function SettingsPage() {
+  const isAdmin = useAuthStore((s) => s.role === "admin");
   // 获取系统状态、健康检查、模块列表、工具命名空间与工具
   const { data: adminStatus, isLoading: adminLoading, error: adminError } = useAdminStatus();
   const { data: health } = useHealth();
@@ -149,7 +151,9 @@ function SettingsPage() {
       >
         <Sliders className="w-4 h-4 shrink-0" />
         <span>
-          本地工具命名空间可单独开关，运行时配置可在线编辑并即时同步至所有副本，无需重启服务
+          {isAdmin
+            ? "本地工具命名空间可单独开关，运行时配置可在线编辑并即时同步至所有副本，无需重启服务"
+            : "当前为运维只读视角（operator）：可查看模块状态与运行时配置，修改开关与参数需管理员（admin）权限"}
         </span>
       </motion.div>
 
@@ -439,22 +443,29 @@ function SettingsPage() {
                         </p>
                       </div>
                       <button
-                        onClick={() =>
+                        onClick={() => {
+                          if (!isAdmin) return;
                           toggleMcpServer.mutate(
                             { serverName: srv.name, enabled: !isEnabled },
                             {
                               onError: () => toast.error(`切换本地工具组 ${srv.name} 失败`),
                             },
-                          )
-                        }
-                        disabled={toggleMcpServer.isPending}
+                          );
+                        }}
+                        disabled={!isAdmin || toggleMcpServer.isPending}
                         role="switch"
                         aria-checked={isEnabled}
                         aria-label={`${isEnabled ? "禁用" : "启用"}本地工具组 ${srv.name}`}
-                        title={isEnabled ? "点击禁用此本地工具组" : "点击启用此本地工具组"}
+                        title={
+                          !isAdmin
+                            ? "仅管理员可切换工具开关"
+                            : isEnabled
+                              ? "点击禁用此本地工具组"
+                              : "点击启用此本地工具组"
+                        }
                         className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
                           isEnabled ? "bg-sakura-400" : "bg-gray-300"
-                        } ${toggleMcpServer.isPending ? "opacity-50 cursor-wait" : "cursor-pointer"}`}
+                        } ${!isAdmin ? "opacity-50 cursor-not-allowed" : toggleMcpServer.isPending ? "opacity-50 cursor-wait" : "cursor-pointer"}`}
                       >
                         <span
                           className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
@@ -531,15 +542,15 @@ function SettingsPage() {
                 )}
                 <button
                   onClick={handleSaveConfig}
-                  disabled={!hasEdits || updateConfig.isPending}
+                  disabled={!isAdmin || !hasEdits || updateConfig.isPending}
                   className={`px-4 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-all ${
-                    hasEdits && !updateConfig.isPending
+                    isAdmin && hasEdits && !updateConfig.isPending
                       ? "bg-sakura-100 text-sakura-600 hover:bg-sakura-200 shadow-sm"
                       : "bg-gray-100 text-gray-400 cursor-not-allowed"
                   }`}
                 >
                   <Save className="w-3.5 h-3.5" />
-                  {updateConfig.isPending ? "保存中..." : "保存配置"}
+                  {!isAdmin ? "仅管理员可保存" : updateConfig.isPending ? "保存中..." : "保存配置"}
                 </button>
               </div>
             </div>
@@ -571,7 +582,7 @@ function SettingsPage() {
                             </span>
                           )}
                         </div>
-                        {isOverridden && (
+                        {isAdmin && isOverridden && (
                           <button
                             onClick={() => setPendingResetKey(item.key)}
                             disabled={resetConfig.isPending}
@@ -587,7 +598,9 @@ function SettingsPage() {
                       <div className="flex items-center gap-2">
                         {item.type === "bool" ? (
                           <button
+                            disabled={!isAdmin}
                             onClick={() => {
+                              if (!isAdmin) return;
                               setEditValues((prev) => ({
                                 ...prev,
                                 [item.key]: !prev[item.key],
@@ -599,7 +612,7 @@ function SettingsPage() {
                             aria-label={item.label}
                             className={`relative w-12 h-6 rounded-full transition-colors ${
                               editValues[item.key] ? "bg-sakura-400" : "bg-gray-300"
-                            }`}
+                            } ${!isAdmin ? "opacity-60 cursor-not-allowed" : ""}`}
                           >
                             <span
                               className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
@@ -610,9 +623,11 @@ function SettingsPage() {
                         ) : item.type === "float" || item.type === "int" ? (
                           <input
                             type="number"
+                            disabled={!isAdmin}
                             step={item.type === "float" ? "0.01" : "1"}
                             value={String(editValues[item.key] ?? "")}
                             onChange={(e) => {
+                              if (!isAdmin) return;
                               const val =
                                 item.type === "float"
                                   ? parseFloat(e.target.value)
@@ -623,20 +638,22 @@ function SettingsPage() {
                               }));
                               setHasEdits(true);
                             }}
-                            className="flex-1 px-3 py-1.5 rounded-lg bg-white/60 border border-sakura-200/40 text-twilight-600 text-sm focus:outline-none focus:ring-2 focus:ring-sakura-400/30"
+                            className="flex-1 px-3 py-1.5 rounded-lg bg-white/60 border border-sakura-200/40 text-twilight-600 text-sm focus:outline-none focus:ring-2 focus:ring-sakura-400/30 disabled:opacity-60 disabled:cursor-not-allowed"
                           />
                         ) : (
                           <input
                             type="text"
+                            disabled={!isAdmin}
                             value={String(editValues[item.key] ?? "")}
                             onChange={(e) => {
+                              if (!isAdmin) return;
                               setEditValues((prev) => ({
                                 ...prev,
                                 [item.key]: e.target.value,
                               }));
                               setHasEdits(true);
                             }}
-                            className="flex-1 px-3 py-1.5 rounded-lg bg-white/60 border border-sakura-200/40 text-twilight-600 text-sm focus:outline-none focus:ring-2 focus:ring-sakura-400/30"
+                            className="flex-1 px-3 py-1.5 rounded-lg bg-white/60 border border-sakura-200/40 text-twilight-600 text-sm focus:outline-none focus:ring-2 focus:ring-sakura-400/30 disabled:opacity-60 disabled:cursor-not-allowed"
                           />
                         )}
                         <span className="text-xs text-twilight-300 font-mono shrink-0">

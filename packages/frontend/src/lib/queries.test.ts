@@ -10,6 +10,7 @@ describe("queryKeys", () => {
     expect(queryKeys.scenes).toEqual(["scenes"]);
     expect(queryKeys.townMap).toEqual(["townMap"]);
     expect(queryKeys.townReplay(24)).toEqual(["townReplay", 24]);
+    expect(queryKeys.townDigest(24)).toEqual(["townDigest", 24]);
     expect(queryKeys.townBulletin).toEqual(["townBulletin"]);
     expect(queryKeys.voiceStatus).toEqual(["voiceStatus"]);
     expect(queryKeys.sharePreferences).toEqual(["sharePreferences"]);

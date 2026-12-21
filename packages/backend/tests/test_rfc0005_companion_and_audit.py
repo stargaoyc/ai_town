@@ -18,9 +18,9 @@
 
 from __future__ import annotations
 
+import json
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
-import json
 from types import SimpleNamespace
 from typing import Any, cast
 from uuid import UUID, uuid4
@@ -376,11 +376,12 @@ class TestRFC0005CompanionAndWorld:
         stored_time = await redis.hgetall(TIME_KEY)
         assert json.loads(stored_time["clock_mode"]) == "realtime"
 
-        # Story Director 确定性选事件，且节日已存在时不重叠触发
-        ev_pick = select_story_event_for_day(date(2026, 7, 2), active_events={}, interval_days=2)
+        # Story Director 确定性选事件（2026-07-01 toordinal=739798 整除 2），且节日已存在时不重叠触发
+        ev_pick = select_story_event_for_day(date(2026, 7, 1), active_events={}, interval_days=2)
         assert ev_pick is not None
         assert ev_pick[1]["source"] == "story_director"
-        assert select_story_event_for_day(date(2026, 7, 2), active_events={"existing": {}}, interval_days=2) is None
+        assert select_story_event_for_day(date(2026, 7, 2), active_events={}, interval_days=2) is None
+        assert select_story_event_for_day(date(2026, 7, 1), active_events={"existing": {}}, interval_days=2) is None
 
         cal_file = tmp_path / "events.yaml"
         cal_file.write_text("events: []\n", encoding="utf-8")

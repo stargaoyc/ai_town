@@ -24,10 +24,19 @@ from src.core.locks import (
 )
 from src.core.reconcile import request_character_repair
 from src.core.state_codec import decode_state_value, encode_state_mapping
+from src.core.world.evolutions.event_evolution import EVENTS_KEY
 from src.core.world.evolutions.time_evolution import compute_day_phase
-from src.db.models import Character, CharacterState, CharacterStateHistory, WorldEvent
+from src.db.models import (
+    ActionRecord,
+    Character,
+    CharacterDiary,
+    CharacterState,
+    CharacterStateHistory,
+    MemoryEpisode,
+    WorldEvent,
+)
 from src.db.repositories import CharacterRepository, MemoryRepository, WorldEventRepository
-from src.db.session import db
+from src.db.session import db as db
 from src.memory.admission import TrustLevel, admit_memory_text
 from src.memory.episode_service import EpisodeService
 from src.runtime import get_llm, get_prompts, get_redis, get_scene_loader
@@ -37,6 +46,7 @@ from src.schemas.api_out import (
     ScenesListOut,
     TownBulletinCreatedOut,
     TownBulletinListOut,
+    TownDigestOut,
     TownMapOut,
     TownReplayOut,
 )
@@ -672,4 +682,206 @@ async def drop_gift_to_character(
         "item_name": item.name,
         "new_mood": new_mood,
         "memory_recorded": memory_recorded,
+    }
+
+
+@router.get("/digest", response_model=TownDigestOut)
+async def get_town_digest(hours: int = 24) -> dict[str, Any]:
+    """今日小镇速报（「你离开期间」摘要：天气与活跃事件 + 居民互动 + 礼物 + 日记精选）。"""
+    hours = min(max(hours, 1), 72)
+    since = datetime.now(UTC) - timedelta(hours=hours)
+    redis = get_redis()
+    scene_loader = get_scene_loader()
+
+    world_time = ""
+    weather = "sunny"
+    day_phase: str | None = None
+    active_events: list[dict[str, Any]] = []
+    bulletins: list[dict[str, Any]] = []
+
+    if redis is not None:
+        try:
+            world_raw = await redis.hgetall("world:state")
+            world_map: dict[str, Any] = {
+                (k.decode("utf-8") if isinstance(k, bytes) else str(k)): (
+                    v.decode("utf-8") if isinstance(v, bytes) else v
+                )
+                for k, v in (world_raw or {}).items()
+            }
+            raw_wt = str(world_map.get("world_time") or "")
+            if raw_wt.startswith('"'):
+                try:
+                    decoded = json.loads(raw_wt)
+                    if isinstance(decoded, str):
+                        raw_wt = decoded
+                except (json.JSONDecodeError, TypeError):
+                    pass
+            world_time = raw_wt
+            weather = str(world_map.get("weather") or "sunny")
+            day_phase = str(world_map.get("day_phase") or "").strip('"') or compute_day_phase(
+                world_hour(world_map, fallback=10)
+            )
+        except Exception:
+            pass
+
+        try:
+            raw_events = await redis.hgetall(EVENTS_KEY)
+            for raw_ev in (raw_events or {}).values():
+                text_ev = raw_ev.decode("utf-8") if isinstance(raw_ev, bytes | bytearray) else str(raw_ev)
+                parsed_ev = json.loads(text_ev)
+                if isinstance(parsed_ev, dict) and parsed_ev.get("name"):
+                    active_events.append(
+                        {
+                            "id": str(parsed_ev.get("id") or parsed_ev["name"]),
+                            "name": str(parsed_ev["name"]),
+                            "description": str(parsed_ev.get("description") or "")[:140],
+                            "scene": str(parsed_ev["scene"]) if parsed_ev.get("scene") else None,
+                            "source": str(parsed_ev.get("source") or "festival"),
+                        }
+                    )
+        except Exception:
+            pass
+
+        try:
+            raw_b = await redis.lrange(_BULLETIN_KEY, 0, 2)
+            for item in raw_b or []:
+                text_b = item.decode("utf-8") if isinstance(item, bytes | bytearray) else str(item)
+                parsed_b = json.loads(text_b)
+                if isinstance(parsed_b, dict) and parsed_b.get("title"):
+                    bulletins.append(parsed_b)
+        except Exception:
+            pass
+
+    highlights: list[dict[str, Any]] = []
+    recent_interactions_count = 0
+
+    for ev in active_events[:2]:
+        scene_id = ev.get("scene")
+        scene_obj = scene_loader.get_scene(scene_id) if (scene_id and scene_loader is not None) else None
+        scene_name = scene_obj.name if scene_obj is not None else scene_id
+        highlights.append(
+            {
+                "kind": "event",
+                "title": f"小镇进行中：{ev['name']}",
+                "summary": ev["description"] or f"正在{scene_name or '小镇'}热闹展开。",
+                "character_id": None,
+                "character_name": None,
+                "scene": scene_name,
+                "timestamp": None,
+            }
+        )
+
+    for b in bulletins[:1]:
+        highlights.append(
+            {
+                "kind": "bulletin",
+                "title": f"广场公告：{str(b.get('title') or '')[:40]}",
+                "summary": str(b.get("content") or "")[:100],
+                "character_id": None,
+                "character_name": str(b.get("author") or "远方笔友"),
+                "scene": "中央广场",
+                "timestamp": str(b.get("created_at") or "") or None,
+            }
+        )
+
+    async with db.session() as session:
+        char_rows = (await session.execute(select(Character.id, Character.name))).all()
+        name_by_id: dict[UUID, str] = {row[0]: str(row[1]) for row in char_rows}
+
+        social_actions = list(
+            (
+                await session.execute(
+                    select(ActionRecord)
+                    .where(
+                        ActionRecord.timestamp >= since,
+                        ActionRecord.action_id.in_(("chat_with", "group_activity")),
+                    )
+                    .order_by(ActionRecord.timestamp.desc())
+                    .limit(6)
+                )
+            ).scalars()
+        )
+        recent_interactions_count = len(social_actions)
+        for act in social_actions[:2]:
+            cname = name_by_id.get(act.character_id, "小镇居民")
+            scene_obj = scene_loader.get_scene(act.location) if (act.location and scene_loader is not None) else None
+            scene_label = scene_obj.name if scene_obj is not None else (act.location or "小镇")
+            snippet = str(act.result or act.reason or f"在{scene_label}度过了愉快时光").strip().replace("\n", " ")[:90]
+            action_verb = "参加群体活动" if act.action_id == "group_activity" else "与邻里闲聊"
+            highlights.append(
+                {
+                    "kind": "interaction",
+                    "title": f"{cname} 在{scene_label}{action_verb}",
+                    "summary": snippet,
+                    "character_id": str(act.character_id),
+                    "character_name": cname,
+                    "scene": scene_label,
+                    "timestamp": act.timestamp.isoformat() if act.timestamp else None,
+                }
+            )
+
+        gift_eps = list(
+            (
+                await session.execute(
+                    select(MemoryEpisode)
+                    .where(
+                        MemoryEpisode.timestamp >= since,
+                        MemoryEpisode.action_id == "receive_user_gift",
+                    )
+                    .order_by(MemoryEpisode.timestamp.desc())
+                    .limit(2)
+                )
+            ).scalars()
+        )
+        for ep in gift_eps:
+            cname = name_by_id.get(ep.character_id, "小镇居民")
+            highlights.append(
+                {
+                    "kind": "gift",
+                    "title": f"{cname} 收到了远方礼物",
+                    "summary": str(ep.content or "")[:90],
+                    "character_id": str(ep.character_id),
+                    "character_name": cname,
+                    "scene": ep.location,
+                    "timestamp": ep.timestamp.isoformat() if ep.timestamp else None,
+                }
+            )
+
+        recent_diaries = list(
+            (
+                await session.execute(
+                    select(CharacterDiary)
+                    .where(
+                        CharacterDiary.period == "day",
+                        CharacterDiary.generated_at >= since,
+                    )
+                    .order_by(CharacterDiary.generated_at.desc())
+                    .limit(2)
+                )
+            ).scalars()
+        )
+        for d in recent_diaries:
+            cname = name_by_id.get(d.character_id, "小镇居民")
+            highlights.append(
+                {
+                    "kind": "diary",
+                    "title": f"{cname} 的日记：{str(d.title or '小镇随笔')[:30]}",
+                    "summary": str(d.content or "").strip().replace("\n", " ")[:90],
+                    "character_id": str(d.character_id),
+                    "character_name": cname,
+                    "scene": None,
+                    "timestamp": d.generated_at.isoformat() if d.generated_at else None,
+                }
+            )
+
+    return {
+        "generated_at": datetime.now(UTC).isoformat(),
+        "hours": hours,
+        "world_time": world_time,
+        "weather": weather,
+        "day_phase": day_phase,
+        "active_events": active_events,
+        "highlights": highlights[:6],
+        "bulletins_count": len(bulletins),
+        "recent_interactions_count": recent_interactions_count,
     }

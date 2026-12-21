@@ -40,7 +40,7 @@ async def test_development_warns_but_does_not_raise(monkeypatch: pytest.MonkeyPa
     with capture_logs() as logs:
         check_default_secrets()
 
-    warnings = [e for e in logs if e.get("log_level") == "warning" and "JWT_SECRET" in str(e.get("message", ""))]
+    warnings = [e for e in logs if e.get("log_level") == "warning" and "JWT_SECRET" in str(e.get("secret", ""))]
     assert len(warnings) == 1
 
 

@@ -465,7 +465,14 @@ class ActionDefsListOut(BaseModel):
 class LoginOut(BaseModel):
     token: str
     user_id: str
+    role: str = "viewer"
     expires_in: int | None = None
+
+
+class AuthMeOut(BaseModel):
+    user_id: str
+    role: str
+    auth_method: str
 
 
 class ModuleEntryOut(BaseModel):
@@ -725,3 +732,33 @@ class GiftDropOut(BaseModel):
     item_name: str
     new_mood: str
     memory_recorded: bool
+
+
+class TownDigestActiveEventOut(BaseModel):
+    id: str
+    name: str
+    description: str = ""
+    scene: str | None = None
+    source: str = "festival"
+
+
+class TownDigestHighlightOut(BaseModel):
+    kind: str
+    title: str
+    summary: str
+    character_id: str | None = None
+    character_name: str | None = None
+    scene: str | None = None
+    timestamp: str | None = None
+
+
+class TownDigestOut(BaseModel):
+    generated_at: str
+    hours: int
+    world_time: str
+    weather: str
+    day_phase: str | None = None
+    active_events: list[TownDigestActiveEventOut] = []
+    highlights: list[TownDigestHighlightOut] = []
+    bulletins_count: int = 0
+    recent_interactions_count: int = 0

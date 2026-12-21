@@ -85,6 +85,8 @@ def eval_world_fact_and_pack_fidelity() -> EvalDimensionResult:
         location="cafe",
         energy=72,
         mood="calm",
+        reflections="暂无",
+        diary="暂无",
         person_memory="用户喜欢乌龙茶",
         recent_experiences="- 下午在咖啡店煮了手冲咖啡",
         recent_gossip="暂无",

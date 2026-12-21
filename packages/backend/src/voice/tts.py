@@ -17,6 +17,23 @@ from src.config import settings
 logger = get_logger(__name__)
 
 _MAX_TTS_CHARS = 500
+_shared_http_client: httpx.AsyncClient | None = None
+
+
+def _get_shared_http_client() -> httpx.AsyncClient:
+    """复用持久 HTTP 连接池，避免每次语音合成重复 TCP/TLS 握手。"""
+    global _shared_http_client
+    if _shared_http_client is None or _shared_http_client.is_closed:
+        _shared_http_client = httpx.AsyncClient(timeout=30.0)
+    return _shared_http_client
+
+
+async def close_tts_client() -> None:
+    """停机时关闭共享 TTS HTTP 连接池。"""
+    global _shared_http_client
+    if _shared_http_client is not None and not _shared_http_client.is_closed:
+        await _shared_http_client.aclose()
+    _shared_http_client = None
 
 
 @dataclass(frozen=True)
@@ -86,35 +103,36 @@ class OpenAICompatibleTTSProvider:
         chosen_voice = (voice or "").strip() or self.default_voice
         endpoint = f"{self.base_url}/audio/speech"
 
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.post(
-                endpoint,
-                json={
-                    "model": self.model,
-                    "input": cleaned,
-                    "voice": chosen_voice,
-                    "response_format": fmt,
-                },
-                headers={
-                    "Authorization": f"Bearer {self.api_key}",
-                    "Content-Type": "application/json",
-                },
-            )
-            resp.raise_for_status()
-            content_type = resp.headers.get("content-type") or f"audio/{'mpeg' if fmt == 'mp3' else fmt}"
-            logger.info(
-                "tts_synthesized",
-                provider=self.name,
-                voice=chosen_voice,
-                chars=len(cleaned),
-                bytes=len(resp.content),
-            )
-            return TTSResult(
-                audio_bytes=resp.content,
-                content_type=content_type,
-                voice=chosen_voice,
-                provider=self.name,
-            )
+        client = _get_shared_http_client()
+        resp = await client.post(
+            endpoint,
+            json={
+                "model": self.model,
+                "input": cleaned,
+                "voice": chosen_voice,
+                "response_format": fmt,
+            },
+            headers={
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+            },
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+        content_type = resp.headers.get("content-type") or f"audio/{'mpeg' if fmt == 'mp3' else fmt}"
+        logger.info(
+            "tts_synthesized",
+            provider=self.name,
+            voice=chosen_voice,
+            chars=len(cleaned),
+            bytes=len(resp.content),
+        )
+        return TTSResult(
+            audio_bytes=resp.content,
+            content_type=content_type,
+            voice=chosen_voice,
+            provider=self.name,
+        )
 
 
 def get_tts_provider() -> TTSProvider:

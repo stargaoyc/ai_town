@@ -54,9 +54,20 @@ def _clip_tail(text: str, max_chars: int) -> str:
 
 
 def _personality_text(c: Character) -> str:
-    """性格列表转顿号分隔文本（chat prompt 注入用）"""
-    p = (c.traits or {}).get("personality", [])
-    return "、".join(p) if isinstance(p, list) else str(p)
+    """性格与喜好边界转文本（激活角色卡 dislikes 与 social_boundaries，打破礼貌回音室）"""
+    traits = c.traits or {}
+    p = traits.get("personality", [])
+    base = "、".join(p) if isinstance(p, list) else str(p)
+    extras: list[str] = []
+    dislikes = traits.get("dislikes")
+    if isinstance(dislikes, list) and dislikes:
+        extras.append("讨厌：" + "、".join(str(x).strip() for x in dislikes[:4] if str(x).strip()))
+    boundaries = traits.get("social_boundaries")
+    if isinstance(boundaries, list) and boundaries:
+        extras.append("底线：" + "；".join(str(x).strip() for x in boundaries[:3] if str(x).strip()))
+    elif isinstance(boundaries, str) and boundaries.strip():
+        extras.append(f"底线：{boundaries.strip()}")
+    return f"{base}（{'；'.join(extras)}）" if extras else base
 
 
 def _parse_chat_line(raw: str) -> str | None:

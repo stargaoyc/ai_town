@@ -53,7 +53,13 @@ class _FakePersonMemoryService:
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         pass
 
-    async def get_relevant_context(self, character_id: UUID, user_id: str) -> str:
+    async def get_relevant_context(
+        self,
+        character_id: UUID,
+        user_id: str,
+        query_hint: str | None = None,
+    ) -> str:
+        del character_id, user_id, query_hint
         return "（测试桩记忆）"
 
 
@@ -142,7 +148,7 @@ async def test_toggle_off_uses_placeholder_without_db_calls(monkeypatch: pytest.
     context = await svc._build_context(conversation=conversation, character=character, state=state, history=[])
 
     assert ref_calls == [] and diary_calls == []  # 认知注入仍受开关控制，关闭时不触发 DB
-    assert fake_db.opened >= 2  # 近期经历注入独立于开关，默认开启 DB 查询
+    assert fake_db.opened >= 1  # 近期经历注入独立于开关（已合并为单短会话查询）
     assert context["reflections"] == "暂无"
     assert context["diary"] == "暂无"
     assert context["recent_experiences"] == "（暂无近期经历）"

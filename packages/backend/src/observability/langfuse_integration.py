@@ -123,9 +123,9 @@ def record_llm_trace(
     duration: float,
     error: str | None = None,
 ) -> None:
-    """独立记录 LLM 调用追踪（不使用装饰器的场景）
+    """[已弃用，保留兼容] 独立记录 LLM 调用追踪；新代码统一使用 `langfuse_tracing.trace_llm_call`。
 
-    用于在无法使用装饰器的代码路径中手动记录 LLM 调用。
+    用于在无法使用装饰器的历史调用路径中手动记录 LLM 调用。
     如果 Langfuse 未初始化，直接返回（静默降级）。
 
     Args:

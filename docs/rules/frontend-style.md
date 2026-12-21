@@ -125,7 +125,7 @@ useQuery({ queryKey: ["character", id], queryFn: ... });
 ```
 
 - 轮询间隔（`refetchInterval`）集中在 queries.ts 定义并注明原因；新增轮询前先确认
-  该数据是否适合改为 WebSocket 推送（见 docs/design-improvement-and-fixes.md F-1）。
+  该数据是否适合改为 WebSocket 推送（见 docs/archive/design-improvement-and-fixes.md F-1）。
 - 写操作用 `useMutation` 并在 onSuccess 中 `invalidateQueries`，不手动 setQueryData
   拼凑缓存。
 

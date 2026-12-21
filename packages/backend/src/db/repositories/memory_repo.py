@@ -89,17 +89,21 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         start_date: datetime,
         end_date: datetime,
         limit: int = 100,
+        *,
+        newest_first: bool = False,
     ) -> list[MemoryEpisode]:
-        """获取角色在指定时间范围内的记忆（按时间正序）
+        """获取角色在指定时间范围内的记忆（默认按时间正序；newest_first=True 时截取最新 limit 条后仍按时间正序返回）。
 
-        用于日记生成等需要按时间段聚合记忆的场景。
+        用于日记生成、睡时认知整合等需要按时间段聚合记忆的场景。
 
         Args:
             character_id: 角色 ID
             start_date: 起始时间（包含）
             end_date: 结束时间（包含）
             limit: 返回数量上限
+            newest_first: 为 True 时优先保留窗口内最新的 limit 条（防大窗口截断近期经历）
         """
+        order_col = MemoryEpisode.timestamp.desc() if newest_first else MemoryEpisode.timestamp.asc()
         stmt = (
             select(MemoryEpisode)
             .where(
@@ -107,11 +111,14 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
                 MemoryEpisode.timestamp >= start_date,
                 MemoryEpisode.timestamp <= end_date,
             )
-            .order_by(MemoryEpisode.timestamp.asc())
+            .order_by(order_col)
             .limit(limit)
         )
         result = await self.session.execute(stmt)
-        return list(result.scalars())
+        rows = list(result.scalars())
+        if newest_first:
+            rows.reverse()
+        return rows
 
     async def count_unreflected(self, character_id: UUID) -> int:
         """统计角色未反思且非重复的记忆数（利用 idx_mem_unreflected 部分索引）。"""
@@ -429,9 +436,7 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
             return candidates[:top_k]
 
         semantic_rank = {id(row): rank for rank, row in enumerate(candidates, start=1)}
-        lexical_scores = {
-            id(row): cls._lexical_overlap(query_text, str(row.get("content", ""))) for row in candidates
-        }
+        lexical_scores = {id(row): cls._lexical_overlap(query_text, str(row.get("content", ""))) for row in candidates}
         # 仅对存在真实词汇重叠的候选分配词汇倒排秩（零重叠条目不获得词汇加分）
         lexical_hits = sorted(
             (r for r in candidates if lexical_scores[id(r)] > 0.0),

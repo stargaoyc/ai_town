@@ -68,7 +68,7 @@ class FakeSession:
 
 class FakeConversationRepo:
     async def get_or_create(self, **kwargs: Any) -> SimpleNamespace:
-        return SimpleNamespace(id=_CONVERSATION_ID, context=None)
+        return SimpleNamespace(id=_CONVERSATION_ID, user_id=kwargs.get("user_id", "alice"), context=None)
 
     async def touch_last_message(self, conversation_id: UUID) -> None:
         pass
@@ -137,10 +137,15 @@ def _make_error_service(
         llm=cast(LLMClient, None),
         prompts=cast(PromptTemplates, None),
     )
+
+    async def fake_load_recent_context(*_args: Any, **_kwargs: Any) -> tuple[str, str, str, str]:
+        return ("暂无", "暂无", "暂无", "暂无")
+
     svc.conversation_repo = cast(Any, FakeConversationRepo())
     svc.message_repo = cast(Any, msg_repo)
     svc.character_repo = cast(Any, FakeCharacterRepo())
     svc.redis = None
+    monkeypatch.setattr(svc, "_load_recent_context", fake_load_recent_context)
     return svc
 
 

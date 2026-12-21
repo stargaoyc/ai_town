@@ -114,12 +114,13 @@ def _build_schedule_text(character: Any, world: dict[str, Any]) -> str:
 
 
 def format_personality_with_growth(traits: dict[str, Any] | None, *, sep: str = "、") -> str:
-    """合并不可变核心性格 `personality` 与跨期元反思沉淀的 `evolved_traits` 慢变量成长标签。"""
+    """合并不可变核心性格 `personality`、反同质化边界（dislikes/social_boundaries）与慢变量成长标签。"""
     t = traits if isinstance(traits, dict) else {}
     raw_core = t.get("personality", [])
     core_list = [str(x).strip() for x in raw_core if str(x).strip()] if isinstance(raw_core, list) else [str(raw_core)]
     core_text = sep.join(core_list) if core_list else "无"
 
+    notes: list[str] = []
     raw_evolved = t.get("evolved_traits", [])
     evolved = (
         [str(x).strip() for x in raw_evolved if isinstance(x, str) and x.strip()][:3]
@@ -127,8 +128,60 @@ def format_personality_with_growth(traits: dict[str, Any] | None, *, sep: str = 
         else []
     )
     if evolved:
-        return f"{core_text}（近期成长：{'；'.join(evolved)}）"
+        notes.append(f"近期成长：{'；'.join(evolved)}")
+
+    raw_dislikes = t.get("dislikes", [])
+    dislikes = (
+        [str(x).strip() for x in raw_dislikes if isinstance(x, str) and x.strip()][:4]
+        if isinstance(raw_dislikes, list)
+        else []
+    )
+    if dislikes:
+        notes.append(f"不喜欢：{'、'.join(dislikes)}")
+
+    raw_boundaries = t.get("social_boundaries", [])
+    boundaries = (
+        [str(x).strip() for x in raw_boundaries if isinstance(x, str) and x.strip()][:3]
+        if isinstance(raw_boundaries, list)
+        else [str(raw_boundaries).strip()]
+        if isinstance(raw_boundaries, str) and raw_boundaries.strip()
+        else []
+    )
+    if boundaries:
+        notes.append(f"社交底线：{'；'.join(boundaries)}")
+
+    if notes:
+        return f"{core_text}（{' | '.join(notes)}）"
     return core_text
+
+
+def format_recent_actions_text(recent_actions: list[dict[str, Any]]) -> str:
+    """格式化近期已执行动作并生成反重复多样性软提示（忽略 sleep/wait）。"""
+    if not recent_actions:
+        return "（暂无近期动作记录）"
+    # recent_actions 为时间倒序（索引 0 为最近一次），展示时按时间正序更符合直觉
+    ordered = list(reversed(recent_actions[:5]))
+    trail = " → ".join(
+        f"{item.get('action_name') or item.get('action_id') or '活动'}"
+        + (f"@{item['location']}" if item.get("location") else "")
+        for item in ordered
+    )
+    latest_id = str(recent_actions[0].get("action_id") or "")
+    latest_name = str(recent_actions[0].get("action_name") or latest_id)
+    streak = 0
+    if latest_id and latest_id not in ("sleep", "wait"):
+        for item in recent_actions:
+            if str(item.get("action_id") or "") == latest_id:
+                streak += 1
+            else:
+                break
+    if streak >= 2:
+        return (
+            f"{trail}\n"
+            f"（多样性提示：你已连续 {streak} 次执行「{latest_name}」，"
+            "若身体状态允许，优先考虑换个场景、参与小镇进行中事件或与身边人互动，避免陷入单调重复）"
+        )
+    return trail
 
 
 def build_decision_schema() -> dict[str, Any]:
@@ -232,6 +285,8 @@ def format_decision_sections(
             activities_text = "、".join(scene.activities) if scene.activities else "无"
             scenes_text = f"{scene.name}（容量{scene.capacity}人，开放{open_hours}，可做：{activities_text}）"
 
+    recent_actions_text = format_recent_actions_text(context.get("recent_actions") or [])
+
     return {
         "candidates": candidates_text,
         "memories": memories_text,
@@ -239,4 +294,5 @@ def format_decision_sections(
         "schedule": schedule_text,
         "nearby_characters": nearby_text,
         "scenes": scenes_text,
+        "recent_actions": recent_actions_text,
     }

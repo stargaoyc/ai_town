@@ -129,10 +129,16 @@ export function useChatSocket(
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         if (disposed) return;
         setStatus("closed");
         setStreamingContent(null);
+        // 1008（策略/鉴权拒绝）属于确定性凭证失效，停止指数重连风暴
+        if (event.code === 1008) {
+          optionsRef.current?.onError?.("会话鉴权已失效，请重新登录");
+          optionsRef.current?.onSettled?.();
+          return;
+        }
         if (retryCount < MAX_RETRIES) {
           const delay = Math.min(1000 * 2 ** retryCount, 30000);
           retryCount += 1;

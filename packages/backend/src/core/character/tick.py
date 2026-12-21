@@ -478,6 +478,7 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin):
             gossips=context.get("recent_gossip", "暂无听说的消息"),
             world_events=context.get("world_events", "暂无近期世界动态"),
             plans=sections["plans"],
+            recent_actions=sections["recent_actions"],
             candidates=sections["candidates"],
             nearby_characters=sections["nearby_characters"],
             person_memory=context.get("known_users", "（暂无认识的用户）"),
@@ -722,6 +723,8 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin):
                 duration = action_def.duration_minutes
             duration = await self._apply_duration_modifiers(context, duration)
         new_state = context["state"].copy()
+        if isinstance(new_state.get("inventory"), dict):
+            new_state["inventory"] = dict(new_state["inventory"])
 
         # 应用资源变更（使用 apply_cost_fields 辅助函数）
 
@@ -747,9 +750,10 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin):
             else:
                 cur_v, cur_a = float(cur_v_raw), float(cur_a_raw)
 
-            # 若本轮工具已显式改写 mood，则先将向量锚定到该 mood 再叠加自然演进
-            if new_state.get("mood") != context["state"].get("mood"):
-                cur_v, cur_a = mood_to_vector(new_state.get("mood"))
+            # 若本轮工具或动作 executor 已显式改写 mood，则先将向量锚定到该 mood 再叠加自然演进
+            tool_mood_override = context.pop("tool_mood_override", None)
+            if tool_mood_override or new_state.get("mood") != context["state"].get("mood"):
+                cur_v, cur_a = mood_to_vector(tool_mood_override or new_state.get("mood"))
 
             next_v, next_a, next_mood = evolve_emotion(
                 cur_v,

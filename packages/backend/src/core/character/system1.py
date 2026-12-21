@@ -67,11 +67,14 @@ def _safe_stat(state: dict[str, Any], key: str, default: int = 50) -> int:
         return default
 
 
-def _has_physiological_emergency(state: dict[str, Any]) -> bool:
+def has_physiological_emergency(state: dict[str, Any]) -> bool:
     """是否存在需要立即打断当前动作的生理危机。"""
     stamina = _safe_stat(state, "stamina", 50)
     satiety = _safe_stat(state, "satiety", 50)
     return stamina <= _CRITICAL_STAMINA or satiety <= _CRITICAL_SATIETY
+
+
+_has_physiological_emergency = has_physiological_emergency
 
 
 def evaluate_fast_path(

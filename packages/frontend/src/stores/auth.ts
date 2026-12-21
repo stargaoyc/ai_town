@@ -1,18 +1,62 @@
 import { create } from "zustand";
 
+export type UserRole = "viewer" | "operator" | "admin";
+
+export function normalizeRole(raw: unknown): UserRole {
+  if (raw === "admin" || raw === "operator" || raw === "viewer") return raw;
+  return "viewer";
+}
+
+export function canAccessDirectorRole(role: UserRole | null | undefined): boolean {
+  return role === "admin" || role === "operator";
+}
+
+/**
+ * 从 JWT Payload 安全解析 role claim（仅用于前端 UI 视角分流，后端接口始终以服务端验签为准）。
+ */
+export function extractRoleFromJwt(token: string | null): UserRole {
+  if (!token) return "viewer";
+  const parts = token.split(".");
+  if (parts.length !== 3 || !parts[1]) return "viewer";
+  try {
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), "=");
+    const json = typeof atob === "function" ? atob(padded) : "";
+    if (!json) return "viewer";
+    const parsed = JSON.parse(json) as { role?: unknown };
+    return normalizeRole(parsed.role);
+  } catch {
+    return "viewer";
+  }
+}
+
+function readInitialRole(token: string | null): UserRole {
+  const saved = localStorage.getItem("user_role");
+  if (saved) return normalizeRole(saved);
+  return extractRoleFromJwt(token);
+}
+
 interface AuthState {
   token: string | null;
   userId: string | null;
+  role: UserRole;
+  canAccessDirector: boolean;
   isAuthenticated: boolean;
   login: (username: string, password: string) => Promise<{ success: boolean; error?: string }>;
   logout: () => void;
   init: () => void;
+  syncRole: () => Promise<void>;
 }
 
-export const useAuthStore = create<AuthState>((set) => ({
-  token: localStorage.getItem("token"),
+const initialToken = localStorage.getItem("token");
+const initialRole = readInitialRole(initialToken);
+
+export const useAuthStore = create<AuthState>((set, get) => ({
+  token: initialToken,
   userId: localStorage.getItem("user_id"),
-  isAuthenticated: !!localStorage.getItem("token"),
+  role: initialRole,
+  canAccessDirector: canAccessDirectorRole(initialRole),
+  isAuthenticated: !!initialToken,
 
   login: async (username: string, password: string) => {
     try {
@@ -26,9 +70,17 @@ export const useAuthStore = create<AuthState>((set) => ({
         return { success: false, error: data.detail || `HTTP ${res.status}` };
       }
       const data = await res.json();
+      const role = data.role ? normalizeRole(data.role) : extractRoleFromJwt(data.token ?? null);
       localStorage.setItem("token", data.token);
       localStorage.setItem("user_id", data.user_id);
-      set({ token: data.token, userId: data.user_id, isAuthenticated: true });
+      localStorage.setItem("user_role", role);
+      set({
+        token: data.token,
+        userId: data.user_id,
+        role,
+        canAccessDirector: canAccessDirectorRole(role),
+        isAuthenticated: true,
+      });
       return { success: true };
     } catch {
       return { success: false, error: "网络错误，请检查后端服务是否启动" };
@@ -38,17 +90,48 @@ export const useAuthStore = create<AuthState>((set) => ({
   logout: () => {
     localStorage.removeItem("token");
     localStorage.removeItem("user_id");
-    set({ token: null, userId: null, isAuthenticated: false });
+    localStorage.removeItem("user_role");
+    set({
+      token: null,
+      userId: null,
+      role: "viewer",
+      canAccessDirector: false,
+      isAuthenticated: false,
+    });
   },
 
   init: () => {
     const token = localStorage.getItem("token");
     if (token) {
+      const role = readInitialRole(token);
       set({
         token,
         userId: localStorage.getItem("user_id"),
+        role,
+        canAccessDirector: canAccessDirectorRole(role),
         isAuthenticated: true,
       });
+    }
+  },
+
+  syncRole: async () => {
+    const token = get().token;
+    if (!token) return;
+    try {
+      const res = await fetch("/api/v1/auth/me", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { user_id?: string; role?: unknown };
+      const role = normalizeRole(data.role);
+      localStorage.setItem("user_role", role);
+      set({
+        userId: data.user_id ?? get().userId,
+        role,
+        canAccessDirector: canAccessDirectorRole(role),
+      });
+    } catch {
+      // 网络波动时沿用本地解码角色，不阻断页面渲染
     }
   },
 }));

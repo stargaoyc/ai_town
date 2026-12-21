@@ -115,8 +115,10 @@ export function useDashboardSocket() {
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         if (disposed) return;
+        // 1008 为服务端鉴权拒绝（token 过期/无效），停止无意义重连风暴
+        if (event.code === 1008) return;
         if (retryCount < MAX_RETRIES) {
           const delay = Math.min(1000 * 2 ** retryCount, 30000);
           retryCount += 1;

@@ -172,6 +172,7 @@ class CharacterRepository(BaseRepository[Character]):
                 f"char:{cid_str}:state",
                 f"char:{cid_str}:reflect:major",
                 f"char:{cid_str}:encounter:cooldown",
+                f"social:conv:char:{cid_str}",
                 f"social:conv:active:{cid_str}",
             )
             if old_location:

@@ -171,7 +171,7 @@ template: |
 | 决策 | 生活节奏、取舍偏好、状态优先级 | 说话温度、颜文字规则 |
 | 反思 | 性格基调、情绪倾向 | 决策细节、说话风格 |
 
-> 参考 yuiju 的做法：`characterPersonalityPrompt`（聊天人格）与 `characterDecisionPrompt`（决策版人设）分离。详见 [yuiju-comparison.md](../yuiju-comparison.md)。
+> 参考 yuiju 的做法：`characterPersonalityPrompt`（聊天人格）与 `characterDecisionPrompt`（决策版人设）分离。详见 [yuiju-comparison.md](../archive/yuiju-comparison.md)。
 
 ---
 
@@ -433,6 +433,6 @@ template: |
 | 代码风格规范 | [implementation-style.md](implementation-style.md) |
 | 领域设计规范 | [domain-design-style.md](domain-design-style.md) |
 | 重构规则 | [refactor-style.md](refactor-style.md) |
-| yuiju 对比（Prompt 分层参考） | [../yuiju-comparison.md](../yuiju-comparison.md) |
+| yuiju 对比（Prompt 分层参考，已归档） | [../archive/yuiju-comparison.md](../archive/yuiju-comparison.md) |
 | 角色设计 | [../character-design.md](../character-design.md) |
 | Action 系统 | [../action-system.md](../action-system.md) |

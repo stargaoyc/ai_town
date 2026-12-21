@@ -19,7 +19,7 @@ from structlog import get_logger
 from src.auth import get_current_user
 from src.config import settings
 from src.db.repositories import CharacterRepository
-from src.db.session import db
+from src.db.session import db as db
 from src.security.rate_limit_dep import rate_limit
 from src.voice import get_tts_provider, synthesize_character_speech
 

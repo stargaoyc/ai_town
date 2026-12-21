@@ -4,7 +4,9 @@
 #   docker compose -f docker-compose.demo.yml up -d
 #
 # 启动后访问：
-#   - 2D 小镇与陪伴前端：http://localhost:80  （演示账号 admin / admin123）
+#   - 2D 小镇与陪伴前端：http://localhost:80
+#     * 导演控制台账号：admin / admin123（role=admin，可切换居民视角/导演台）
+#     * 居民陪伴账号：resident / resident123（role=viewer，纯净陪伴视角）
 #   - 后端 OpenAPI 文档：http://localhost:8001/docs
 #
 # 注意：本文件内置固定演示凭据，仅限本地试玩评估，严禁用于公网生产部署。
@@ -89,6 +91,8 @@ services:
       JWT_SECRET: demo-local-jwt-secret-key-at-least-32-chars
       ADMIN_USERNAME: admin
       ADMIN_PASSWORD: admin123
+      RBAC_ROLES: admin:admin,resident:viewer
+      USER_ACCOUNTS: resident:resident123:viewer
       LLM_MOCK_ENABLED: "true"
       EMBEDDING_PROBE_ENABLED: "false"
       RUN_MIGRATIONS: "1"

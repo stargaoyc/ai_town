@@ -292,7 +292,7 @@ async def reset_world_time(
 
 
 @router.get("/status", response_model=AdminStatusOut)
-async def get_admin_status(user: Admin) -> dict[str, Any]:
+async def get_admin_status(user: AdminOrOperator) -> dict[str, Any]:
     """获取系统状态（管理接口）
 
     Returns:
@@ -540,7 +540,7 @@ async def delete_character(
 
 
 @router.get("/onebot/messages", response_model=OnebotMessagesListOut)
-async def get_onebot_messages(user: Admin, limit: int = 50) -> dict[str, Any]:
+async def get_onebot_messages(user: AdminOrOperator, limit: int = 50) -> dict[str, Any]:
     """获取 QQ 消息记录（用于 QQ 消息监控）
 
     查询 platform=qq 的会话中的最近消息，包含发送者和内容。
@@ -581,7 +581,7 @@ async def get_onebot_messages(user: Admin, limit: int = 50) -> dict[str, Any]:
 
 
 @router.get("/proactive-shares", response_model=SharesListOut)
-async def get_proactive_shares(user: Admin, limit: int = 50) -> dict[str, Any]:
+async def get_proactive_shares(user: AdminOrOperator, limit: int = 50) -> dict[str, Any]:
     """获取主动分享历史记录
 
     仅查询 extra_data.share_type='proactive' 的消息，
@@ -663,7 +663,7 @@ class _VectorSearchOut(BaseModel):
 
 @router.post("/vector-search", response_model=_VectorSearchOut)
 async def vector_search(
-    user: Admin,
+    user: AdminOrOperator,
     query: str,
     character_id: UUID | None = None,
     top_k: int = 10,
@@ -702,7 +702,7 @@ async def vector_search(
         async with db.session() as session:
             repo = MemoryRepository(session)
             if character_id is None:
-                # allow_cross_character=True：本端点由 Admin RBAC 依赖（user: Admin）守护，
+                # allow_cross_character=True：本端点由 AdminOrOperator RBAC 依赖守护，
                 # 跨角色范围扩张在此显式声明
                 results = await repo.search_hybrid_global(
                     query_vec=query_embedding,
@@ -749,7 +749,7 @@ async def vector_search(
 
 
 @router.get("/world/snapshots", response_model=SnapshotsListOut)
-async def get_world_snapshots(user: Admin, limit: int = 20) -> dict[str, Any]:
+async def get_world_snapshots(user: AdminOrOperator, limit: int = 20) -> dict[str, Any]:
     """获取世界快照列表（用于冷启动恢复管理）
 
     Returns:
@@ -787,7 +787,7 @@ async def get_world_snapshots(user: Admin, limit: int = 20) -> dict[str, Any]:
 
 @router.get("/logs", response_model=LogsListOut)
 async def get_recent_logs(
-    user: Admin,
+    user: AdminOrOperator,
     lines: int = 100,
     level: Literal["debug", "info", "warning", "error"] | None = None,
 ) -> dict[str, Any]:
@@ -846,7 +846,7 @@ async def get_recent_logs(
 
 
 @router.get("/metrics-prometheus", response_class=PlainTextResponse)
-async def metrics_prometheus(user: Admin) -> Response:
+async def metrics_prometheus(user: AdminOrOperator) -> Response:
     """Prometheus 文本格式指标（受 Admin RBAC 保护，公网 /metrics 已由 Nginx 屏蔽）。"""
     from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
@@ -854,7 +854,7 @@ async def metrics_prometheus(user: Admin) -> Response:
 
 
 @router.get("/metrics-detail", response_model=MetricsDetailOut)
-async def get_detailed_metrics(user: Admin) -> dict[str, Any]:
+async def get_detailed_metrics(user: AdminOrOperator) -> dict[str, Any]:
     """解析 Prometheus 指标为结构化 JSON（按 sample.name 精确匹配并跳过 _created 序列）。"""
     try:
         raw_text = generate_latest(REGISTRY).decode("utf-8")
@@ -1045,7 +1045,7 @@ _CONFIG_LABELS = {
 
 
 @router.get("/config", response_model=FlexibleOut)
-async def get_runtime_config(user: Admin) -> dict[str, Any]:
+async def get_runtime_config(user: AdminOrOperator) -> dict[str, Any]:
     """获取运行时配置（环境变量默认值 + Redis 覆盖值）
 
     Returns:

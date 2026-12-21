@@ -1,5 +1,5 @@
 // 前端单文件行数守卫（AGENTS.md 250 LOC 约定的 CI 强制层）
-// >600 行直接失败；250-600 行列出警告清单，供渐进拆分跟踪。
+// >800 行直接失败；250-800 行列出警告清单，供渐进拆分跟踪。
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 

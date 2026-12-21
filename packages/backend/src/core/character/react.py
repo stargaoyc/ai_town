@@ -178,7 +178,7 @@ class ReactMixin:
 
         inventory_delta = tool_result.get("inventory_delta")
         if inventory_delta and isinstance(inventory_delta, dict):
-            current_inventory: dict[str, int] = state.get("inventory") or {}
+            current_inventory: dict[str, int] = dict(state.get("inventory") or {})
             for item_id, qty_change in inventory_delta.items():
                 current_qty = int(current_inventory.get(item_id, 0) or 0)
                 new_qty = max(0, current_qty + int(qty_change))
@@ -197,6 +197,7 @@ class ReactMixin:
         mood_delta = tool_result.get("mood_delta")
         if mood_delta and isinstance(mood_delta, str):
             state["mood"] = mood_delta
+            context["tool_mood_override"] = mood_delta
             logger.info("tool_delta_mood", character_id=str(character_id), new_mood=mood_delta)
 
         relation_delta = tool_result.get("relation_strength_delta")

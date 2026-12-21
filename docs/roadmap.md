@@ -1,6 +1,12 @@
 # 开发路线图
 
-> 本文档定义 AI Town 的开发阶段、里程碑、任务分解与优先级排序。采用**渐进交付**策略，每个阶段交付可运行、可验证的核心功能。
+> 本文档记录 AI Town 早期 Phase 0–5 的基础里程碑交付（均已完成）。Phase 5 之后的架构演进与旗舰能力建设统一以 RFC 驱动并已落地，详见：
+> - [RFC-0001：事件驱动 Virtual Actor 与四平面架构](rfc/0001-event-driven-actor-architecture.md)（[离线基准报告](rfc/0001-eval-report.md)）
+> - [RFC-0002：架构闭环与旗舰开源工程打磨](rfc/0002-architecture-closure-and-flagship-polish.md)
+> - [RFC-0003：双时态记忆治理、双档位路由与连续情绪动力学](rfc/0003-cognitive-memory-and-efficiency-v3.md)
+> - [RFC-0004：声明式 World Pack、2D 时间轴回放、行为评测与开放互操作](rfc/0004-world-pack-replay-and-open-interop.md)（[行为评测报告](rfc/0004-behavior-eval-report.md)）
+> - [RFC-0005：陪伴安全闸门、可控记忆、远方笔友介入与零配置 Demo](rfc/0005-companion-safety-intervention-and-ux.md)
+> - [RFC-0006：核心大文件模块化拆解、冷启动羁绊、慢变量人格成长与双视角体验](rfc/0006-modular-decomposition-and-living-world-v4.md)
 
 ---
 

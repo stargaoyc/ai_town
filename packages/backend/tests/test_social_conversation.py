@@ -16,7 +16,7 @@ class FakeRedis:
     def __init__(self) -> None:
         self.hashes: dict[str, dict[str, str]] = {}
         self.strings: dict[str, str] = {}
-        self.sets: dict[str, set[str]] = {}
+        self.sets: dict[str, builtins.set[str]] = {}
 
     async def hset(self, key: str, mapping: dict[str, str]) -> None:
         self.hashes.setdefault(key, {}).update(mapping)

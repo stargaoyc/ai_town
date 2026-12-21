@@ -154,8 +154,6 @@ _OUTBOUND_LEAK_PATTERNS: tuple[tuple[str, str], ...] = (
 
 def _filter_outbound_reply(text: str) -> str:
     """剥离出站回复中的内部标识与工程痕迹。"""
-    import re
-
     cleaned = text
     for desc, pattern in _OUTBOUND_LEAK_PATTERNS:
         cleaned = re.sub(pattern, f"[{desc}]", cleaned, flags=re.IGNORECASE)
@@ -759,20 +757,24 @@ class MessageService:
             if _cfg.continuous_emotion_enabled:
                 mood_prompt_value = f"{live_mood}（{describe_emotion(live_valence, live_arousal)}）"
 
-        # 读取世界状态（虚拟时间/天气）
+        # 读取世界状态（虚拟时间/天气；同轮复用于 _load_recent_context，避免二次读 Redis）
         world_time = "未知"
         weather = "sunny"
+        world_state_map: dict[str, Any] = {}
         if self.redis:
             try:
                 world_state = await self.redis.hgetall("world:state")
                 if world_state:
-                    world_time_raw = str(world_state.get("world_time", ""))
+                    world_state_map = {
+                        str(k): v.decode() if isinstance(v, bytes) else v for k, v in world_state.items()
+                    }
+                    world_time_raw = str(world_state_map.get("world_time", ""))
                     try:
                         parsed = json.loads(world_time_raw)
                         world_time = parsed if isinstance(parsed, str) else world_time_raw
                     except (json.JSONDecodeError, TypeError):
                         world_time = world_time_raw
-                    weather = str(world_state.get("weather", "sunny"))
+                    weather = str(world_state_map.get("weather", "sunny"))
             except Exception:
                 pass
 
@@ -807,6 +809,7 @@ class MessageService:
             location=live_location,
             mood=live_mood,
             user_message=user_message,
+            world_state=world_state_map or None,
         )
 
         if group_context:
@@ -899,6 +902,7 @@ class MessageService:
         location: str,
         mood: str,
         user_message: str | None,
+        world_state: dict[str, Any] | None = None,
     ) -> tuple[str, str, str, str]:
         """加载角色近期经历上下文（对齐 Tick 决策感知）
 
@@ -911,105 +915,118 @@ class MessageService:
         world_events_text = _COGNITION_EMPTY_TEXT
         plans_text = _COGNITION_EMPTY_TEXT
 
+        from src.db.repositories import PlanRepository, WorldEventRepository
         from src.db.session import db
 
-        # 1. 近期经历：语义检索相关记忆（对齐 perception 动态查询：角色+位置+
-        #    情绪+当前消息线索）。检索失败降级为时间倒序最近 12 条。
+        # 1. 先在 DB 会话外完成 Embedding HTTP 调用，避免持数据库连接等待上游 RTT
+        query_hint = (user_message or "").strip()[:80]
+        query = f"{character_name}最近在{location}的经历，{mood}，{query_hint}，相关往事与最近发生的事"
+        query_vec: list[float] | None = None
+        try:
+            query_vec = await self.llm.embed(query)
+        except Exception as e:
+            logger.warning(
+                "chat_recent_memory_semantic_failed_continue",
+                character_id=str(character_id),
+                error=str(e),
+            )
+
+        world: dict[str, Any] = world_state if world_state is not None else await self._read_world_state()
+
+        # 2. 单短会话完成近期经历、传闻、世界动态与当前计划查询，失败按块独立降级
         try:
             async with db.session() as session:
-                mem_repo = MemoryRepository(session)
-                memories: list[Any] = []
-                query_hint = (user_message or "").strip()[:80]
                 try:
-                    # 语义检索优先：以「角色当前处境 + 用户当前话题」为查询线索
-                    query = f"{character_name}最近在{location}的经历，{mood}，{query_hint}，相关往事与最近发生的事"
-                    query_vec = await self.llm.embed(query)
-                    memories = await mem_repo.search_hybrid(
-                        character_id=character_id,
-                        query_vec=query_vec,
-                        top_k=12,
-                        query_text=query,
-                    )
+                    mem_repo = MemoryRepository(session)
+                    memories: list[Any] = []
+                    if query_vec is not None:
+                        try:
+                            memories = await mem_repo.search_hybrid(
+                                character_id=character_id,
+                                query_vec=query_vec,
+                                top_k=12,
+                                query_text=query,
+                            )
+                        except Exception as e:
+                            await session.rollback()
+                            logger.warning(
+                                "chat_recent_memory_semantic_failed_continue",
+                                character_id=str(character_id),
+                                error=str(e),
+                            )
+                    if not memories:
+                        episodes = await mem_repo.recent(character_id, limit=12)
+                        memories = [
+                            {
+                                "content": e.content,
+                                "importance": e.importance,
+                                "timestamp": e.timestamp,
+                            }
+                            for e in episodes
+                        ]
+
+                    if memories:
+                        lines = []
+                        for mem in memories[:12]:
+                            content = str(mem.get("content", ""))
+                            if not content:
+                                continue
+                            lines.append(f"- {content[:_COGNITION_ITEM_MAX_CHARS]}")
+                        if lines:
+                            experiences_text = "\n".join(lines)
                 except Exception as e:
+                    await session.rollback()
                     logger.warning(
-                        "chat_recent_memory_semantic_failed_continue",
+                        "chat_recent_context_load_failed_continue",
                         character_id=str(character_id),
                         error=str(e),
                     )
-                    # 降级：时间倒序最近经历（无向量也能注入基础事实）
-                    episodes = await mem_repo.recent(character_id, limit=12)
-                    memories = [
-                        {
-                            "content": e.content,
-                            "importance": e.importance,
-                            "timestamp": e.timestamp,
-                        }
-                        for e in episodes
-                    ]
 
-                if memories:
-                    lines = []
-                    for mem in memories[:12]:
-                        content = str(mem.get("content", ""))
-                        if not content:
-                            continue
-                        lines.append(f"- {content[:_COGNITION_ITEM_MAX_CHARS]}")
-                    if lines:
-                        experiences_text = "\n".join(lines)
+                try:
+                    gossips = await MemoryRepository(session).fetch_recent_gossip(character_id, hours=24, limit=2)
+                    if gossips:
+                        # 与 perception.py 一致，用 <hearsay> 隔离低可信二手传闻边界
+                        gossip_text = "\n".join(f"- <hearsay>{g}</hearsay>" for g in gossips)
+                except Exception as e:
+                    await session.rollback()
+                    logger.warning(
+                        "chat_gossip_load_failed_continue",
+                        character_id=str(character_id),
+                        error=str(e),
+                    )
+
+                try:
+                    current_tick = int(str(world.get("tick_id", "0")) or 0)
+                    if current_tick > 0:
+                        notable = await WorldEventRepository(session).get_recent_notable(current_tick)
+                        if notable:
+                            world_events_text = "\n".join(f"- {e.event_type}: {str(e.payload)[:120]}" for e in notable)
+                except Exception as e:
+                    await session.rollback()
+                    logger.warning(
+                        "chat_world_events_load_failed_continue",
+                        character_id=str(character_id),
+                        error=str(e),
+                    )
+
+                try:
+                    world_now = _parse_world_time_from_state(world)
+                    plans = await PlanRepository(session).get_active_plans(character_id, world_time=world_now)
+                    if plans:
+                        plans_text = "\n".join(f"- {p.title}" for p in plans[:5])
+                except Exception as e:
+                    await session.rollback()
+                    logger.warning(
+                        "chat_plans_load_failed_continue",
+                        character_id=str(character_id),
+                        error=str(e),
+                    )
         except Exception as e:
             logger.warning(
                 "chat_recent_context_load_failed_continue",
                 character_id=str(character_id),
                 error=str(e),
             )
-
-        # 2-4. 传闻 / 世界动态 / 当前计划：合并单会话查询，失败各自降级
-        from src.db.repositories import PlanRepository, WorldEventRepository
-
-        async with db.session() as session:
-            try:
-                gossips = await MemoryRepository(session).fetch_recent_gossip(character_id, hours=24, limit=2)
-                if gossips:
-                    # 与 perception.py 一致，用 <hearsay> 隔离低可信二手传闻边界
-                    gossip_text = "\n".join(f"- <hearsay>{g}</hearsay>" for g in gossips)
-            except Exception as e:
-                await session.rollback()
-                logger.warning(
-                    "chat_gossip_load_failed_continue",
-                    character_id=str(character_id),
-                    error=str(e),
-                )
-
-            world: dict[str, Any] = {}
-            try:
-                world = await self._read_world_state()
-                current_tick = int(str(world.get("tick_id", "0")) or 0)
-                if current_tick > 0:
-                    notable = await WorldEventRepository(session).get_recent_notable(current_tick)
-                    if notable:
-                        world_events_text = "\n".join(f"- {e.event_type}: {str(e.payload)[:120]}" for e in notable)
-            except Exception as e:
-                await session.rollback()
-                logger.warning(
-                    "chat_world_events_load_failed_continue",
-                    character_id=str(character_id),
-                    error=str(e),
-                )
-
-            try:
-                # 按世界时间过滤已过截止时间的计划
-                # （world 已在上方 world_events 块读取，此处仅解析时间，不重复读 Redis）
-                world_now = _parse_world_time_from_state(world)
-                plans = await PlanRepository(session).get_active_plans(character_id, world_time=world_now)
-                if plans:
-                    plans_text = "\n".join(f"- {p.title}" for p in plans[:5])
-            except Exception as e:
-                await session.rollback()
-                logger.warning(
-                    "chat_plans_load_failed_continue",
-                    character_id=str(character_id),
-                    error=str(e),
-                )
 
         return experiences_text, gossip_text, world_events_text, plans_text
 
@@ -1106,9 +1123,6 @@ class MessageService:
         Returns:
             提取后的回复文本
         """
-        import json
-        import re
-
         text = raw.strip()
         # 去除可能的 markdown code fence
         if text.startswith("```"):
@@ -1210,7 +1224,10 @@ class MessageService:
                 character_name=character.name,
                 history_text=history_text,
             )
-            summary = await self.llm.chat(compress_prompt)
+            try:
+                summary = await self.llm.chat(compress_prompt, model="utility")
+            except TypeError:
+                summary = await self.llm.chat(compress_prompt)
 
             existing_context["summary"] = summary
             existing_context["compressed_at"] = datetime.now(UTC).isoformat()

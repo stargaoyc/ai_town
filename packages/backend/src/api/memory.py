@@ -21,7 +21,7 @@ from src.auth.rbac import (
 from src.core.clock import world_time_from_state
 from src.db.models import MemoryEpisode
 from src.db.repositories import CharacterRepository, ConversationRepository, MessageRepository
-from src.db.session import db
+from src.db.session import db as db
 from src.memory.diary_service import DiaryService
 from src.memory.person_memory_service import PersonMemoryService
 from src.runtime import get_redis

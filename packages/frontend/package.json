@@ -11,7 +11,8 @@
     "format": "oxfmt src/ --ignore-path=.oxfmtignore",
     "typecheck": "tsc --noEmit",
     "gen:api": "pnpm --package=openapi-typescript@7.13.0 --package=typescript@5.9.3 dlx openapi-typescript ../backend/openapi.json -o src/types/api-generated.d.ts",
-    "test": "vitest"
+    "test": "vitest",
+    "test:run": "vitest run"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.101.0",

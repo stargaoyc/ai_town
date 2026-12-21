@@ -15,6 +15,7 @@ export const queryKeys = {
   scenes: ["scenes"] as const,
   townMap: ["townMap"] as const,
   townReplay: (hours: number) => ["townReplay", hours] as const,
+  townDigest: (hours: number) => ["townDigest", hours] as const,
   townBulletin: ["townBulletin"] as const,
   voiceStatus: ["voiceStatus"] as const,
   adminStatus: ["adminStatus"] as const,
@@ -137,6 +138,13 @@ export function useTownReplay(hours: number, enabled: boolean) {
     queryKey: queryKeys.townReplay(hours),
     queryFn: () => api.getTownReplay(hours),
     enabled,
+  });
+}
+export function useTownDigest(hours = 24) {
+  return useQuery({
+    queryKey: queryKeys.townDigest(hours),
+    queryFn: () => api.getTownDigest(hours),
+    refetchInterval: 60000, // 首页今日速报低频刷新，零 LLM 成本
   });
 }
 export function useMoveCharacter() {

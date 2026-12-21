@@ -263,3 +263,33 @@ export interface GiftDropResult {
   new_mood: string;
   memory_recorded: boolean;
 }
+
+export interface TownDigestActiveEvent {
+  id: string;
+  name: string;
+  description: string;
+  scene?: string | null;
+  source: string;
+}
+
+export interface TownDigestHighlight {
+  kind: string;
+  title: string;
+  summary: string;
+  character_id?: string | null;
+  character_name?: string | null;
+  scene?: string | null;
+  timestamp?: string | null;
+}
+
+export interface TownDigestData {
+  generated_at: string;
+  hours: number;
+  world_time: string;
+  weather: string;
+  day_phase?: string | null;
+  active_events: TownDigestActiveEvent[];
+  highlights: TownDigestHighlight[];
+  bulletins_count: number;
+  recent_interactions_count: number;
+}

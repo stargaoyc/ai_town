@@ -449,7 +449,7 @@ class TestMemoryConfidenceAndKeepsakeExport:
             user_message="气死了再也不喝咖啡了",
             character_reply="先歇会儿吧",
         )
-        assert res == {"appended": 1, "invalidated": 0}
+        assert res == {"appended": 1, "invalidated": 0, "commitments": 0}
         assert appended_calls[0]["invalidate_ids"] == []
         assert appended_calls[0]["trust_levels"] == [TrustLevel.USER_TENTATIVE.value]
         # 全为情绪化待确认事实时不覆写结构化 preferences

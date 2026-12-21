@@ -12,6 +12,7 @@ import {
   AnimeButton,
 } from "@/components/ui";
 import { useCharacters, useDeleteCharacter } from "@/lib/queries";
+import { useAuthStore } from "@/stores/auth";
 
 export const Route = createFileRoute("/characters/")({
   component: CharactersListPage,
@@ -31,6 +32,8 @@ const cardItem = {
 };
 
 function CharactersListPage() {
+  const role = useAuthStore((s) => s.role);
+  const canDeleteCharacter = role === "admin";
   const { data, isLoading, error } = useCharacters();
   const deleteCharacter = useDeleteCharacter();
   const [pendingDelete, setPendingDelete] = useState<{
@@ -95,19 +98,21 @@ function CharactersListPage() {
                         </div>
                       )}
                     </div>
-                    <motion.button
-                      whileHover={{ scale: 1.12 }}
-                      whileTap={{ scale: 0.9 }}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setPendingDelete({ id: char.id, name: char.name });
-                      }}
-                      title="删除角色"
-                      className="w-9 h-9 rounded-xl flex items-center justify-center text-twilight-400 hover:bg-red-50 hover:text-red-500 transition-colors shrink-0"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </motion.button>
+                    {canDeleteCharacter && (
+                      <motion.button
+                        whileHover={{ scale: 1.12 }}
+                        whileTap={{ scale: 0.9 }}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setPendingDelete({ id: char.id, name: char.name });
+                        }}
+                        title="删除角色"
+                        className="w-9 h-9 rounded-xl flex items-center justify-center text-twilight-400 hover:bg-red-50 hover:text-red-500 transition-colors shrink-0"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </motion.button>
+                    )}
                     <div className="w-8 h-8 rounded-full bg-white/50 flex items-center justify-center text-sakura-400 group-hover:bg-sakura-400 group-hover:text-white transition-colors">
                       →
                     </div>

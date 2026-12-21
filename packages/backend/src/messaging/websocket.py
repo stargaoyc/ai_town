@@ -666,12 +666,13 @@ async def ws_dashboard_endpoint(
     await websocket.accept(subprotocol=chosen_subprotocol)
     logger.info("ws_dashboard_connected", user_id=user_id)
 
-    async def _push_frames() -> None:
-        from src.core.idle_monitor import record_human_activity
+    # 仅在建连时刷新一次人类活跃戳，避免后台静置标签页每 5 秒被动续命架空 IDLE_AUTOPAUSE_MINUTES（Eco 模式）
+    from src.core.idle_monitor import record_human_activity
 
+    await record_human_activity(redis)
+
+    async def _push_frames() -> None:
         while True:
-            # 仪表盘/2D 地图在线观看同样刷新人类活跃时间戳，确保拆分部署下 Worker 不会误入 Eco 降频
-            await record_human_activity(redis)
             snapshot = await _dashboard_snapshot(redis, user_id)
             await asyncio.wait_for(websocket.send_json(snapshot), timeout=_WS_SEND_TIMEOUT_SECONDS)
             await asyncio.sleep(_DASHBOARD_PUSH_INTERVAL)

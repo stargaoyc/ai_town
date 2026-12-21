@@ -1,6 +1,6 @@
 # RFC-0005: 陪伴安全纵深防线、用户可控双时态记忆、远方笔友因果介入与零门槛体验升级
 
-- **状态**: Accepted / Implementing
+- **状态**: Implemented
 - **作者**: AI Town Engineering
 - **日期**: 2026-12-15
 - **关联文档**: [RFC-0001](0001-event-driven-actor-architecture.md) · [RFC-0002](0002-architecture-closure-and-flagship-polish.md) · [RFC-0003](0003-cognitive-memory-and-efficiency-v3.md) · [RFC-0004](0004-world-pack-replay-and-open-interop.md)

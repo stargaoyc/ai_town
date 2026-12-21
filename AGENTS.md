@@ -271,7 +271,8 @@ fix(tick): guard move action against hallucinated target scenes
 | 领域设计规范 | [docs/rules/domain-design-style.md](docs/rules/domain-design-style.md) |
 | Prompt 规范 | [docs/rules/prompt-style.md](docs/rules/prompt-style.md) |
 | 重构规则 | [docs/rules/refactor-style.md](docs/rules/refactor-style.md) |
-| 设计改进与修复 | [docs/design-improvement-and-fixes.md](docs/design-improvement-and-fixes.md) |
+| 设计改进与修复（历史归档） | [docs/archive/design-improvement-and-fixes.md](docs/archive/design-improvement-and-fixes.md) |
+| 架构演进 RFC | [docs/rfc/0001-event-driven-actor-architecture.md](docs/rfc/0001-event-driven-actor-architecture.md) |
 | 架构总览 | [docs/architecture.md](docs/architecture.md) |
 | 角色设计 | [docs/character-design.md](docs/character-design.md) |
 | 小镇设计 | [docs/town-design.md](docs/town-design.md) |
@@ -280,5 +281,5 @@ fix(tick): guard move action against hallucinated target scenes
 | 记忆系统 | [docs/memory-system.md](docs/memory-system.md) |
 | 可观测性 | [docs/observability.md](docs/observability.md) |
 | 配置参考 | [docs/config-reference.md](docs/config-reference.md) |
-| yuiju 对比 | [docs/yuiju-comparison.md](docs/yuiju-comparison.md) |
+| yuiju 对比（历史归档） | [docs/archive/yuiju-comparison.md](docs/archive/yuiju-comparison.md) |
 | 开发指南 | [docs/development-guide.md](docs/development-guide.md) |

@@ -212,6 +212,16 @@ async def diary_scheduler_loop() -> None:
             except Exception as e:
                 logger.warning("short_term_plan_expire_failed", error=str(e))
 
+            # 倍率取自时间演化器落盘的快照，供睡时认知整合与日记系统共享同一时间窗换算口径
+            time_hash = await redis.hgetall("world:state:time")
+            multiplier: float | None = None
+            multiplier_raw = time_hash.get("clock_multiplier") if time_hash else None
+            if multiplier_raw:
+                try:
+                    multiplier = float(multiplier_raw)
+                except (TypeError, ValueError):
+                    multiplier = None
+
             # 睡时认知整合：为处于虚拟夜间睡眠窗口的角色幂等整合当日碎片记忆与关系印象
             if settings.sleep_consolidation_enabled:
                 llm = runtime.get_llm()
@@ -226,9 +236,11 @@ async def diary_scheduler_loop() -> None:
                             llm=llm,
                             prompts=runtime.get_prompts(),
                         )
+                        day_window_seconds = world_real_window_seconds("day", clock_multiplier=multiplier)
                         sleep_summary = await sleep_svc.consolidate_sleeping_characters(
                             world_now=world_now,
                             schedule_system=schedule_sys,
+                            window_seconds=day_window_seconds,
                         )
                         if sleep_summary["consolidated"] > 0:
                             logger.info("sleep_consolidation_batch_done", **sleep_summary)
@@ -239,16 +251,6 @@ async def diary_scheduler_loop() -> None:
 
             if not periods_to_generate:
                 continue
-
-            # 倍率取自时间演化器落盘的快照，与幂等键同一口径
-            time_hash = await redis.hgetall("world:state:time")
-            multiplier: float | None = None
-            multiplier_raw = time_hash.get("clock_multiplier") if time_hash else None
-            if multiplier_raw:
-                try:
-                    multiplier = float(multiplier_raw)
-                except (TypeError, ValueError):
-                    multiplier = None
 
             logger.info(
                 "diary_scheduler_trigger",
@@ -884,16 +886,19 @@ async def run_world_retention_cycle(session_factory: Any | None = None) -> tuple
     from src.config import settings as _settings
 
     factory = session_factory or db.session
-    cutoff = datetime.now(UTC) - timedelta(days=_settings.world_events_retention_days)
+    events_days = _settings.world_events_retention_days
+    cutoff = datetime.now(UTC) - timedelta(days=events_days)
     keep = _settings.world_snapshots_keep_latest
     batch_size = _settings.retention_delete_batch_size
 
     async with factory() as session:
-        deleted_events = await _delete_in_batches(
-            session,
-            lambda: _pk_batched_delete(WorldEvent, WorldEvent.created_at < cutoff, batch_size=batch_size),
-            batch_size,
-        )
+        deleted_events = 0
+        if events_days > 0:
+            deleted_events = await _delete_in_batches(
+                session,
+                lambda: _pk_batched_delete(WorldEvent, WorldEvent.created_at < cutoff, batch_size=batch_size),
+                batch_size,
+            )
 
         deleted_snapshots = 0
         if keep > 0:
@@ -943,37 +948,57 @@ async def run_memory_retention_cycle(
 
     archived_groups = 0
     deleted_rows = 0
-    async with factory() as session:
-        repo = MemoryRepository(session)
+    compression_active = False
+    deletable_small_ids: list[UUID] = []
+    planned_archives: list[tuple[UUID, str, str, datetime, list[UUID]]] = []
 
-        # 阶段一：压缩归档（LLM 失败的组原样保留，下周期重试）
-        compression_active = False
-        deletable_small_ids: list[UUID] = []
-        if _settings.memory_compression_enabled:
-            llm = runtime.get_llm()
-            if llm is not None:
-                compression_active = True
-                candidates = await repo.fetch_retention_candidates(
+    # 阶段一：短会话读取压缩候选与角色名，绝不在 DB 事务内等待 LLM 摘要 RTT
+    if _settings.memory_compression_enabled:
+        llm = runtime.get_llm()
+        if llm is not None:
+            compression_active = True
+            async with factory() as read_session:
+                read_repo = MemoryRepository(read_session)
+                candidates = await read_repo.fetch_retention_candidates(
                     low_cutoff,
                     mid_cutoff,
                     limit=_settings.memory_compression_batch_limit,
                 )
-                # 归档 prompt 需要真实角色名而非 UUID，单次批量取全
-                name_by_id: dict[UUID, str] = {
-                    row[0]: row[1]
-                    for row in (
-                        await session.execute(
-                            select(Character.id, Character.name).where(
-                                Character.id.in_({e.character_id for e in candidates})
+                char_ids = {e.character_id for e in candidates}
+                name_by_id: dict[UUID, str] = (
+                    {
+                        row[0]: row[1]
+                        for row in (
+                            await read_session.execute(
+                                select(Character.id, Character.name).where(Character.id.in_(char_ids))
                             )
-                        )
-                    ).all()
-                }
-                archived_groups, deletable_small_ids = await _compress_candidates(
-                    session, repo, llm, candidates, name_by_id
+                        ).all()
+                    }
+                    if char_ids
+                    else {}
                 )
+                # 脱离 ORM 会话前拷贝纯值快照，避免跨会话访问延迟属性
+                candidate_snapshots = [(e.id, e.character_id, e.timestamp, e.content) for e in candidates]
 
-        # 阶段二：分级删除（归档行豁免）
+            planned_archives, deletable_small_ids = await _prepare_archive_batches(llm, candidate_snapshots, name_by_id)
+
+    # 阶段二：短会话原子落库归档行并执行分级删除（归档行豁免）
+    async with factory() as session:
+        repo = MemoryRepository(session)
+        for character_id, month, digest, last_ts, source_ids in planned_archives:
+            archive = MemoryEpisode(
+                character_id=character_id,
+                content=f"[归档] {month}：{digest}",
+                importance=3,
+                # timestamp 继承原事件仅用于展示/排序；保留期按 created_at 计龄
+                timestamp=last_ts,
+                source_type="archive",
+                materialized=False,
+            )
+            await repo.add(archive)
+            await repo.delete_by_ids(source_ids)
+            archived_groups += 1
+
         # 压缩激活时只删「低于最小批的小组」——大组必须先压缩成功才允许删除；
         # 压缩关闭/无 LLM 时保持旧直删行为
         scope: Any = (
@@ -1017,76 +1042,57 @@ async def run_memory_retention_cycle(
     return (archived_groups, deleted_rows)
 
 
-async def _compress_candidates(
-    session: Any,
-    repo: MemoryRepository,
+async def _prepare_archive_batches(
     llm: Any,
-    candidates: list[MemoryEpisode],
+    candidates: list[tuple[UUID, UUID, datetime, str]],
     character_names: dict[UUID, str],
-) -> tuple[int, list[UUID]]:
-    """把到期候选按角色×月份分组压缩为归档行
-
-    Returns:
-        (成功压缩的组数, 低于最小批可直接删除的小组成员 ID)
+) -> tuple[list[tuple[UUID, str, str, datetime, list[UUID]]], list[UUID]]:
+    """在数据库事务外按角色×月份分组调用 LLM 生成归档摘要。
 
     不变量：LLM 摘要失败（或解析失败）时整组跳过、原始行保留——绝不未压缩先删除。
     """
     from src.config import settings as _settings
 
-    groups: dict[tuple[UUID, str], list[MemoryEpisode]] = {}
-    for episode in candidates:
-        key = (episode.character_id, episode.timestamp.strftime("%Y-%m"))
-        groups.setdefault(key, []).append(episode)
+    groups: dict[tuple[UUID, str], list[tuple[UUID, datetime, str]]] = {}
+    for ep_id, character_id, ts, content in candidates:
+        key = (character_id, ts.strftime("%Y-%m"))
+        groups.setdefault(key, []).append((ep_id, ts, content))
 
     prompts = runtime.get_prompts()
-    archived = 0
+    planned: list[tuple[UUID, str, str, datetime, list[UUID]]] = []
     small_ids: list[UUID] = []
-    for (character_id, month), episodes in groups.items():
-        if len(episodes) < _settings.memory_compression_min_batch:
-            # 小组无需摘要（收益低于成本），标记为可直删
-            small_ids.extend(e.id for e in episodes)
+    for (character_id, month), items in groups.items():
+        if len(items) < _settings.memory_compression_min_batch:
+            small_ids.extend(ep_id for ep_id, _ts, _content in items)
             continue
-        digest = await _summarize_group(
+        digest = await _summarize_group_items(
             prompts,
             llm,
-            character_id,
             month,
-            episodes,
+            items,
             character_names.get(character_id, str(character_id)),
         )
         if not digest:
             continue
-        archive = MemoryEpisode(
-            character_id=character_id,
-            content=f"[归档] {month}：{digest}",
-            importance=3,
-            # timestamp 继承原事件仅用于展示/排序；保留期按 created_at 计龄
-            timestamp=episodes[-1].timestamp,
-            source_type="archive",
-            materialized=False,
-        )
-        await repo.add(archive)
-        await repo.delete_by_ids([e.id for e in episodes])
-        archived += 1
-    return (archived, small_ids)
+        planned.append((character_id, month, digest, items[-1][1], [ep_id for ep_id, _ts, _c in items]))
+    return planned, small_ids
 
 
-async def _summarize_group(
+async def _summarize_group_items(
     prompts: Any,
     llm: Any,
-    character_id: UUID,
     month: str,
-    episodes: list[MemoryEpisode],
+    items: list[tuple[UUID, datetime, str]],
     character_name: str,
 ) -> str | None:
-    """LLM 生成单组月度摘要；任何失败返回 None（调用方跳过该组）"""
+    """LLM 生成单组月度摘要；任何失败返回 None（调用方跳过该组）。"""
     if prompts is None:
         logger.warning("memory_compression_prompts_unavailable")
         return None
-    memories_text = "\n".join(f"- [{e.timestamp:%d %H:%M}] {e.content}" for e in episodes)
+    memories_text = "\n".join(f"- [{ts:%d %H:%M}] {content}" for _ep_id, ts, content in items)
     prompt = prompts.render(
         "memory_compress",
-        character_name=character_name,  # 真实角色名而非 UUID
+        character_name=character_name,
         month=month,
         memories_text=memories_text,
     )

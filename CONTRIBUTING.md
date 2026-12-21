@@ -77,4 +77,5 @@ pnpm run lint && pnpm run typecheck && pnpm run build
 
 - 架构问题：[docs/architecture.md](docs/architecture.md)
 - 部署问题：[docs/deployment.md](docs/deployment.md)、[docs/docker-deployment.md](docs/docker-deployment.md)
-- 已知问题与技术债：[docs/design-improvement-and-fixes.md](docs/design-improvement-and-fixes.md)
+- 架构演进 RFC：[docs/rfc/](docs/rfc/)
+- 历史审查归档：[docs/archive/design-improvement-and-fixes.md](docs/archive/design-improvement-and-fixes.md)

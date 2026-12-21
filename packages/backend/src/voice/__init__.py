@@ -4,6 +4,7 @@ from src.voice.tts import (
     DisabledTTSProvider,
     OpenAICompatibleTTSProvider,
     TTSResult,
+    close_tts_client,
     get_tts_provider,
     synthesize_character_speech,
 )
@@ -12,6 +13,7 @@ __all__ = [
     "DisabledTTSProvider",
     "OpenAICompatibleTTSProvider",
     "TTSResult",
+    "close_tts_client",
     "get_tts_provider",
     "synthesize_character_speech",
 ]

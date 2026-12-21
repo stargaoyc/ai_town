@@ -6,7 +6,7 @@
 """
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -246,7 +246,7 @@ class PersonMemoryService:
                 response = await llm.chat(prompt, model="utility")
             except TypeError:
                 response = await llm.chat(prompt)
-            facts, preferences, raw_invalidate = self._parse_memory_response_v2(response)
+            facts, preferences, raw_invalidate, commitments = self._parse_memory_response_v3(response)
 
             if not facts:
                 # 抽取为空也要留下交互痕迹：回退单条事实（截断防膨胀）
@@ -264,7 +264,7 @@ class PersonMemoryService:
 
             if not admitted_facts:
                 logger.info("person_memory_all_facts_rejected", character_id=str(character_id), user_id=user_id)
-                return {"appended": 0, "invalidated": 0}
+                return {"appended": 0, "invalidated": 0, "commitments": 0}
 
             all_tentative = all(t == TrustLevel.USER_TENTATIVE.value for t in fact_trust_levels)
             invalidate_uuids = [] if all_tentative else self._resolve_invalidate_ids(raw_invalidate, active_entries)
@@ -283,15 +283,23 @@ class PersonMemoryService:
                 platform,
                 None if all_tentative else preferences,
             )
+            created_commitments = 0
+            if commitments and not all_tentative:
+                created_commitments = await self._materialize_commitments(character_id, user_id, commitments)
             logger.info(
                 "person_memory_updated",
                 character_id=str(character_id),
                 user_id=user_id,
                 appended=len(created_ids),
                 invalidated=len(invalidate_uuids),
+                commitments=created_commitments,
                 has_preferences=bool(preferences),
             )
-            return {"appended": len(created_ids), "invalidated": len(invalidate_uuids)}
+            return {
+                "appended": len(created_ids),
+                "invalidated": len(invalidate_uuids),
+                "commitments": created_commitments,
+            }
 
         except Exception as e:
             logger.error(
@@ -309,7 +317,13 @@ class PersonMemoryService:
 
     @staticmethod
     def _parse_memory_response_v2(raw: str) -> tuple[list[str], dict[str, Any], list[Any]]:
-        """解析双时态抽取输出：{"facts": [...], "invalidate_ids": [...], "preferences": {...}}。"""
+        """解析双时态抽取输出（三元组向后兼容接口）。"""
+        facts, prefs, invalidate, _commitments = PersonMemoryService._parse_memory_response_v3(raw)
+        return facts, prefs, invalidate
+
+    @staticmethod
+    def _parse_memory_response_v3(raw: str) -> tuple[list[str], dict[str, Any], list[Any], list[dict[str, str]]]:
+        """解析双时态抽取与行动承诺输出：facts / preferences / invalidate_ids / commitments。"""
         text = raw.strip()
         if text.startswith("```"):
             lines = [ln for ln in text.split("\n") if not ln.startswith("```")]
@@ -329,10 +343,103 @@ class PersonMemoryService:
                 preferences = parsed.get("preferences")
                 invalidate_raw = parsed.get("invalidate_ids")
                 invalidate = invalidate_raw if isinstance(invalidate_raw, list) else []
-                return facts, preferences if isinstance(preferences, dict) else {}, invalidate
+                commitments_raw = parsed.get("commitments")
+                commitments: list[dict[str, str]] = []
+                if isinstance(commitments_raw, list):
+                    for item in commitments_raw[:2]:
+                        if isinstance(item, str) and item.strip():
+                            commitments.append({"title": item.strip()[:120], "description": "", "deadline_hint": ""})
+                        elif isinstance(item, dict):
+                            title = str(item.get("title") or "").strip()
+                            if title:
+                                desc = str(item.get("description") or "").strip()[:240]
+                                hint = str(item.get("deadline_hint") or "").strip()[:40]
+                                commitments.append({"title": title[:120], "description": desc, "deadline_hint": hint})
+                return facts, preferences if isinstance(preferences, dict) else {}, invalidate, commitments
         except (ValueError, json.JSONDecodeError):
             pass
-        return [], {}, []
+        return [], {}, [], []
+
+    @staticmethod
+    def _resolve_commitment_deadline(hint: str, world_now: datetime | None) -> str | None:
+        """将口语时间提示（今晚/今天/明天）映射为虚拟世界 ISO 截止时间。"""
+        if not hint or world_now is None:
+            return None
+        cleaned = hint.strip()
+        if any(k in cleaned for k in ("今晚", "晚上", "今天")):
+            return world_now.replace(hour=23, minute=0, second=0, microsecond=0).isoformat()
+        if "明天" in cleaned:
+            nxt = world_now + timedelta(days=1)
+            return nxt.replace(hour=22, minute=0, second=0, microsecond=0).isoformat()
+        return None
+
+    async def _materialize_commitments(
+        self,
+        character_id: UUID,
+        user_id: str,
+        commitments: list[dict[str, str]],
+    ) -> int:
+        """对话承诺 → 真实短期计划桥接：经写前准入与去重写入 plans 表，使角色在后续 Tick 真正履约。"""
+        from src.core.character.plan_applier import PlanChangeApplier
+        from src.core.clock import world_time_from_state
+        from src.db.repositories import PlanRepository
+        from src.runtime import get_redis
+
+        world_now: datetime | None = None
+        redis = get_redis()
+        if redis is not None:
+            try:
+                world_now = world_time_from_state(await redis.hgetall("world:state"))
+            except Exception:
+                world_now = None
+
+        display_uid = str(user_id).split("_", 1)[-1]
+        plan_changes: list[dict[str, Any]] = []
+        for item in commitments[:2]:
+            ok, cleaned_title, _reason = admit_memory_text(
+                item.get("title", ""), trust_level=TrustLevel.USER_CLAIMED.value
+            )
+            if not ok or not cleaned_title:
+                continue
+            raw_desc = str(item.get("description") or "").strip()
+            desc_ok, cleaned_desc, _ = (
+                admit_memory_text(raw_desc, trust_level=TrustLevel.USER_CLAIMED.value) if raw_desc else (True, "", None)
+            )
+            final_desc = cleaned_desc if desc_ok and cleaned_desc else f"答应过 {display_uid} 要去完成这件事"
+            entry: dict[str, Any] = {
+                "title": cleaned_title[:160],
+                "type": "short_term",
+                "priority": 4,
+                "reason": f"与远方朋友 {display_uid} 聊天时的约定",
+                "description": final_desc[:240],
+            }
+            deadline_iso = self._resolve_commitment_deadline(item.get("deadline_hint", ""), world_now)
+            if deadline_iso:
+                entry["deadline"] = deadline_iso
+            plan_changes.append(entry)
+
+        if not plan_changes:
+            return 0
+
+        try:
+            async with self.session_factory() as session:
+                created = await PlanChangeApplier.create_plans(
+                    PlanRepository(session),
+                    character_id,
+                    plan_changes,
+                    world_time=world_now,
+                )
+            if created:
+                logger.info(
+                    "person_memory_commitments_materialized",
+                    character_id=str(character_id),
+                    user_id=user_id,
+                    created=created,
+                )
+            return created
+        except Exception as exc:
+            logger.warning("person_memory_commitments_failed", character_id=str(character_id), error=str(exc))
+            return 0
 
     @staticmethod
     def _resolve_invalidate_ids(raw_ids: list[Any], active_entries: list[tuple[UUID, str]]) -> list[UUID]:
@@ -517,10 +624,11 @@ class PersonMemoryService:
                 )
                 rows.append((display_fact, emb_val))
 
-        # 有 query_hint 且候选含向量时按余弦相似度取前 8，无向量或失败时回退二元组重叠
+        # 有 query_hint 且候选中存在已向量化条目时才发起 Embedding 请求，避免空记忆/无向量时浪费网络 RTT
         recent: list[str]
-        if query_hint and query_hint.strip():
-            vec = await self._embed_fact(query_hint)
+        has_embeddings = any(emb is not None for _c, emb in rows)
+        if rows and query_hint and query_hint.strip():
+            vec = await self._embed_fact(query_hint) if has_embeddings else None
             if vec is not None:
                 scored = []
                 for content, emb in rows:

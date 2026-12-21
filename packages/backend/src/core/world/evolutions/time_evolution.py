@@ -32,8 +32,8 @@ def _get_initial_world_time() -> datetime:
             return datetime.fromisoformat(configured)
         except (ValueError, TypeError):
             logger.warning("world_initial_time_parse_failed", value=configured)
-    # 默认：当前现实日期 08:00
-    return datetime.now().replace(hour=8, minute=0, second=0, microsecond=0)
+    # 默认：当前现实日期 08:00（显式携带 WORLD_TIMEZONE，与 realtime 模式及 action_ends_at 统一时区口径）
+    return datetime.now(WORLD_TIMEZONE).replace(hour=8, minute=0, second=0, microsecond=0)
 
 
 # 时间状态在 Redis 中的 Key

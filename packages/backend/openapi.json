@@ -1171,7 +1171,7 @@
           "system"
         ],
         "summary": "Login",
-        "description": "登录接口 - 账号密码换取 JWT Token\n\n请求体: {\"username\": \"admin\", \"password\": \"admin123\"}\n返回: {\"token\": \"jwt_token\", \"user_id\": \"admin\", \"expires_in\": 86400}",
+        "description": "登录接口 - 账号密码换取带 RBAC 角色的 JWT Token\n\n支持主管理员账号（ADMIN_USERNAME/ADMIN_PASSWORD）与扩展多角色账号（USER_ACCOUNTS），\n在同一部署下按角色区分居民陪伴视角（viewer）与导演运维控制台（operator/admin）。",
         "operationId": "login_api_v1_auth_login_post",
         "requestBody": {
           "content": {
@@ -1202,6 +1202,28 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/me": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Auth Me",
+        "description": "返回当前登录主体与 RBAC 角色，供前端同步基于角色的视角与路由守卫。",
+        "operationId": "auth_me_api_v1_auth_me_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthMeOut"
                 }
               }
             }
@@ -2460,6 +2482,50 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/GiftDropOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/town/digest": {
+      "get": {
+        "tags": [
+          "town"
+        ],
+        "summary": "Get Town Digest",
+        "description": "今日小镇速报（「你离开期间」摘要：天气与活跃事件 + 居民互动 + 礼物 + 日记精选）。",
+        "operationId": "get_town_digest_api_v1_town_digest_get",
+        "parameters": [
+          {
+            "name": "hours",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 24,
+              "title": "Hours"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TownDigestOut"
                 }
               }
             }
@@ -3976,6 +4042,29 @@
         ],
         "title": "AppNotificationOut"
       },
+      "AuthMeOut": {
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "title": "User Id"
+          },
+          "role": {
+            "type": "string",
+            "title": "Role"
+          },
+          "auth_method": {
+            "type": "string",
+            "title": "Auth Method"
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id",
+          "role",
+          "auth_method"
+        ],
+        "title": "AuthMeOut"
+      },
       "Body_send_message_api_v1_messages_send_post": {
         "properties": {
           "character_id": {
@@ -4779,6 +4868,11 @@
           "user_id": {
             "type": "string",
             "title": "User Id"
+          },
+          "role": {
+            "type": "string",
+            "title": "Role",
+            "default": "viewer"
           },
           "expires_in": {
             "anyOf": [
@@ -7058,6 +7152,177 @@
         ],
         "title": "TownBulletinRequest",
         "description": "人类远方笔友向小镇广场公告板张贴的话题/消息。"
+      },
+      "TownDigestActiveEventOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          },
+          "scene": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scene"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source",
+            "default": "festival"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "TownDigestActiveEventOut"
+      },
+      "TownDigestHighlightOut": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "character_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Character Id"
+          },
+          "character_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Character Name"
+          },
+          "scene": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scene"
+          },
+          "timestamp": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timestamp"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "title",
+          "summary"
+        ],
+        "title": "TownDigestHighlightOut"
+      },
+      "TownDigestOut": {
+        "properties": {
+          "generated_at": {
+            "type": "string",
+            "title": "Generated At"
+          },
+          "hours": {
+            "type": "integer",
+            "title": "Hours"
+          },
+          "world_time": {
+            "type": "string",
+            "title": "World Time"
+          },
+          "weather": {
+            "type": "string",
+            "title": "Weather"
+          },
+          "day_phase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Day Phase"
+          },
+          "active_events": {
+            "items": {
+              "$ref": "#/components/schemas/TownDigestActiveEventOut"
+            },
+            "type": "array",
+            "title": "Active Events",
+            "default": []
+          },
+          "highlights": {
+            "items": {
+              "$ref": "#/components/schemas/TownDigestHighlightOut"
+            },
+            "type": "array",
+            "title": "Highlights",
+            "default": []
+          },
+          "bulletins_count": {
+            "type": "integer",
+            "title": "Bulletins Count",
+            "default": 0
+          },
+          "recent_interactions_count": {
+            "type": "integer",
+            "title": "Recent Interactions Count",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "generated_at",
+          "hours",
+          "world_time",
+          "weather"
+        ],
+        "title": "TownDigestOut"
       },
       "TownMapOut": {
         "properties": {

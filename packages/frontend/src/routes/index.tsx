@@ -2,7 +2,9 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { motion } from "framer-motion";
 import { Activity, Clock, Map as MapIcon, MessageCircle, Sparkles, Users } from "lucide-react";
 import { GlassCard, ErrorDisplay, StatusBadge, PageHeader, SkeletonList } from "@/components/ui";
+import { TownDigestCard } from "@/components/TownDigestCard";
 import { useHealth, useWorld, useCharacters } from "@/lib/queries";
+import { useAuthStore } from "@/stores/auth";
 
 export const Route = createFileRoute("/")({
   component: HomePage,
@@ -22,6 +24,7 @@ const item = {
 };
 
 function HomePage() {
+  const canAccessDirector = useAuthStore((s) => s.canAccessDirector);
   const health = useHealth();
   const world = useWorld();
   const characters = useCharacters({ active_only: true });
@@ -34,6 +37,9 @@ function HomePage() {
         subtitle="走进一座持续呼吸的虚拟小镇，与有自己生活的居民相遇"
         icon="🌸"
       />
+
+      {/* 今日小镇速报（你离开期间的微事件、互动、礼物与日记） */}
+      <TownDigestCard />
 
       {/* 沉浸式陪伴主入口（Residents / Town View） */}
       <motion.div
@@ -141,14 +147,16 @@ function HomePage() {
               </>
             )}
           </div>
-          <div className="flex items-center gap-3">
-            <Link to="/world" className="text-twilight-400 hover:text-sakura-500">
-              世界动态
-            </Link>
-            <Link to="/admin" className="text-twilight-400 hover:text-sakura-500">
-              导演与运维台
-            </Link>
-          </div>
+          {canAccessDirector && (
+            <div className="flex items-center gap-3">
+              <Link to="/world" className="text-twilight-400 hover:text-sakura-500">
+                世界动态
+              </Link>
+              <Link to="/admin" className="text-twilight-400 hover:text-sakura-500">
+                导演与运维台
+              </Link>
+            </div>
+          )}
         </div>
         {(health.data?.degraded_reasons?.length ?? 0) > 0 && (
           <div className="mt-3 rounded-xl bg-amber-50/80 border border-amber-200/60 px-3 py-2 text-xs text-amber-700">

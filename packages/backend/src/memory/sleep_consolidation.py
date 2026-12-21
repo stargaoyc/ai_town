@@ -119,21 +119,33 @@ class SleepConsolidationService:
         *,
         world_now: datetime,
         window_hours: int = 24,
+        window_seconds: float | None = None,
     ) -> dict[str, Any]:
         """对单个处于睡眠时段的角色执行日终记忆整合与关系印象刷新。"""
         world_date = world_now.date().isoformat()
         if await self._has_daily_slot(character_id, world_date):
             return {"consolidated": False, "reason": "already_consolidated"}
 
-        since = datetime.now(UTC) - timedelta(hours=window_hours)
+        effective_seconds = window_seconds if window_seconds is not None else float(window_hours) * 3600.0
+        now_utc = datetime.now(UTC)
+        since = now_utc - timedelta(seconds=max(effective_seconds, 60.0))
         async with self.session_factory() as session:
             mem_repo = MemoryRepository(session)
-            episodes = await mem_repo.get_by_character_and_time_range(
-                character_id,
-                start_date=since,
-                end_date=datetime.now(UTC),
-                limit=40,
-            )
+            try:
+                episodes = await mem_repo.get_by_character_and_time_range(
+                    character_id,
+                    start_date=since,
+                    end_date=now_utc,
+                    limit=40,
+                    newest_first=True,
+                )
+            except TypeError:
+                episodes = await mem_repo.get_by_character_and_time_range(
+                    character_id,
+                    start_date=since,
+                    end_date=now_utc,
+                    limit=40,
+                )
 
         if len(episodes) < 3:
             return {"consolidated": False, "reason": "insufficient_episodes"}
@@ -221,6 +233,7 @@ class SleepConsolidationService:
         *,
         world_now: datetime,
         schedule_system: Any,
+        window_seconds: float | None = None,
     ) -> dict[str, int]:
         """批量扫描当前处于虚拟睡眠窗口的活跃角色并执行幂等整合。"""
         if not settings.sleep_consolidation_enabled:
@@ -239,7 +252,12 @@ class SleepConsolidationService:
                 continue
             checked += 1
             try:
-                res = await self.consolidate_character(char.id, char.name, world_now=world_now)
+                res = await self.consolidate_character(
+                    char.id,
+                    char.name,
+                    world_now=world_now,
+                    window_seconds=window_seconds,
+                )
                 if res.get("consolidated"):
                     consolidated += 1
                 else:

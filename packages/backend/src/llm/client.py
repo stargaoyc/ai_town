@@ -13,6 +13,7 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, Literal, cast
 
 import httpx
@@ -70,6 +71,7 @@ def _current_cost_scope() -> tuple[str | None, str | None]:
 # 默认全局单价为 agnes-2.0-flash 价格（$0.5/M input, $1.5/M output）
 
 
+@lru_cache(maxsize=16)
 def _parse_model_prices(raw: str) -> dict[str, dict[str, float]]:
     """解析按模型单价表（USD / 1M tokens）；非法 JSON 或结构不符的条目跳过"""
     if not raw:
@@ -260,6 +262,14 @@ class LLMClient:
             return {"plans": [{"title": "去咖啡店坐一会儿", "description": "放松并观察小镇日常", "reason": "保持节奏"}]}
         if "title" in props and "content" in props and "mood" in props:
             return {"title": "平静的一天", "content": "今天在小镇里度过了轻松的时光。", "mood": "calm"}
+        if "delta_a" in props or "delta_b" in props:
+            return {
+                "delta_a": 2,
+                "delta_b": 2,
+                "reason": "轻松愉快的交流",
+                "note_a": "聊得很投机",
+                "note_b": "相处起来很轻松",
+            }
         if "delta" in props:
             return {"delta": 2, "reason": "轻松愉快的交流"}
         out: dict[str, Any] = {}
@@ -549,11 +559,12 @@ class LLMClient:
             await self._record_cost_control_failure(capability="chat")
             from src.observability.metrics import LLM_CALL_TOTAL
 
-            LLM_CALL_TOTAL.labels(model=settings.model_chat, status="failed").inc()
+            failed_model = pool.source(0).model
+            LLM_CALL_TOTAL.labels(model=failed_model, status="failed").inc()
             from src.observability.langfuse_tracing import trace_llm_error
 
             trace_llm_error(
-                model=settings.model_chat,
+                model=failed_model,
                 prompt=prompt,
                 error=e,
                 latency_ms=int((time.perf_counter() - start_perf) * 1000),
@@ -943,6 +954,8 @@ class LLMClient:
             try:
                 (parsed_model, raw_resp, used_model), _src = await invoke_with_fallback(pool, _invoke)
             except RuntimeError as parse_error:
+                if not str(parse_error).startswith("structured_output_parse_failed:"):
+                    raise
                 logger.warning("structured_output_parse_retry", error=str(parse_error))
                 (parsed_model, raw_resp, used_model), _src = await invoke_with_fallback(pool, _invoke)
 
@@ -986,11 +999,12 @@ class LLMClient:
             await self._record_cost_control_failure(capability="chat")
             from src.observability.metrics import LLM_CALL_TOTAL
 
-            LLM_CALL_TOTAL.labels(model=settings.model_chat, status="failed").inc()
+            failed_model = pool.source(0).model
+            LLM_CALL_TOTAL.labels(model=failed_model, status="failed").inc()
             from src.observability.langfuse_tracing import trace_llm_error
 
             trace_llm_error(
-                model=settings.model_chat,
+                model=failed_model,
                 prompt=prompt,
                 error=e,
                 latency_ms=int((time.perf_counter() - start_perf) * 1000),
@@ -1005,6 +1019,9 @@ class LLMClient:
         """多模态结构化输出（文本 + 图像理解）。"""
         blocks: list[Any] = [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
         pydantic_model = self._schema_to_pydantic(schema)
+        if settings.llm_mock_enabled:
+            mock_data = self._mock_structured_payload(schema)
+            return pydantic_model.model_validate(mock_data).model_dump()
         messages = self._build_messages(blocks)
 
         start_perf = time.perf_counter()

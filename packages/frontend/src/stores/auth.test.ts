@@ -22,30 +22,90 @@ describe("useAuthStore", () => {
     expect(useAuthStore.getState().token).toBeNull();
   });
 
-  it("logout 清空凭证并落回未认证", async () => {
+  it("logout 清空凭证并落回未认证与最小权限 viewer", async () => {
     const { useAuthStore } = await import("./auth");
-    useAuthStore.setState({ token: "t", userId: "u", isAuthenticated: true });
+    useAuthStore.setState({
+      token: "t",
+      userId: "u",
+      role: "admin",
+      canAccessDirector: true,
+      isAuthenticated: true,
+    });
     useAuthStore.getState().logout();
     expect(useAuthStore.getState().isAuthenticated).toBe(false);
     expect(useAuthStore.getState().token).toBeNull();
+    expect(useAuthStore.getState().role).toBe("viewer");
+    expect(useAuthStore.getState().canAccessDirector).toBe(false);
     expect(storage.get("token")).toBeUndefined();
+    expect(storage.get("user_role")).toBeUndefined();
   });
 
-  it("login 成功时持久化 token 并置为已认证", async () => {
+  it("login 成功时持久化 token 与 RBAC 角色（admin 解锁导演台，viewer 锁定陪伴模式）", async () => {
     const fetchMock = vi
       .fn()
-      .mockResolvedValue(
-        new Response(JSON.stringify({ token: "jwt-1", user_id: "admin" }), { status: 200 }),
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ token: "jwt-1", user_id: "admin", role: "admin" }), {
+          status: 200,
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ token: "jwt-2", user_id: "resident", role: "viewer" }), {
+          status: 200,
+        }),
       );
     vi.stubGlobal("fetch", fetchMock);
 
     const { useAuthStore } = await import("./auth");
-    const result = await useAuthStore.getState().login("admin", "pw");
+    const adminResult = await useAuthStore.getState().login("admin", "pw");
+    expect(adminResult.success).toBe(true);
+    expect(useAuthStore.getState().role).toBe("admin");
+    expect(useAuthStore.getState().canAccessDirector).toBe(true);
+    expect(storage.get("user_role")).toBe("admin");
 
-    expect(result.success).toBe(true);
-    expect(useAuthStore.getState().isAuthenticated).toBe(true);
-    expect(useAuthStore.getState().token).toBe("jwt-1");
-    expect(storage.get("token")).toBe("jwt-1");
+    const viewerResult = await useAuthStore.getState().login("resident", "pw");
+    expect(viewerResult.success).toBe(true);
+    expect(useAuthStore.getState().role).toBe("viewer");
+    expect(useAuthStore.getState().canAccessDirector).toBe(false);
+    expect(storage.get("user_role")).toBe("viewer");
+  });
+
+  it("syncRole 从 /api/v1/auth/me 同步权威角色并更新导演权限", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ user_id: "ops", role: "operator", auth_method: "jwt" }), {
+        status: 200,
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { useAuthStore } = await import("./auth");
+    useAuthStore.setState({
+      token: "jwt-ops",
+      userId: "ops",
+      role: "viewer",
+      canAccessDirector: false,
+      isAuthenticated: true,
+    });
+
+    await useAuthStore.getState().syncRole();
+    expect(useAuthStore.getState().role).toBe("operator");
+    expect(useAuthStore.getState().canAccessDirector).toBe(true);
+    expect(storage.get("user_role")).toBe("operator");
+  });
+
+  it("isDirectorRoute 严格区分导演运维路由与普通陪伴路由", async () => {
+    const { isDirectorRoute } = await import("./viewMode");
+    expect(isDirectorRoute("/admin")).toBe(true);
+    expect(isDirectorRoute("/settings")).toBe(true);
+    expect(isDirectorRoute("/world")).toBe(true);
+    expect(isDirectorRoute("/monitoring")).toBe(true);
+    expect(isDirectorRoute("/memories")).toBe(true);
+
+    expect(isDirectorRoute("/")).toBe(false);
+    expect(isDirectorRoute("/map")).toBe(false);
+    expect(isDirectorRoute("/characters")).toBe(false);
+    expect(isDirectorRoute("/characters/123")).toBe(false);
+    expect(isDirectorRoute("/chat/123")).toBe(false);
+    expect(isDirectorRoute("/notifications")).toBe(false);
   });
 
   it("login 失败（非 2xx）返回错误且不写入凭证", async () => {

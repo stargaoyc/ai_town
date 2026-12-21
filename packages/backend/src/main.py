@@ -47,6 +47,7 @@ from src.core import WorldEngine
 
 # 后台任务统一经 BackgroundTaskRegistry 管理（spawn 注册 + shutdown 统一取消）
 from src.core.background import spawn_background
+from src.core.character import CharacterTickEngine
 from src.core.outbox_relay import OutboxRelay
 from src.cost_control.budget_manager import set_budget_manager
 from src.cost_control.circuit_breaker import set_circuit_breaker
@@ -86,15 +87,6 @@ from src.scheduler.loops import (
 )
 from src.security.rate_limiter import RateLimiter
 from src.security.startup_checks import check_cors_origins, check_default_secrets
-
-# 尝试导入 CharacterTickEngine（可能尚未创建）
-try:
-    from src.core.character import CharacterTickEngine
-
-    CHARACTER_ENGINE_AVAILABLE = True
-except ImportError:
-    CharacterTickEngine = None  # type: ignore
-    CHARACTER_ENGINE_AVAILABLE = False
 
 logger = get_logger(__name__)
 
@@ -341,20 +333,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             raise
 
         # 启动 Character Tick Engine 与后台仿真/维护循环
-        if CHARACTER_ENGINE_AVAILABLE and CharacterTickEngine is not None:
-            try:
-                character_engine = CharacterTickEngine(
-                    redis=redis,
-                    registry=registry,
-                    llm=llm,
-                    prompts=prompts,
-                )
-                spawn_background(character_tick_loop(), name="character_tick_loop")
-                runtime.set_character_engine(character_engine)
-                logger.info("character_engine_started")
-            except Exception as e:
-                logger.error("character_engine_start_failed", error=str(e), exc_info=True)
-                runtime.set_character_engine(None)
+        try:
+            character_engine = CharacterTickEngine(
+                redis=redis,
+                registry=registry,
+                llm=llm,
+                prompts=prompts,
+            )
+            spawn_background(character_tick_loop(), name="character_tick_loop")
+            runtime.set_character_engine(character_engine)
+            logger.info("character_engine_started")
+        except Exception as e:
+            logger.error("character_engine_start_failed", error=str(e), exc_info=True)
+            runtime.set_character_engine(None)
 
         spawn_background(diary_scheduler_loop(), name="diary_scheduler_loop")
         spawn_background(daily_plan_loop(), name="daily_plan_loop")
@@ -443,11 +434,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await world_engine.stop()
         logger.info("world_engine_stopped")
 
-    # 关闭 LLM HTTP 客户端（close 存在但此前未接入 shutdown，连接靠进程退出回收）
+    # 关闭 LLM 与 TTS 共享 HTTP 客户端
     llm_client = runtime.get_llm()
     if llm_client is not None:
         await llm_client.close()
         logger.info("llm_client_closed")
+
+    from src.voice import close_tts_client
+
+    await close_tts_client()
 
     # 释放数据库连接池（进程退出兜底之外的显式回收）
     await db.engine.dispose()
