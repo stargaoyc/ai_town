@@ -106,7 +106,15 @@ class CharacterFactLedger:
             if obj.get("subject_key") == norm_key and obj.get("invalidated_at") is None:
                 if str(obj.get("content") or "") == new_fact.content:
                     # 相同内容幂等返回，不产生冗余历史版本
-                    return CharacterFact(**{k: obj.get(k) for k in CharacterFact.__dataclass_fields__})
+                    return CharacterFact(
+                        id=str(obj.get("id") or fid_str),
+                        subject_key=str(obj.get("subject_key") or norm_key),
+                        content=str(obj.get("content") or new_fact.content),
+                        valid_from=str(obj.get("valid_from") or now_iso),
+                        invalidated_at=str(obj["invalidated_at"]) if obj.get("invalidated_at") is not None else None,
+                        superseded_by=str(obj["superseded_by"]) if obj.get("superseded_by") is not None else None,
+                        trust_level=str(obj.get("trust_level") or trust_level),
+                    )
                 obj["invalidated_at"] = now_iso
                 obj["superseded_by"] = new_id
                 updates[fid_str] = json.dumps(obj, ensure_ascii=False)
