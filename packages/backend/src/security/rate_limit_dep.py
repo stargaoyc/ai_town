@@ -3,9 +3,12 @@
 from collections.abc import Callable, Coroutine
 from typing import Any
 
-from fastapi import Request
+from fastapi import HTTPException, Request
+from structlog import get_logger
 
 from src.runtime import get_rate_limiter
+
+logger = get_logger(__name__)
 
 
 def rate_limit(
@@ -29,8 +32,6 @@ def rate_limit(
         limiter = get_rate_limiter()
         if not limiter:
             if fail_closed:
-                from fastapi import HTTPException
-
                 raise HTTPException(status_code=503, detail="Rate limiter unavailable")
             return  # 限流器不可用时放行（fail-open）
 
@@ -49,7 +50,13 @@ def rate_limit(
             user_id = client_ip
 
         key = f"{key_prefix}:{user_id}"
-        allowed = await limiter.check(key, max_requests, window_seconds)
+        try:
+            allowed = await limiter.check(key, max_requests, window_seconds)
+        except Exception as exc:
+            logger.warning("rate_limit_check_failed", key=key, fail_closed=fail_closed, error=str(exc))
+            if fail_closed:
+                raise HTTPException(status_code=503, detail="Rate limiter unavailable") from None
+            return
         if not allowed:
             raise HTTPException(
                 status_code=429,

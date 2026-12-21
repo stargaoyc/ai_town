@@ -42,6 +42,7 @@ from src.memory.episode_service import EpisodeService
 from src.runtime import get_llm, get_prompts, get_redis, get_scene_loader
 from src.schemas.api_out import (
     GiftDropOut,
+    RecommendedCharactersOut,
     SceneOut,
     ScenesListOut,
     TownBulletinCreatedOut,
@@ -656,7 +657,7 @@ async def drop_gift_to_character(
                 }
             )
 
-        # PG 事务提交成功后再刷新 Redis 热缓存（避免提交失败产生幽灵缓存）
+        # PG 事务提交成功后再刷新 Redis 热缓存，并立即唤醒角色响应远方礼物
         if redis is not None and cache_payload:
             try:
                 if lock_token is not None:
@@ -667,6 +668,9 @@ async def drop_gift_to_character(
                     await request_character_repair(redis, cid)
             except Exception:
                 await request_character_repair(redis, cid)
+            from src.core.wakeup import trigger_immediate_wakeup
+
+            await trigger_immediate_wakeup(redis, cid)
     finally:
         if redis is not None and lock_token is not None:
             try:
@@ -885,3 +889,106 @@ async def get_town_digest(hours: int = 24) -> dict[str, Any]:
         "bulletins_count": len(bulletins),
         "recent_interactions_count": recent_interactions_count,
     }
+
+
+@router.get("/recommended-characters", response_model=RecommendedCharactersOut)
+async def get_recommended_characters(
+    user: CurrentUser,
+    limit: int = 4,
+) -> dict[str, Any]:
+    """首页「今日初见推荐」：按未结识优先 + 性格/职业互补，精选 3-4 位居民降低 24 人冷启动门槛。"""
+    from src.db.models import Conversation
+
+    limit = min(max(limit, 1), 8)
+    user_id = str(user["user_id"])
+    scene_loader = get_scene_loader()
+
+    async with db.session() as session:
+        rows = list(
+            (
+                await session.execute(
+                    select(Character, CharacterState)
+                    .join(CharacterState, Character.id == CharacterState.character_id)
+                    .where(Character.is_active.is_(True))
+                )
+            ).all()
+        )
+        chatted_rows = (
+            await session.execute(select(Conversation.character_id).where(Conversation.user_id == user_id))
+        ).all()
+        chatted_ids = {row[0] for row in chatted_rows}
+
+    # 按「尚未聊过优先 + 职业/外向内向均衡 + 当前活跃场景」打分挑选互补组合
+    scored: list[tuple[int, str, Character, CharacterState]] = []
+    for char, st in rows:
+        traits = char.traits if isinstance(char.traits, dict) else {}
+        mbti = str(traits.get("mbti") or "")
+        score = 0
+        if char.id not in chatted_ids:
+            score += 40
+        if st.location and st.location != "home":
+            score += 15
+        if st.mood in ("happy", "excited", "calm"):
+            score += 10
+        scored.append((score, mbti[:1] or "X", char, st))
+    scored.sort(key=lambda t: (-t[0], t[2].name))
+
+    picked: list[tuple[Character, CharacterState]] = []
+    used_occupations: set[str] = set()
+    used_mbti_e_i: dict[str, int] = {"E": 0, "I": 0}
+    for _score, ei, char, st in scored:
+        if len(picked) >= limit:
+            break
+        occ = str(char.occupation or "")
+        if occ and occ in used_occupations and len(scored) > limit:
+            continue
+        if ei in ("E", "I") and used_mbti_e_i[ei] >= max(2, (limit + 1) // 2) and len(scored) > limit:
+            continue
+        picked.append((char, st))
+        if occ:
+            used_occupations.add(occ)
+        if ei in ("E", "I"):
+            used_mbti_e_i[ei] += 1
+
+    # 数量不足时回填
+    picked_ids = {c.id for c, _s in picked}
+    for _score, _ei, char, st in scored:
+        if len(picked) >= limit:
+            break
+        if char.id not in picked_ids:
+            picked.append((char, st))
+            picked_ids.add(char.id)
+
+    items: list[dict[str, Any]] = []
+    for char, st in picked:
+        traits = char.traits if isinstance(char.traits, dict) else {}
+        raw_p = traits.get("personality", [])
+        personality = [str(p) for p in raw_p[:3]] if isinstance(raw_p, list) else []
+        theme_color = str(traits.get("favorite_color") or "sakura_pink")
+        loc_id = str(st.location or "plaza")
+        scene_obj = scene_loader.get_scene(loc_id) if scene_loader is not None else None
+        loc_name = scene_obj.name if scene_obj is not None else loc_id
+        has_chatted = char.id in chatted_ids
+        if not has_chatted and loc_id != "home":
+            reason = f"此刻正在{loc_name}，适合开启第一段对话"
+        elif not has_chatted:
+            reason = f"{' · '.join(personality[:2]) or '性格独特'}，还没和 TA 打过招呼"
+        else:
+            reason = f"老朋友了，此刻在{loc_name}等你来聊"
+        items.append(
+            {
+                "id": str(char.id),
+                "name": char.name,
+                "age": char.age,
+                "occupation": char.occupation,
+                "location": loc_id,
+                "location_name": loc_name,
+                "mood": str(st.mood or "calm"),
+                "personality": personality,
+                "theme_color": theme_color,
+                "avatar_url": char.avatar_url,
+                "reason": reason,
+                "has_chatted": has_chatted,
+            }
+        )
+    return {"data": items, "total": len(items)}

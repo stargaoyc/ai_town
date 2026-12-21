@@ -16,6 +16,7 @@ export const queryKeys = {
   townMap: ["townMap"] as const,
   townReplay: (hours: number) => ["townReplay", hours] as const,
   townDigest: (hours: number) => ["townDigest", hours] as const,
+  recommendedCharacters: (limit: number) => ["recommendedCharacters", limit] as const,
   townBulletin: ["townBulletin"] as const,
   voiceStatus: ["voiceStatus"] as const,
   adminStatus: ["adminStatus"] as const,
@@ -145,6 +146,12 @@ export function useTownDigest(hours = 24) {
     queryKey: queryKeys.townDigest(hours),
     queryFn: () => api.getTownDigest(hours),
     refetchInterval: 60000, // 首页今日速报低频刷新，零 LLM 成本
+  });
+}
+export function useRecommendedCharacters(limit = 4) {
+  return useQuery({
+    queryKey: queryKeys.recommendedCharacters(limit),
+    queryFn: () => api.getRecommendedCharacters(limit),
   });
 }
 export function useMoveCharacter() {

@@ -22,6 +22,7 @@ import {
   ErrorDisplay,
   StatusBadge,
 } from "@/components/ui";
+import { ObservabilityHubNav } from "@/components/monitoring/EmergencePanel";
 
 export const Route = createFileRoute("/metrics")({
   component: MetricsPage,
@@ -153,6 +154,8 @@ function MetricsPage() {
         backTo="/admin"
         backLabel="返回管理"
       />
+
+      <ObservabilityHubNav active="/metrics" />
 
       {/* 最后更新时间 */}
       <GlassCard hover={false}>

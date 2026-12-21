@@ -58,12 +58,14 @@ async def drop_old_partitions(session: AsyncSession) -> tuple[int, int]:
         (删除的分区数, 默认分区删除的行数)
     """
     now = datetime.now(UTC)
-    ar_cutoff_month, _ = _retention_boundary(now, settings.action_records_retention_months)
-    csh_cutoff_month, csh_cutoff_dt = _retention_boundary(now, settings.state_history_retention_months)
-    cutoff_months = {
-        "action_records": ar_cutoff_month,
-        "character_state_history": csh_cutoff_month,
-    }
+    cutoff_months: dict[str, str] = {}
+    if settings.action_records_retention_months > 0:
+        ar_cutoff_month, _ = _retention_boundary(now, settings.action_records_retention_months)
+        cutoff_months["action_records"] = ar_cutoff_month
+    csh_cutoff_dt: datetime | None = None
+    if settings.state_history_retention_months > 0:
+        csh_cutoff_month, csh_cutoff_dt = _retention_boundary(now, settings.state_history_retention_months)
+        cutoff_months["character_state_history"] = csh_cutoff_month
 
     dropped = 0
     for parent, cutoff in cutoff_months.items():
@@ -92,14 +94,16 @@ async def drop_old_partitions(session: AsyncSession) -> tuple[int, int]:
             )
             dropped += 1
 
-    result = cast(
-        "CursorResult[Any]",
-        await session.execute(
-            text("DELETE FROM character_state_history_default WHERE recorded_at < :cutoff"),
-            {"cutoff": csh_cutoff_dt},
-        ),
-    )
-    deleted_default_rows = int(result.rowcount or 0)
+    deleted_default_rows = 0
+    if csh_cutoff_dt is not None:
+        result = cast(
+            "CursorResult[Any]",
+            await session.execute(
+                text("DELETE FROM character_state_history_default WHERE recorded_at < :cutoff"),
+                {"cutoff": csh_cutoff_dt},
+            ),
+        )
+        deleted_default_rows = int(result.rowcount or 0)
 
     if dropped or deleted_default_rows:
         logger.info(

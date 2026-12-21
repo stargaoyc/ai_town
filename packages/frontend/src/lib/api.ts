@@ -21,6 +21,7 @@ import type {
   PersonMemoryEntry,
   PersonMemoryFactEntry,
   PlanEntry,
+  RecommendedCharacterEntry,
   ReflectionEntry,
   RelationEntry,
   Scene,
@@ -454,8 +455,12 @@ export const api = {
     return res.text();
   },
 
-  // ===== 今日小镇速报 =====
+  // ===== 今日小镇速报与初见推荐 =====
   getTownDigest: (hours = 24) => request<TownDigestData>(`/town/digest?hours=${hours}`),
+  getRecommendedCharacters: (limit = 4) =>
+    request<{ data: RecommendedCharacterEntry[]; total: number }>(
+      `/town/recommended-characters?limit=${limit}`,
+    ),
 
   // ===== 语音合成（可插拔 TTS）=====
   getVoiceStatus: () => request<VoiceStatus>("/voice/status"),
@@ -518,5 +523,6 @@ export type {
   SharePreferences,
   TownBulletinEntry,
   TownDigestData,
+  RecommendedCharacterEntry,
   GiftDropResult,
 } from "./api-types";

@@ -115,6 +115,7 @@ TOOL_REGISTRY: dict[str, dict[str, Any]] = {
         "llm_params": {"target_id": "目标角色 ID", "item_id": "礼物 ID"},
         "required_params": ["target_id", "item_id"],
         "injected_params": {
+            "character_id": "_character_id",
             "current_relation_strength": "_relation_strength_with_target",
             "current_inventory": "inventory",
         },
@@ -126,6 +127,7 @@ TOOL_REGISTRY: dict[str, dict[str, Any]] = {
         "llm_params": {"target_id": "目标角色 ID", "scene_id": "约会场景 ID"},
         "required_params": ["target_id", "scene_id"],
         "injected_params": {
+            "character_id": "_character_id",
             "current_relation_strength": "_relation_strength_with_target",
             "current_mood": "mood",
         },
@@ -136,7 +138,10 @@ TOOL_REGISTRY: dict[str, dict[str, Any]] = {
         "description": "解决与另一角色的冲突（argument/misunderstanding/betrayal）",
         "llm_params": {"target_id": "目标角色 ID", "conflict_type": "冲突类型"},
         "required_params": ["target_id", "conflict_type"],
-        "injected_params": {"current_relation_strength": "_relation_strength_with_target"},
+        "injected_params": {
+            "character_id": "_character_id",
+            "current_relation_strength": "_relation_strength_with_target",
+        },
         "param_specs": {"conflict_type": {"enum": ["argument", "misunderstanding", "betrayal"]}},
         "state_mutating": True,
     },
@@ -257,16 +262,17 @@ async def get_enabled_tools() -> set[str]:
 
     r = _get_redis()
     all_tools = set(TOOL_REGISTRY.keys())
+    # 默认仅启用通用工具；media.* 依赖专用绘图/视频模型，未配置 media_tools_enabled 时不占决策 Token
+    default_tools = {t for t in all_tools if settings.media_tools_enabled or not t.startswith("media.")}
     if r is None:
-        return all_tools
+        return default_tools
     try:
         raw = await r.hgetall(TOOLS_ENABLED_KEY)
         if not raw:
-            enabled = frozenset(all_tools)
+            enabled = frozenset(default_tools)
         else:
-            # 默认全量启用，仅按 Redis 中显式记录的 false/0/no 禁用，
-            # 避免管理员禁用单个命名空间时未写入键的其余工具被误判为禁用
-            result: set[str] = set(all_tools)
+            # 以 default_tools 为基线，Redis 显式 true/1/yes 可开启 media.*，false/0/no 禁用对应工具
+            result: set[str] = set(default_tools)
             for name, enabled_flag in raw.items():
                 name_str = name.decode("utf-8") if isinstance(name, (bytes, bytearray)) else str(name)
                 if name_str not in all_tools:
@@ -274,14 +280,17 @@ async def get_enabled_tools() -> set[str]:
                 enabled_str = (
                     enabled_flag.decode("utf-8") if isinstance(enabled_flag, (bytes, bytearray)) else str(enabled_flag)
                 )
-                if enabled_str.strip().lower() in ("false", "0", "no"):
+                norm = enabled_str.strip().lower()
+                if norm in ("false", "0", "no"):
                     result.discard(name_str)
+                elif norm in ("true", "1", "yes"):
+                    result.add(name_str)
             enabled = frozenset(result)
         _enabled_cache = (now, enabled)
         return set(enabled)
     except Exception:
         logger.warning("tools_enabled_read_failed", exc_info=True)
-        return all_tools
+        return default_tools
 
 
 async def is_tool_enabled(tool_full_name: str) -> bool:

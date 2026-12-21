@@ -274,6 +274,13 @@ class Settings(BaseSettings):
     # 无响应）若任其执行会占死角色 Tick 的信号量槽位与分布式锁；工具均为本地
     # async 函数，正常耗时远低于此值，视频生成已在调用方改为后台任务异步受理
     tool_timeout_seconds: float = 60.0
+    # 创意媒体工具（draw_image / generate_video）默认关闭，避免通用 OpenAI/Ollama 部署浪费决策 Token；
+    # 配置专用绘图/视频模型或在管理后台显式开启后自动注入决策工具列表
+    media_tools_enabled: bool = False
+    # 事件驱动精确唤醒调度（Redis ZSet 到期队列，减少未到期角色空转读写）
+    event_driven_wakeup_enabled: bool = True
+    # 开放互操作 A2A Agent Card 端点开关（默认开启，纯自托管可关闭）
+    a2a_enabled: bool = True
 
     # 主动分享配置
     share_cooldown_seconds: int = 1800  # 分享冷却时间（秒），同一角色两次分享的最小间隔

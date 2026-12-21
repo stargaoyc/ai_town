@@ -120,6 +120,7 @@ async def seed_initial_lore(
                 materialized=False,
                 importance=max(1, min(10, int(item.get("importance", 6)))),
                 timestamp=now_utc - timedelta(hours=hours_ago),
+                created_at=now_utc,
                 action_id="seed_lore",
                 location=str(item.get("location") or "plaza"),
                 related_characters=related_ids,

@@ -1367,7 +1367,7 @@
           "characters"
         ],
         "summary": "List Characters",
-        "description": "获取角色列表\n\nArgs:\n    limit: 返回数量限制（默认 20）\n    active_only: 是否只返回活跃角色（默认 False）\n\nReturns:\n    角色列表",
+        "description": "获取角色列表\n\nArgs:\n    limit: 返回数量限制（默认 20，最大 200）\n    active_only: 是否只返回活跃角色（默认 False）\n\nReturns:\n    角色列表",
         "operationId": "list_characters_api_v1_characters_get",
         "parameters": [
           {
@@ -1908,7 +1908,7 @@
           "characters"
         ],
         "summary": "Get Character State History",
-        "description": "获取角色状态历史记录（用于状态图表）\n\nArgs:\n    character_id: 角色 ID\n    limit: 返回记录数（默认 50）\n\nReturns:\n    状态历史列表（按时间正序，便于前端绘制曲线）",
+        "description": "获取角色状态历史记录（用于状态图表）\n\nArgs:\n    character_id: 角色 ID\n    limit: 返回记录数（默认 50，最大 500）\n\nReturns:\n    状态历史列表（按时间正序，便于前端绘制曲线）",
         "operationId": "get_character_state_history_api_v1_characters__character_id__state_history_get",
         "parameters": [
           {
@@ -2526,6 +2526,50 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TownDigestOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/town/recommended-characters": {
+      "get": {
+        "tags": [
+          "town"
+        ],
+        "summary": "Get Recommended Characters",
+        "description": "首页「今日初见推荐」：按未结识优先 + 性格/职业互补，精选 3-4 位居民降低 24 人冷启动门槛。",
+        "operationId": "get_recommended_characters_api_v1_town_recommended_characters_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 4,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecommendedCharactersOut"
                 }
               }
             }
@@ -6030,6 +6074,116 @@
           "total"
         ],
         "title": "PlansOut"
+      },
+      "RecommendedCharacterOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "age": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Age"
+          },
+          "occupation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Occupation"
+          },
+          "location": {
+            "type": "string",
+            "title": "Location",
+            "default": "plaza"
+          },
+          "location_name": {
+            "type": "string",
+            "title": "Location Name",
+            "default": "中央广场"
+          },
+          "mood": {
+            "type": "string",
+            "title": "Mood",
+            "default": "calm"
+          },
+          "personality": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Personality",
+            "default": []
+          },
+          "theme_color": {
+            "type": "string",
+            "title": "Theme Color",
+            "default": "sakura_pink"
+          },
+          "avatar_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar Url"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "default": ""
+          },
+          "has_chatted": {
+            "type": "boolean",
+            "title": "Has Chatted",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "RecommendedCharacterOut"
+      },
+      "RecommendedCharactersOut": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/RecommendedCharacterOut"
+            },
+            "type": "array",
+            "title": "Data"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "total"
+        ],
+        "title": "RecommendedCharactersOut"
       },
       "ReflectionOut": {
         "properties": {

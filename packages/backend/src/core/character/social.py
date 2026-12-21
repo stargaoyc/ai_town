@@ -656,7 +656,10 @@ class SocialMixin:
                 location=location,
                 narrative=narrative,
                 redis=self.redis,
+                defer_redis=True,
             )
+        # PG 事务提交后再刷新 Redis 关系缓存，杜绝回滚幽灵缓存
+        await service.flush_pending_redis(self.redis)
 
         logger.info(
             "group_activity_completed",

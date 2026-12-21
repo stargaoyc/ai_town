@@ -611,7 +611,7 @@ export interface paths {
          * @description 获取角色列表
          *
          *     Args:
-         *         limit: 返回数量限制（默认 20）
+         *         limit: 返回数量限制（默认 20，最大 200）
          *         active_only: 是否只返回活跃角色（默认 False）
          *
          *     Returns:
@@ -873,7 +873,7 @@ export interface paths {
          *
          *     Args:
          *         character_id: 角色 ID
-         *         limit: 返回记录数（默认 50）
+         *         limit: 返回记录数（默认 50，最大 500）
          *
          *     Returns:
          *         状态历史列表（按时间正序，便于前端绘制曲线）
@@ -1181,6 +1181,26 @@ export interface paths {
          * @description 今日小镇速报（「你离开期间」摘要：天气与活跃事件 + 居民互动 + 礼物 + 日记精选）。
          */
         get: operations["get_town_digest_api_v1_town_digest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/town/recommended-characters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Recommended Characters
+         * @description 首页「今日初见推荐」：按未结识优先 + 性格/职业互补，精选 3-4 位居民降低 24 人冷启动门槛。
+         */
+        get: operations["get_recommended_characters_api_v1_town_recommended_characters_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2618,6 +2638,61 @@ export interface components {
         PlansOut: {
             /** Data */
             data: components["schemas"]["PlanOut"][];
+            /** Total */
+            total: number;
+        };
+        /** RecommendedCharacterOut */
+        RecommendedCharacterOut: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Age */
+            age?: number | null;
+            /** Occupation */
+            occupation?: string | null;
+            /**
+             * Location
+             * @default plaza
+             */
+            location: string;
+            /**
+             * Location Name
+             * @default 中央广场
+             */
+            location_name: string;
+            /**
+             * Mood
+             * @default calm
+             */
+            mood: string;
+            /**
+             * Personality
+             * @default []
+             */
+            personality: string[];
+            /**
+             * Theme Color
+             * @default sakura_pink
+             */
+            theme_color: string;
+            /** Avatar Url */
+            avatar_url?: string | null;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /**
+             * Has Chatted
+             * @default false
+             */
+            has_chatted: boolean;
+        };
+        /** RecommendedCharactersOut */
+        RecommendedCharactersOut: {
+            /** Data */
+            data: components["schemas"]["RecommendedCharacterOut"][];
             /** Total */
             total: number;
         };
@@ -4803,6 +4878,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TownDigestOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_recommended_characters_api_v1_town_recommended_characters_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecommendedCharactersOut"];
                 };
             };
             /** @description Validation Error */

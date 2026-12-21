@@ -13,6 +13,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from structlog import get_logger
 
@@ -35,6 +36,7 @@ class GroupActivityService:
     def __init__(self, session: AsyncSession, episode_service: EpisodeService):
         self.session = session
         self.episode_service = episode_service
+        self._pending_redis_updates: list[tuple[str, dict[str, str], int]] = []
 
     async def persist(
         self,
@@ -45,6 +47,7 @@ class GroupActivityService:
         narrative: str,
         importance: int = 6,
         redis: Any | None = None,
+        defer_redis: bool = False,
     ) -> int:
         """为每个参与者写共同经历记忆并两两加固关系
 
@@ -52,10 +55,13 @@ class GroupActivityService:
             participants: [{"id": "<UUID 字符串>", "name": "<名字>"}, ...]（含发起者）
             narrative: 集体活动叙事（LLM 生成或模板回退）
             redis: 传入时启用每对每日加成限额
+            defer_redis: 为 True 时仅暂存 Redis 关系缓存更新，待外层 PG 事务提交后调用
+                `flush_pending_redis(redis)` 统一刷新，杜绝回滚产生幽灵缓存。
 
         Returns:
             写入的记忆条数（参与者数；个别被去重跳过时更少）
         """
+        self._pending_redis_updates = []
         written = 0
         for participant in participants:
             pid = UUID(participant["id"])
@@ -78,7 +84,7 @@ class GroupActivityService:
             if episode is not None:
                 written += 1
 
-        await self._boost_relations(participants, redis=redis)
+        await self._boost_relations(participants, redis=redis, defer_redis=defer_redis)
         # 不在此处 commit：调用方持有会话生命周期
         # （引擎经 db.session 退出自动提交；测试用回滚隔离）
         logger.info(
@@ -89,8 +95,30 @@ class GroupActivityService:
         )
         return written
 
-    async def _boost_relations(self, participants: list[dict[str, Any]], redis: Any | None = None) -> None:
-        """两两关系 +2（上限 100），同步关系等级并在提供 Redis 时刷新缓存。"""
+    async def flush_pending_redis(self, redis: Any | None) -> int:
+        """在 PG 主事务提交成功后统一刷新暂存的 Redis 关系缓存，防止回滚幽灵写入。"""
+        pending = list(self._pending_redis_updates)
+        self._pending_redis_updates.clear()
+        if redis is None or not pending:
+            return 0
+        flushed = 0
+        for rel_key, mapping, ttl in pending:
+            try:
+                await redis.hset(rel_key, mapping=mapping)
+                await redis.expire(rel_key, ttl)
+                flushed += 1
+            except Exception as exc:
+                logger.warning("group_activity_redis_cache_flush_failed", key=rel_key, error=str(exc))
+        return flushed
+
+    async def _boost_relations(
+        self,
+        participants: list[dict[str, Any]],
+        redis: Any | None = None,
+        *,
+        defer_redis: bool = False,
+    ) -> None:
+        """两两关系 +2（上限 100），原子 upsert 同步关系等级并按提交顺序刷新缓存。"""
         ids = [p["id"] for p in participants]
         now = datetime.now(UTC)
         for i in range(len(ids)):
@@ -100,23 +128,40 @@ class GroupActivityService:
                     if redis is not None and not await self._acquire_pair_boost_budget(redis, src, dst):
                         logger.debug("group_activity_pair_boost_capped", src=str(src), dst=str(dst))
                         continue
-                    existing = await self.session.scalar(
-                        select(Relation.strength).where(Relation.character_id == src, Relation.target_id == dst)
-                    )
-                    if existing is None:
+                    row = (
+                        await self.session.execute(
+                            select(Relation.strength, Relation.notes).where(
+                                Relation.character_id == src, Relation.target_id == dst
+                            )
+                        )
+                    ).first()
+                    existing_notes = ""
+                    if row is None:
                         new_strength = min(100, 20 + _RELATION_BOOST)
                         new_type = self._tier_for_strength(new_strength)
-                        self.session.add(
-                            Relation(
+                        upsert = (
+                            pg_insert(Relation)
+                            .values(
                                 character_id=src,
                                 target_id=dst,
                                 strength=new_strength,
                                 relationship_type=new_type,
                                 last_interaction_at=now,
                             )
+                            .on_conflict_do_update(
+                                index_elements=[Relation.character_id, Relation.target_id],
+                                set_={
+                                    "strength": new_strength,
+                                    "relationship_type": new_type,
+                                    "last_interaction_at": now,
+                                },
+                            )
                         )
+                        await self.session.execute(upsert)
                     else:
-                        new_strength = min(100, int(existing) + _RELATION_BOOST)
+                        existing_strength = int(row[0])
+                        existing_notes = str(row[1] or "")
+                        new_strength = min(100, existing_strength + _RELATION_BOOST)
                         new_type = self._tier_for_strength(new_strength)
                         stmt = (
                             update(Relation)
@@ -130,15 +175,19 @@ class GroupActivityService:
                         await self.session.execute(stmt)
                     if redis is not None:
                         rel_key = RelationGraph.RELATION_KEY.format(character_id=src, target_id=dst)
-                        await redis.hset(
-                            rel_key,
-                            mapping={
-                                "relationship_type": new_type,
-                                "strength": str(new_strength),
-                                "last_interaction_at": now.isoformat(),
-                            },
-                        )
-                        await redis.expire(rel_key, RelationGraph.RELATION_CACHE_TTL_SECONDS)
+                        mapping = {
+                            "relationship_type": new_type,
+                            "strength": str(new_strength),
+                            "notes": existing_notes,
+                            "last_interaction_at": now.isoformat(),
+                        }
+                        if defer_redis:
+                            self._pending_redis_updates.append(
+                                (rel_key, mapping, RelationGraph.RELATION_CACHE_TTL_SECONDS)
+                            )
+                        else:
+                            await redis.hset(rel_key, mapping=mapping)
+                            await redis.expire(rel_key, RelationGraph.RELATION_CACHE_TTL_SECONDS)
 
     @staticmethod
     def _tier_for_strength(strength: int) -> str:

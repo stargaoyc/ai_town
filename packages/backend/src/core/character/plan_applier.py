@@ -97,6 +97,8 @@ class PlanChangeApplier:
         plan_repo: PlanRepository,
         character_id: UUID,
         changes: list[dict[str, Any]],
+        *,
+        completed_out: list[tuple[UUID, str]] | None = None,
     ) -> None:
         """将 LLM 决策的 planChanges 应用到 plans 表
 
@@ -145,6 +147,8 @@ class PlanChangeApplier:
             applied = await plan_repo.update_plan_scoped(plan_id, character_id, **updates)
             if not applied:
                 logger.warning("plan_change_target_not_found", plan_id=str(plan_id), character_id=str(character_id))
+            elif completed_out is not None and updates.get("status") == "completed":
+                completed_out.append((plan_id, str(updates.get("title") or "")))
 
     @staticmethod
     def normalize_creates(changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -254,6 +258,8 @@ class PlanChangeApplier:
         character_id: UUID,
         changes: list[dict[str, Any]],
         world_time: datetime | None = None,
+        *,
+        created_out: list[Any] | None = None,
     ) -> int:
         """将 LLM 决策的新建计划落库；创建前按标题重叠度与 deadline 时间窗去重（含同批次内去重）。"""
         created = 0
@@ -267,6 +273,8 @@ class PlanChangeApplier:
                 )
                 continue
             created_plan = await plan_repo.create_plan(character_id, **fields)
+            if created_out is not None and created_plan is not None:
+                created_out.append(created_plan)
             seen_plans.append(
                 created_plan
                 if created_plan is not None and hasattr(created_plan, "title")
@@ -315,6 +323,8 @@ class PlanChangeApplier:
         decision: DecisionResult,
         location: str | None,
         world_time: datetime,
+        *,
+        completed_out: list[tuple[UUID, str]] | None = None,
     ) -> int:
         """Action 执行后按行动证据启发式完成匹配的事件型短期/当日计划。"""
         if not settings.plan_auto_complete_enabled:
@@ -341,6 +351,8 @@ class PlanChangeApplier:
                 overlap = max(overlap, reason_overlap)
             if overlap >= settings.plan_auto_complete_overlap:
                 await plan_repo.update_plan_scoped(plan.id, character_id, status="completed", progress=100)
+                if completed_out is not None:
+                    completed_out.append((plan.id, plan.title))
                 completed += 1
                 logger.info(
                     "plan_auto_completed",

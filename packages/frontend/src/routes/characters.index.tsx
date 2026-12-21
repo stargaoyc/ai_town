@@ -11,6 +11,7 @@ import {
   GlassCard,
   AnimeButton,
 } from "@/components/ui";
+import { CharacterAvatar } from "@/components/CharacterAvatar";
 import { useCharacters, useDeleteCharacter } from "@/lib/queries";
 import { useAuthStore } from "@/stores/auth";
 
@@ -33,6 +34,7 @@ const cardItem = {
 
 function CharactersListPage() {
   const role = useAuthStore((s) => s.role);
+  const canAccessDirector = useAuthStore((s) => s.canAccessDirector);
   const canDeleteCharacter = role === "admin";
   const { data, isLoading, error } = useCharacters();
   const deleteCharacter = useDeleteCharacter();
@@ -55,7 +57,31 @@ function CharactersListPage() {
 
   return (
     <div className="space-y-6 animate-fade-in-up">
-      <PageHeader title="角色列表" subtitle="小镇中的所有角色" icon="👥" />
+      <div className="flex items-start justify-between flex-wrap gap-3">
+        <PageHeader title="角色列表" subtitle="小镇中的所有角色" icon="👥" />
+        {canAccessDirector && (
+          <div className="flex items-center gap-2 pt-1">
+            <Link
+              to="/import"
+              className="px-3 py-1.5 rounded-xl bg-white/65 border border-sakura-200/60 text-xs font-medium text-twilight-600 hover:bg-sakura-50 hover:text-sakura-600 transition-colors"
+            >
+              📥 导入角色卡
+            </Link>
+            <Link
+              to="/character-card"
+              className="px-3 py-1.5 rounded-xl bg-white/65 border border-sakura-200/60 text-xs font-medium text-twilight-600 hover:bg-sakura-50 hover:text-sakura-600 transition-colors"
+            >
+              🎴 角色卡预览
+            </Link>
+            <Link
+              to="/export"
+              className="px-3 py-1.5 rounded-xl bg-white/65 border border-sakura-200/60 text-xs font-medium text-twilight-600 hover:bg-sakura-50 hover:text-sakura-600 transition-colors"
+            >
+              📦 导出记录
+            </Link>
+          </div>
+        )}
+      </div>
 
       {isLoading && <SkeletonList count={4} />}
       {error && <ErrorDisplay error={error} />}
@@ -75,9 +101,18 @@ function CharactersListPage() {
               <Link to="/characters/$characterId" params={{ characterId: char.id }}>
                 <GlassCard className="!p-0 cursor-pointer group" hover>
                   <div className="p-5 flex items-center gap-4">
-                    <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-sakura-300 via-sakura-400 to-twilight-300 flex items-center justify-center text-white font-bold text-xl shadow-lg group-hover:scale-110 group-hover:rotate-3 transition-transform">
-                      {char.name[0]}
-                    </div>
+                    <CharacterAvatar
+                      name={char.name}
+                      avatarUrl={char.avatar_url}
+                      themeColor={
+                        typeof char.traits?.favorite_color === "string"
+                          ? char.traits.favorite_color
+                          : undefined
+                      }
+                      occupation={char.occupation}
+                      size="md"
+                      className="group-hover:scale-105 transition-transform"
+                    />
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 mb-1">
                         <span className="font-semibold text-sakura-600 text-lg truncate">

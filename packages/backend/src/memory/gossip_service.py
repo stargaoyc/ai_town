@@ -61,9 +61,8 @@ class GossipService:
             # 去重键 = (好友, 窗口)：已有该好友的传闻则本窗口不再重复
             if await self._already_heard(character_id, friend_id, cutoff):
                 continue
-            # 单源传播上限——同一事件经多好友路径扩散会给大量角色
-            # 写入近似记忆，放大存储与检索噪声；超过上限的源本轮跳过
-            if await self._source_listeners_exhausted(source.id, cutoff):
+            # 单源传播上限——直接复用已加载的 source 实体，避免按 id 跨 16 分区散射扫描
+            if await self._source_listeners_exhausted(source, cutoff):
                 continue
 
             created = await self._create_second_hand(
@@ -119,18 +118,18 @@ class GossipService:
         )
         return bool(await self.session.scalar(stmt))
 
-    async def _source_listeners_exhausted(self, source_memory_id: UUID, cutoff: datetime) -> bool:
+    async def _source_listeners_exhausted(self, source_or_id: MemoryEpisode | UUID, cutoff: datetime) -> bool:
         """统计单条源记忆在窗口内已产生的传闻数，达到上限返回 True
 
-        溯源键：gossip 记忆的 related_characters[0] 指向源作者而非源记忆，
-        无法按记忆 ID 精确计数；退而以「同作者 + 同重要性 + 窗口内」的
-        gossip 行数近似同一事件的扩散规模。
+        优先直接读取已持有的 MemoryEpisode 实体，彻底消除无分区键的 16 分区散射查询；
+        保留传 UUID 的向后兼容回退路径。
         """
-        # memory_episodes 为复合主键 (id, character_id)，session.get 需完整
-        # 标识；此处仅按 id 定位，必须走 select
-        source = (
-            await self.session.execute(select(MemoryEpisode).where(MemoryEpisode.id == source_memory_id))
-        ).scalar_one_or_none()
+        if isinstance(source_or_id, MemoryEpisode):
+            source: MemoryEpisode | None = source_or_id
+        else:
+            source = (
+                await self.session.execute(select(MemoryEpisode).where(MemoryEpisode.id == source_or_id))
+            ).scalar_one_or_none()
         if source is None:
             return False
         stmt = (

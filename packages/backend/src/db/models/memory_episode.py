@@ -63,6 +63,10 @@ class MemoryEpisode(Base):
     )
     importance: Mapped[int] = mapped_column(Integer, default=5, comment="重要性 1-10")
     timestamp: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default="now()", comment="发生时间")
+    # 0028 迁移：显式事件发生时刻（区别于入库时刻 created_at，避免冷启动 seed_lore 混淆历史时间轴）
+    event_time: Mapped[datetime | None] = mapped_column(
+        TIMESTAMP(timezone=True), nullable=True, comment="事件真实发生时刻（区别于入库时间 created_at）"
+    )
     # 归档行继承原事件 timestamp（仅展示/排序语义），保留期按 created_at 计龄
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), server_default="now()", comment="入库时间（归档保留期计龄基准）"

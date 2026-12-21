@@ -1,13 +1,32 @@
 # src/db/session.py
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from structlog import get_logger
 
 from src.config import settings
+
+logger = get_logger(__name__)
+
+_POST_COMMIT_KEY = "_post_commit_callbacks"
+PostCommitCallback = Callable[[], Awaitable[None]]
+
+
+def register_post_commit(session: Any, callback: PostCommitCallback) -> bool:
+    """向当前数据库会话注册提交后回调（仅在 commit 成功后执行，回滚时自动丢弃）。
+
+    返回 True 表示已成功挂入事务提交钩子；若传入的是无 `info` 字典的轻量测试替身则返回 False，
+    调用方可按需降级为立即执行以保持单测兼容。
+    """
+    info = getattr(session, "info", None)
+    if not isinstance(info, dict):
+        return False
+    info.setdefault(_POST_COMMIT_KEY, []).append(callback)
+    return True
 
 
 class DB:
@@ -45,8 +64,15 @@ class DB:
                 yield s
                 await s.commit()
             except Exception:
+                s.info.pop(_POST_COMMIT_KEY, None)
                 await s.rollback()
                 raise
+            callbacks: list[PostCommitCallback] = s.info.pop(_POST_COMMIT_KEY, None) or []
+            for cb in callbacks:
+                try:
+                    await cb()
+                except Exception as exc:
+                    logger.warning("post_commit_callback_failed", error=str(exc))
 
 
 db = DB()

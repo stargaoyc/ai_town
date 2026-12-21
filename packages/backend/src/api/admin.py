@@ -999,6 +999,64 @@ async def get_detailed_metrics(user: AdminOrOperator) -> dict[str, Any]:
             except Exception:
                 pass
 
+        # 社会仿真健康度指标（Emergence Telemetry：动作香农熵 / 关系分化度 / 场景人群基尼系数 / 承诺履约率）
+        try:
+            from src.db.models import Plan, Relation
+            from src.modules.town.loader import SceneLoader
+            from src.observability.emergence import (
+                compute_action_entropy,
+                compute_commitment_fulfillment_rate,
+                compute_relation_dispersion,
+                compute_scene_gini,
+            )
+
+            action_totals = {
+                aid: int(counts.get("success", 0)) + int(counts.get("failed", 0))
+                for aid, counts in result["actions"].get("by_action", {}).items()
+            }
+            act_entropy = compute_action_entropy(action_totals)
+
+            scene_counts: dict[str, int] = {}
+            if redis:
+                raw_vis = await redis.hgetall(SceneLoader.VISITORS_KEY)
+                scene_counts = {
+                    (k.decode("utf-8") if isinstance(k, bytes) else str(k)): int(v)
+                    for k, v in (raw_vis or {}).items()
+                    if str(v).lstrip("-").isdigit()
+                }
+            scene_gini = compute_scene_gini(scene_counts)
+
+            async with db.session() as em_session:
+                rel_rows = (await em_session.execute(select(Relation.strength, Relation.relationship_type))).all()
+                strengths = [int(r[0]) for r in rel_rows]
+                tiers = [str(r[1]) for r in rel_rows]
+                rel_disp = compute_relation_dispersion(strengths, tiers)
+
+                commitment_rows = (
+                    await em_session.execute(select(Plan.status).where(Plan.reason.like("与远方朋友%聊天时的约定")))
+                ).all()
+                total_commitments = len(commitment_rows)
+                completed_commitments = sum(1 for (st,) in commitment_rows if st == "completed")
+                fulfillment_rate = compute_commitment_fulfillment_rate(total_commitments, completed_commitments)
+
+            result["emergence"] = {
+                "action_shannon_entropy": act_entropy.shannon_entropy,
+                "action_normalized_entropy": act_entropy.normalized_entropy,
+                "dominant_action": act_entropy.dominant_action,
+                "dominant_action_share": act_entropy.dominant_share,
+                "scene_crowd_gini": scene_gini,
+                "relation_mean_strength": rel_disp.mean_strength,
+                "relation_std_strength": rel_disp.std_strength,
+                "relation_tier_entropy": rel_disp.tier_entropy,
+                "relation_best_friend_ratio": rel_disp.best_friend_ratio,
+                "relation_total_edges": rel_disp.total_edges,
+                "commitments_total": total_commitments,
+                "commitments_completed": completed_commitments,
+                "commitment_fulfillment_rate": fulfillment_rate,
+            }
+        except Exception as em_exc:
+            logger.debug("emergence_metrics_compute_failed", error=str(em_exc))
+
         return {"data": result}
     except Exception as e:
         logger.error("detailed_metrics_failed", error=str(e), exc_info=True)

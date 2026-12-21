@@ -762,3 +762,23 @@ class TownDigestOut(BaseModel):
     highlights: list[TownDigestHighlightOut] = []
     bulletins_count: int = 0
     recent_interactions_count: int = 0
+
+
+class RecommendedCharacterOut(BaseModel):
+    id: str
+    name: str
+    age: int | None = None
+    occupation: str | None = None
+    location: str = "plaza"
+    location_name: str = "中央广场"
+    mood: str = "calm"
+    personality: list[str] = []
+    theme_color: str = "sakura_pink"
+    avatar_url: str | None = None
+    reason: str = ""
+    has_chatted: bool = False
+
+
+class RecommendedCharactersOut(BaseModel):
+    data: list[RecommendedCharacterOut]
+    total: int

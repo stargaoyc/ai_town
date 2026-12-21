@@ -697,3 +697,583 @@ class TestLivingWorldFeaturesV5:
         assert digest["recent_interactions_count"] == 1
         kinds = [h["kind"] for h in digest["highlights"]]
         assert kinds == ["event", "bulletin", "interaction"]
+
+
+class TestDeepAuditV6Fixes:
+    async def test_social_tools_auto_inject_character_id_and_accept_shop_items(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.tools import registry as reg_mod
+        from src.tools.registry import ToolRegistry
+
+        async def _all_enabled() -> set[str]:
+            return set(reg_mod.TOOL_REGISTRY.keys())
+
+        monkeypatch.setattr(reg_mod, "get_enabled_tools", _all_enabled)
+        registry = ToolRegistry()
+        target_id = "01964000-0000-7000-8000-0000000000bb"
+        ctx = {
+            "character_id": str(_CHAR_ID),
+            "state": {"inventory": {"coffee": 2}, "mood": "happy"},
+            "relations": {target_id: 50},
+        }
+
+        # 商店商品 coffee 可直接通过 social.give_gift 赠送且自动注入 character_id
+        gift_res = await registry.call_tool_with_context(
+            "social.give_gift", {"target_id": target_id, "item_id": "coffee"}, ctx
+        )
+        assert gift_res["success"] is True
+        assert gift_res["result"]["success"] is True
+        assert gift_res["result"]["character_id"] == str(_CHAR_ID)
+        assert gift_res["result"]["item_name"] == "咖啡"
+
+        date_res = await registry.call_tool_with_context(
+            "social.invite_date", {"target_id": target_id, "scene_id": "cafe"}, ctx
+        )
+        assert date_res["success"] is True
+        assert date_res["result"]["success"] is True
+        assert date_res["result"]["character_id"] == str(_CHAR_ID)
+
+        conflict_res = await registry.call_tool_with_context(
+            "social.resolve_conflict", {"target_id": target_id, "conflict_type": "misunderstanding"}, ctx
+        )
+        assert conflict_res["success"] is True
+        assert conflict_res["result"]["success"] is True
+        assert conflict_res["result"]["character_id"] == str(_CHAR_ID)
+
+    async def test_gossip_exhausted_check_skips_cross_partition_refetch(self) -> None:
+        from datetime import UTC
+
+        from src.db.models import MemoryEpisode
+        from src.memory.gossip_service import GossipService
+
+        class _NoExecuteSession:
+            def __init__(self) -> None:
+                self.scalar_calls = 0
+
+            async def execute(self, stmt: Any) -> Any:
+                del stmt
+                raise AssertionError("Should not re-query MemoryEpisode by id without partition key")
+
+            async def scalar(self, stmt: Any) -> int:
+                del stmt
+                self.scalar_calls += 1
+                return 0
+
+        sess = _NoExecuteSession()
+        svc = GossipService(cast(Any, sess), cast(Any, object()))
+        source = MemoryEpisode(character_id=_CHAR_ID, content="重大事件", importance=8, timestamp=datetime.now(UTC))
+        exhausted = await svc._source_listeners_exhausted(source, datetime.now(UTC))
+        assert exhausted is False
+        assert sess.scalar_calls == 1
+
+    def test_collect_changed_events_unwraps_raw_dict_weather_and_quoted_time(self) -> None:
+        from src.core.world.engine import collect_changed_events
+
+        raw_state = {
+            "time": {"world_time": '"2026-07-01T10:00:00+08:00"'},
+            "weather": {"weather": '"rainy"', "temperature": "15"},
+            "scenes": {},
+            "resources": {},
+            "events": {},
+        }
+        events, baseline = collect_changed_events(raw_state, {}, tick_id=5)
+        by_type = {e.event_type: e.payload for e in events}
+        assert by_type["time"]["virtual_time"] == "2026-07-01T10:00:00+08:00"
+        assert by_type["weather"]["weather"] == "rainy"
+        assert baseline["weather"] == "rainy"
+
+    async def test_group_activity_defers_redis_flush_until_post_commit(self) -> None:
+        from src.memory.group_activity_service import GroupActivityService
+
+        redis_writes: list[tuple[str, dict[str, str]]] = []
+
+        class _FakeRedis:
+            async def set(self, key: str, value: str, nx: bool = False, ex: int | None = None) -> bool:
+                del key, value, nx, ex
+                return True
+
+            async def hset(self, key: str, mapping: dict[str, str] | None = None, **kwargs: Any) -> int:
+                del kwargs
+                redis_writes.append((key, dict(mapping or {})))
+                return len(mapping or {})
+
+            async def expire(self, key: str, ttl: int) -> bool:
+                del key, ttl
+                return True
+
+        class _FakeSession:
+            async def execute(self, stmt: Any) -> Any:
+                del stmt
+                return SimpleNamespace(first=lambda: (40, "好朋友"))
+
+        class _FakeEpSvc:
+            async def create_episode(self, *args: Any, **kwargs: Any) -> Any:
+                del args, kwargs
+                return object()
+
+        char_b = UUID("01964000-0000-7000-8000-0000000000bb")
+        redis = _FakeRedis()
+        svc = GroupActivityService(cast(Any, _FakeSession()), cast(Any, _FakeEpSvc()))
+        await svc.persist(
+            initiator_id=_CHAR_ID,
+            participants=[{"id": str(_CHAR_ID), "name": "小春"}, {"id": str(char_b), "name": "春树"}],
+            location="cafe",
+            narrative="一起喝了下午茶",
+            redis=redis,
+            defer_redis=True,
+        )
+        # 事务提交前不写入 Redis 关系缓存
+        assert redis_writes == []
+
+        flushed = await svc.flush_pending_redis(redis)
+        assert flushed == 2
+        assert all(mapping["notes"] == "好朋友" for _k, mapping in redis_writes)
+
+    def test_nginx_csp_allows_tts_blob_and_proxies_a2a_card(self) -> None:
+        from src.paths import find_project_root
+
+        nginx_conf = (find_project_root() / "packages" / "frontend" / "nginx.conf").read_text(encoding="utf-8")
+        assert "media-src 'self' blob:" in nginx_conf
+        assert "location = /.well-known/agent.json" in nginx_conf
+        assert "proxy_http_version 1.1;" in nginx_conf
+
+
+class TestSecurityAndReliabilityAuditRound2:
+    async def test_rate_limit_dep_returns_429_without_unbound_local_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from starlette.requests import Request
+
+        import src.security.rate_limit_dep as rl_mod
+
+        class _RejectLimiter:
+            async def check(self, key: str, max_requests: int, window_seconds: int) -> bool:
+                del key, max_requests, window_seconds
+                return False
+
+        class _BrokenLimiter:
+            async def check(self, key: str, max_requests: int, window_seconds: int) -> bool:
+                del key, max_requests, window_seconds
+                raise RuntimeError("redis down")
+
+        req = Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/api/v1/auth/login",
+                "headers": [],
+                "query_string": b"",
+                "client": ("127.0.0.1", 12345),
+            }
+        )
+
+        # 此前 HTTPException 仅在 if fail_closed 分支内局部导入，命中限流必抛 UnboundLocalError
+        monkeypatch.setattr(rl_mod, "get_rate_limiter", lambda: _RejectLimiter())
+        dep_open = rl_mod.rate_limit("login", 5, 60, fail_closed=False)
+        with pytest.raises(HTTPException) as exc_429:
+            await dep_open(req)
+        assert exc_429.value.status_code == 429
+
+        # Redis 故障时 fail_closed=True 返回 503，fail_closed=False 降级放行
+        monkeypatch.setattr(rl_mod, "get_rate_limiter", lambda: _BrokenLimiter())
+        dep_closed = rl_mod.rate_limit("login", 5, 60, fail_closed=True)
+        with pytest.raises(HTTPException) as exc_503:
+            await dep_closed(req)
+        assert exc_503.value.status_code == 503
+
+        await dep_open(req)
+
+    async def test_partition_retention_zero_months_keeps_all_partitions(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from src.scheduler.partition_scheduler import drop_old_partitions
+
+        executed: list[Any] = []
+
+        class _SpySession:
+            async def execute(self, stmt: Any, params: Any = None) -> Any:
+                executed.append((stmt, params))
+                return SimpleNamespace(rowcount=0)
+
+        monkeypatch.setattr(settings, "action_records_retention_months", 0, raising=False)
+        monkeypatch.setattr(settings, "state_history_retention_months", 0, raising=False)
+
+        dropped, deleted_default = await drop_old_partitions(cast(Any, _SpySession()))
+        assert (dropped, deleted_default) == (0, 0)
+        assert executed == []
+
+    async def test_api_key_revoked_on_another_replica_rejected_locally(self) -> None:
+        from src.auth.api_keys import APIKeyManager
+
+        class _SharedRedis:
+            def __init__(self) -> None:
+                self.hashes: dict[str, dict[str, str]] = {}
+
+            async def hset(self, key: str, field: str, value: str) -> int:
+                self.hashes.setdefault(key, {})[field] = value
+                return 1
+
+            async def hget(self, key: str, field: str) -> str | None:
+                return self.hashes.get(key, {}).get(field)
+
+            async def hdel(self, key: str, field: str) -> int:
+                bucket = self.hashes.get(key, {})
+                return 1 if bucket.pop(field, None) is not None else 0
+
+        shared_redis = _SharedRedis()
+        replica_a = APIKeyManager()
+        replica_b = APIKeyManager()
+
+        key = await replica_a.generate_key_async("ops-bot", role="operator", redis=shared_redis)
+        assert await replica_a.validate_key_async(key, redis=shared_redis) is not None
+        assert await replica_b.validate_key_async(key, redis=shared_redis) is not None
+
+        # 副本 B 撤销后，副本 A 不得继续命中过期的本地内存缓存
+        assert await replica_b.revoke_key_async(key, redis=shared_redis) is True
+        assert await replica_a.validate_key_async(key, redis=shared_redis) is None
+
+    async def test_fetch_notifications_unread_only_scans_past_read_head(self) -> None:
+        import json
+
+        from src.runtime import fetch_notifications, notification_index_key, notification_items_key
+
+        user_id = "alice"
+        items: dict[str, str] = {
+            "n1": json.dumps({"id": "n1", "read": True, "title": "old-read"}),
+            "n2": json.dumps({"id": "n2", "read": True, "title": "recent-read"}),
+            "n3": json.dumps({"id": "n3", "read": False, "title": "earlier-unread"}),
+        }
+        # 时间倒序：n2（已读）、n1（已读）、n3（未读）
+        zset_desc = ["n2", "n1", "n3"]
+
+        class _NotifRedis:
+            async def zrevrange(self, key: str, start: int, end: int) -> list[str]:
+                assert key == notification_index_key(user_id)
+                return zset_desc[start : end + 1]
+
+            async def hmget(self, key: str, fields: list[str]) -> list[str | None]:
+                assert key == notification_items_key(user_id)
+                return [items.get(f) for f in fields]
+
+        # limit=1 且 unread_only=True 时必须越过顶部已读条目找到 n3
+        unread = await fetch_notifications(_NotifRedis(), user_id, limit=1, unread_only=True)
+        assert [n["id"] for n in unread] == ["n3"]
+
+    async def test_relation_graph_cached_empty_notes_decodes_to_none(self) -> None:
+        from src.modules.relation.graph import RelationGraph
+
+        target_id = UUID("01964000-0000-7000-8000-0000000000bb")
+
+        class _CacheRedis:
+            async def hgetall(self, key: str) -> dict[str, str]:
+                del key
+                return {
+                    "relationship_type": "friend",
+                    "strength": "55",
+                    "notes": "",
+                    "last_interaction_at": "",
+                }
+
+        graph = RelationGraph(cast(Any, object()), cast(Redis, _CacheRedis()))
+        snap = await graph.get_relation(_CHAR_ID, target_id)
+        assert snap is not None
+        assert snap.notes is None
+        assert snap.strength == 55
+
+
+class TestNextGenCognitionWakeupAndTelemetry:
+    async def test_relation_graph_defer_cache_flushes_only_after_commit(self) -> None:
+        from src.db.models.relation import Relation
+        from src.modules.relation.graph import RelationGraph
+
+        target_id = UUID("01964000-0000-7000-8000-0000000000cc")
+        redis_writes: list[str] = []
+
+        class _SpyRedis:
+            async def hset(self, key: str, mapping: dict[str, str] | None = None, **kwargs: Any) -> int:
+                del mapping, kwargs
+                redis_writes.append(key)
+                return 1
+
+            async def expire(self, key: str, ttl: int) -> bool:
+                del key, ttl
+                return True
+
+        class _FakeRelRepo:
+            def __init__(self) -> None:
+                self.data: dict[tuple[UUID, UUID], Relation] = {}
+
+            async def get_or_create(self, cid: UUID, tid: UUID) -> Relation:
+                if (cid, tid) not in self.data:
+                    self.data[(cid, tid)] = Relation(
+                        character_id=cid,
+                        target_id=tid,
+                        strength=20,
+                        relationship_type="acquaintance",
+                    )
+                return self.data[(cid, tid)]
+
+            async def update_relation(self, cid: UUID, tid: UUID, **fields: Any) -> None:
+                rel = self.data[(cid, tid)]
+                for k, v in fields.items():
+                    setattr(rel, k, v)
+
+        graph = RelationGraph(cast(Any, object()), cast(Redis, _SpyRedis()), defer_cache=True)
+        graph.repo = cast(Any, _FakeRelRepo())
+
+        await graph.update_on_interaction(_CHAR_ID, target_id, strength_delta=5)
+        # 事务提交前不得写入 Redis（防回滚产生幽灵脏缓存）
+        assert redis_writes == []
+
+        flushed = await graph.flush_cache()
+        assert flushed >= 2
+        assert len(redis_writes) == flushed
+        assert await graph.flush_cache() == 0
+
+    async def test_character_fact_ledger_bitemporal_supersede(self) -> None:
+        from src.memory.character_facts import CharacterFactLedger
+
+        class _HashRedis:
+            def __init__(self) -> None:
+                self.hashes: dict[str, dict[str, str]] = {}
+
+            async def hgetall(self, key: str) -> dict[str, str]:
+                return dict(self.hashes.get(key, {}))
+
+            async def hset(self, key: str, mapping: dict[str, str] | None = None, **kwargs: Any) -> int:
+                del kwargs
+                self.hashes.setdefault(key, {}).update(mapping or {})
+                return len(mapping or {})
+
+            async def hdel(self, key: str, *fields: str) -> int:
+                bucket = self.hashes.get(key, {})
+                return sum(1 for f in fields if bucket.pop(f, None) is not None)
+
+        redis = _HashRedis()
+        ledger = CharacterFactLedger(redis)
+
+        f1 = await ledger.upsert_fact(_CHAR_ID, subject_key="cafe_status", content="咖啡店今天推出限定抹茶蛋糕")
+        assert f1 is not None
+        f2 = await ledger.upsert_fact(_CHAR_ID, subject_key="cafe_status", content="咖啡店今天装修临时停业")
+        assert f2 is not None and f2.id != f1.id
+
+        active = await ledger.list_active_facts(_CHAR_ID)
+        assert len(active) == 1
+        assert active[0].content == "咖啡店今天装修临时停业"
+        prompt_text = await ledger.format_for_prompt(_CHAR_ID)
+        assert "装修临时停业" in prompt_text
+        assert "抹茶蛋糕" not in prompt_text
+
+    async def test_event_driven_wakeup_schedule_and_interrupt(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from src.core.wakeup import (
+            filter_due_characters,
+            schedule_character_wakeup,
+            trigger_immediate_wakeup,
+        )
+
+        class _ZSetRedis:
+            def __init__(self) -> None:
+                self.zsets: dict[str, dict[str, float]] = {}
+
+            async def zadd(self, key: str, mapping: dict[str, float]) -> int:
+                self.zsets.setdefault(key, {}).update(mapping)
+                return len(mapping)
+
+            async def zscore(self, key: str, member: str) -> float | None:
+                return self.zsets.get(key, {}).get(member)
+
+            async def zrange(self, key: str, start: int, end: int) -> list[str]:
+                items = sorted(self.zsets.get(key, {}).items(), key=lambda p: p[1])
+                members = [m for m, _s in items]
+                return members[start:] if end == -1 else members[start : end + 1]
+
+            async def zrangebyscore(self, key: str, min_s: Any, max_s: float) -> list[str]:
+                del min_s
+                items = sorted(self.zsets.get(key, {}).items(), key=lambda p: p[1])
+                return [m for m, score in items if score <= max_s]
+
+        monkeypatch.setattr(settings, "event_driven_wakeup_enabled", True, raising=False)
+        redis = _ZSetRedis()
+        c_busy = UUID("01964000-0000-7000-8000-0000000000c1")
+        c_new = UUID("01964000-0000-7000-8000-0000000000c2")
+
+        # 登记 c_busy 在 t=1000 后 60 虚拟分钟（20x 下约 180 真实秒）唤醒
+        wakeup_ts = await schedule_character_wakeup(
+            redis, c_busy, duration_minutes=60, clock_multiplier=1 / 3, now_ts=1000.0
+        )
+        assert wakeup_ts is not None and wakeup_ts > 1050.0
+
+        # t=1010 时仅未登记的 c_new 到期，c_busy 被跳过
+        due = await filter_due_characters(redis, [c_busy, c_new], now_ts=1010.0)
+        assert due == [c_new]
+
+        # 收到高优先级中断后，c_busy 立即唤醒
+        await trigger_immediate_wakeup(redis, c_busy)
+        due_after = await filter_due_characters(redis, [c_busy, c_new], now_ts=1010.0)
+        assert due_after == [c_busy, c_new]
+
+    def test_emergence_telemetry_calculations(self) -> None:
+        from src.observability.emergence import (
+            compute_action_entropy,
+            compute_commitment_fulfillment_rate,
+            compute_relation_dispersion,
+            compute_scene_gini,
+        )
+
+        # 完全均匀 4 动作 -> 归一化熵 1.0
+        uniform = compute_action_entropy({"move": 10, "chat_with": 10, "eat": 10, "read_book": 10})
+        assert uniform.normalized_entropy == 1.0
+        assert uniform.shannon_entropy == 2.0
+
+        # 单一动作机械循环 -> 熵 0.0
+        monotone = compute_action_entropy({"relax": 50})
+        assert monotone.normalized_entropy == 0.0
+        assert monotone.dominant_action == "relax"
+
+        # 场景人数完全均匀 vs 全员扎堆 1 处
+        assert compute_scene_gini({"cafe": 4, "park": 4, "library": 4}) == 0.0
+        assert compute_scene_gini({"cafe": 12, "park": 0, "library": 0}) > 0.6
+
+        # 关系分化度与承诺履约率
+        disp = compute_relation_dispersion([20, 45, 75, 95])
+        assert disp.total_edges == 4
+        assert disp.best_friend_ratio == 0.25
+        assert disp.std_strength > 20.0
+        assert compute_commitment_fulfillment_rate(4, 3) == 0.75
+        assert compute_commitment_fulfillment_rate(0, 0) == 1.0
+
+    async def test_media_tools_opt_in_and_a2a_feature_flag(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from starlette.requests import Request
+
+        import src.api.interop as interop_mod
+        from src.tools.registry import get_enabled_tools, invalidate_enabled_cache
+
+        invalidate_enabled_cache()
+        monkeypatch.setattr(settings, "media_tools_enabled", False, raising=False)
+        monkeypatch.setattr("src.tools.registry._get_redis", lambda: None)
+        tools_off = await get_enabled_tools()
+        assert "media.draw_image" not in tools_off
+        assert "shop.buy_item" in tools_off
+
+        invalidate_enabled_cache()
+        monkeypatch.setattr(settings, "media_tools_enabled", True, raising=False)
+        tools_on = await get_enabled_tools()
+        assert "media.draw_image" in tools_on
+
+        monkeypatch.setattr(settings, "a2a_enabled", False, raising=False)
+        req = Request(
+            {
+                "type": "http",
+                "method": "GET",
+                "path": "/.well-known/agent.json",
+                "scheme": "http",
+                "server": ("testserver", 80),
+                "headers": [],
+                "query_string": b"",
+            }
+        )
+        with pytest.raises(HTTPException) as exc_404:
+            await interop_mod.get_town_agent_card(req)
+        assert exc_404.value.status_code == 404
+
+    async def test_recommended_characters_prioritizes_unmet_and_diverse(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import src.api.town as town_mod
+
+        c1 = UUID("01964000-0000-7000-8000-0000000000d1")
+        c2 = UUID("01964000-0000-7000-8000-0000000000d2")
+        c3 = UUID("01964000-0000-7000-8000-0000000000d3")
+
+        rows = [
+            (
+                SimpleNamespace(
+                    id=c1,
+                    name="春树",
+                    age=17,
+                    occupation="高中生",
+                    traits={"personality": ["热情"], "favorite_color": "sunset_orange", "mbti": "ENFJ"},
+                    avatar_url=None,
+                ),
+                SimpleNamespace(location="cafe", mood="happy"),
+            ),
+            (
+                SimpleNamespace(
+                    id=c2,
+                    name="莲",
+                    age=23,
+                    occupation="木匠",
+                    traits={"personality": ["沉稳"], "favorite_color": "forest_green", "mbti": "ISTJ"},
+                    avatar_url=None,
+                ),
+                SimpleNamespace(location="plaza", mood="calm"),
+            ),
+            (
+                SimpleNamespace(
+                    id=c3,
+                    name="小春",
+                    age=16,
+                    occupation="甜品师",
+                    traits={"personality": ["活泼"], "favorite_color": "sky_blue", "mbti": "ENFP"},
+                    avatar_url=None,
+                ),
+                SimpleNamespace(location="home", mood="happy"),
+            ),
+        ]
+        # c3 已经聊过，推荐列表应把未聊过的 c1 / c2 排在最前
+        results = iter([SimpleNamespace(all=lambda: rows), SimpleNamespace(all=lambda: [(c3,)])])
+
+        @asynccontextmanager
+        async def _fake_session() -> Any:
+            class _S:
+                async def execute(self, stmt: Any) -> Any:
+                    del stmt
+                    return next(results)
+
+            yield _S()
+
+        monkeypatch.setattr(town_mod.db, "session", _fake_session)
+        monkeypatch.setattr(town_mod, "get_scene_loader", lambda: None)
+
+        res = await town_mod.get_recommended_characters({"user_id": "resident"}, limit=2)
+        assert res["total"] == 2
+        ids = [item["id"] for item in res["data"]]
+        assert set(ids) == {str(c1), str(c2)}
+        assert all(item["has_chatted"] is False for item in res["data"])
+
+    async def test_commitment_followup_delivers_and_clears_binding(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import json
+
+        import src.messaging.proactive_sharing as ps_mod
+        import src.runtime as rt_mod
+
+        plan_id = UUID("01964000-0000-7000-8000-000000000201")
+        delivered_targets: list[tuple[str, str]] = []
+
+        class _KeyRedis:
+            def __init__(self) -> None:
+                self.kv = {
+                    f"plan:commitment_user:{plan_id}": json.dumps(
+                        {"user_id": "resident", "title": "去书店找旧诗集"}, ensure_ascii=False
+                    )
+                }
+
+            async def get(self, key: str) -> str | None:
+                return self.kv.get(key)
+
+            async def delete(self, *keys: str) -> int:
+                return sum(1 for k in keys if self.kv.pop(k, None) is not None)
+
+        async def _fake_send(**kwargs: Any) -> dict[str, Any]:
+            delivered_targets.append((kwargs["user_id"], kwargs["plan_title"]))
+            return {"sent": True, "user_id": kwargs["user_id"], "content": "ok"}
+
+        redis = _KeyRedis()
+        monkeypatch.setattr(rt_mod, "get_redis", lambda: redis)
+        monkeypatch.setattr(ps_mod, "send_commitment_followup", _fake_send)
+
+        sent = await ps_mod.run_commitment_followup_if_any(
+            character_id=_CHAR_ID,
+            completed_plans=[(plan_id, "去书店找旧诗集")],
+            action_summary="在书店找到了那本旧诗集",
+        )
+        assert sent == 1
+        assert delivered_targets == [("resident", "去书店找旧诗集")]
+        assert f"plan:commitment_user:{plan_id}" not in redis.kv

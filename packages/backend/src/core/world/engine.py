@@ -88,8 +88,15 @@ def collect_changed_events(
 
     events: list[WorldEvent] = []
 
-    # 时间事件（虚拟时间变化时写入）
-    world_time_str = str(time_state.get("world_time", ""))
+    # 时间事件（虚拟时间变化时写入；去除历史 JSON 字符串引号包裹）
+    world_time_str = str(time_state.get("world_time", "")).strip()
+    if len(world_time_str) >= 2 and world_time_str.startswith('"') and world_time_str.endswith('"'):
+        try:
+            decoded_wt = json.loads(world_time_str)
+            if isinstance(decoded_wt, str):
+                world_time_str = decoded_wt
+        except (json.JSONDecodeError, TypeError):
+            pass
     if world_time_str and world_time_str != str(last.get("time", "")):
         events.append(
             WorldEvent(
@@ -100,8 +107,19 @@ def collect_changed_events(
             )
         )
 
-    # 天气事件（天气变化时写入；weather 已为字符串扁平结构）
-    weather_str = str(weather)
+    # 天气事件（天气变化时写入；若本 Tick WeatherEvolution 失败，weather 仍是 Redis 原始 dict，须安全解包防写脏串）
+    if isinstance(weather, dict):
+        raw_w = str(weather.get("weather", "")).strip()
+        if len(raw_w) >= 2 and raw_w.startswith('"') and raw_w.endswith('"'):
+            try:
+                decoded_w = json.loads(raw_w)
+                weather_str = decoded_w if isinstance(decoded_w, str) else raw_w
+            except (json.JSONDecodeError, TypeError):
+                weather_str = raw_w
+        else:
+            weather_str = raw_w
+    else:
+        weather_str = str(weather).strip()
     if weather_str and weather_str != str(last.get("weather", "")):
         events.append(
             WorldEvent(
@@ -595,13 +613,14 @@ class WorldEngine:
             logger.info("world_events_saved", tick_id=self.tick_id, count=len(events))
 
         except Exception as e:
+            WORLD_TICK_ERRORS.inc()
             logger.error(
                 "world_events_save_failed",
                 tick_id=self.tick_id,
                 error=str(e),
                 exc_info=True,
             )
-            # 不抛出异常，避免影响主循环
+            # 不抛出异常，避免影响主循环，但上报 WORLD_TICK_ERRORS 供告警感知
 
     async def _save_world_snapshot(self, world_state: dict[str, Any]) -> None:
         """持久化完整世界快照到 PostgreSQL（冷启动恢复用）

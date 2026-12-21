@@ -7,7 +7,6 @@ import {
   Send,
   RotateCw,
   MessageCircle,
-  Brain,
   Users,
   Volume2,
   Square,
@@ -23,9 +22,11 @@ import {
   AnimeButton,
   AnimeInput,
 } from "@/components/ui";
+import { CharacterAvatar } from "@/components/CharacterAvatar";
+import { CharacterArchiveTabs } from "@/components/character/CharacterArchiveTabs";
+import { MOOD_EMOJI } from "@/components/map/mapConstants";
 import {
   useCharacter,
-  useMemories,
   useMessages,
   useSendMessage,
   useNearbyCharacters,
@@ -64,7 +65,6 @@ function CharacterDetailPage() {
   const { characterId } = Route.useParams();
   const currentUserId = useAuthStore((s) => s.userId);
   const { data: character, isLoading, error } = useCharacter(characterId);
-  const { data: memoriesData } = useMemories(characterId);
   // 消息窗口大小本地递增实现「加载更多」；key 契约不含 limit（禁止增删元素），
   // 扩窗后靠 invalidate 同 key 重取更大窗口
   const [messageLimit, setMessageLimit] = useState(20);
@@ -203,12 +203,18 @@ function CharacterDetailPage() {
       <motion.div variants={item}>
         <GlassCard>
           <div className="flex items-center gap-4">
-            <motion.div
-              className="w-20 h-20 rounded-2xl bg-gradient-to-br from-sakura-300 via-sakura-400 to-twilight-300 flex items-center justify-center text-white font-bold text-3xl shadow-lg"
-              whileHover={{ rotate: 5, scale: 1.05 }}
-            >
-              {character.name[0]}
-            </motion.div>
+            <CharacterAvatar
+              name={character.name}
+              avatarUrl={character.avatar_url}
+              themeColor={
+                typeof character.traits?.favorite_color === "string"
+                  ? character.traits.favorite_color
+                  : undefined
+              }
+              occupation={character.occupation}
+              moodEmoji={state?.mood ? (MOOD_EMOJI[state.mood] ?? null) : null}
+              size="lg"
+            />
             <div className="flex-1 min-w-0">
               <h1 className="text-2xl font-bold text-sakura-600">{character.name}</h1>
               <p className="text-twilight-400 mt-1">
@@ -457,29 +463,7 @@ function CharacterDetailPage() {
       </motion.div>
 
       <motion.div variants={item}>
-        <GlassCard>
-          <h3 className="font-semibold text-sakura-600 mb-4 flex items-center gap-2 text-lg">
-            <Brain className="w-5 h-5" /> 最近记忆
-          </h3>
-          <div className="space-y-3">
-            {memoriesData?.data?.length === 0 && <EmptyState icon="💭" title="暂无记忆" />}
-            {memoriesData?.data?.map((mem) => (
-              <motion.div
-                key={mem.id}
-                whileHover={{ scale: 1.01 }}
-                className="p-3 rounded-xl bg-white/30 border border-white/20 hover:bg-white/50 transition-colors"
-              >
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-xs text-twilight-400">
-                    {new Date(mem.timestamp).toLocaleString("zh-CN")}
-                  </span>
-                  <span className="text-xs text-sakura-500 font-semibold">⭐ {mem.importance}</span>
-                </div>
-                <p className="text-sm text-twilight-500">{mem.content}</p>
-              </motion.div>
-            )) ?? <p className="text-sm text-twilight-400">加载中...</p>}
-          </div>
-        </GlassCard>
+        <CharacterArchiveTabs characterId={characterId} />
       </motion.div>
     </motion.div>
   );

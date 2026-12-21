@@ -869,10 +869,13 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin):
                 )
                 session.add(history)
 
+                completed_plans: list[tuple[UUID, str]] = []
                 # 应用 LLM 返回的计划变更
                 if decision.plan_changes:
                     plan_repo = PlanRepository(session)
-                    await PlanChangeApplier.apply_changes(plan_repo, character_id, decision.plan_changes)
+                    await PlanChangeApplier.apply_changes(
+                        plan_repo, character_id, decision.plan_changes, completed_out=completed_plans
+                    )
 
                 plan_world_now = self._world_time_from_context(context)
 
@@ -902,6 +905,7 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin):
                             decision,
                             location=new_state.get("location"),
                             world_time=plan_world_now,
+                            completed_out=completed_plans,
                         )
                 except Exception as e:
                     logger.warning(
@@ -938,6 +942,13 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin):
                 lock_lost=lost,
             )
 
+            # 主 PG 事务提交后再统一刷新延迟暂存的 Redis 关系缓存，杜绝事务回滚留下脏关系缓存
+            for deferred_graph in context.pop("post_commit_relation_graphs", []):
+                try:
+                    await deferred_graph.flush_cache()
+                except Exception as exc:
+                    logger.warning("post_commit_relation_cache_flush_failed", error=str(exc))
+
             # 主 PG 事务提交后再刷新双向送礼收礼方的 Redis 背包缓存，避免事务回滚产生幽灵缓存
             for recipient_id, target_inv in context.pop("post_commit_recipient_inventories", []):
                 if self.redis is not None:
@@ -950,6 +961,31 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin):
                         from src.core.reconcile import request_character_repair
 
                         await request_character_repair(self.redis, recipient_id)
+
+            # 按本次动作虚拟耗时登记事件驱动精确唤醒时刻，减少未到期角色空转扫描
+            if decision.action != "wait" and self.redis is not None:
+                from src.core.wakeup import compute_clock_multiplier_from_world, schedule_character_wakeup
+
+                await schedule_character_wakeup(
+                    self.redis,
+                    character_id,
+                    duration_minutes=duration,
+                    clock_multiplier=compute_clock_multiplier_from_world(context.get("world")),
+                )
+
+            # 若本轮有完成的计划绑定了用户聊天承诺，后台异步发送定向履约回信
+            if completed_plans and self.redis is not None:
+                from src.core.background import spawn_background
+                from src.messaging.proactive_sharing import run_commitment_followup_if_any
+
+                spawn_background(
+                    run_commitment_followup_if_any(
+                        character_id=character_id,
+                        completed_plans=list(completed_plans),
+                        action_summary=str(decision.reason or action_def.name),
+                    ),
+                    name=f"commitment_followup:{character_id}",
+                )
 
             # 记录执行后状态供记忆沉淀使用
             context["post_state"] = new_state

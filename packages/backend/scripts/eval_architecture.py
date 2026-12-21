@@ -39,6 +39,7 @@ from src.llm.fallback import ModelSourcePool
 from src.llm.prompts import PromptTemplates
 from src.modules.schedule.system import ScheduleSystem
 from src.modules.town.loader import SceneLoader
+from src.observability.emergence import compute_action_entropy, compute_scene_gini
 from src.paths import find_project_root
 
 
@@ -65,6 +66,9 @@ class SimulationMetrics:
     v2_clients_created_per_1k: int
     shard_balance_max_skew: int
     actor_serial_violations: int
+    action_shannon_entropy: float = 0.0
+    action_normalized_entropy: float = 0.0
+    scene_crowd_gini: float = 0.0
 
 
 def _build_registry() -> ActionRegistry:
@@ -151,6 +155,7 @@ def run_simulation(num_characters: int = 24, world_ticks: int = 144, seed: int =
     sys2 = 0
     busy_opportunities = 0
     busy_respected = 0
+    action_counts: dict[str, int] = {}
 
     for _tick in range(world_ticks):
         world_now += timedelta(minutes=10)
@@ -203,6 +208,7 @@ def run_simulation(num_characters: int = 24, world_ticks: int = 144, seed: int =
                 chosen_action = rng.choice(non_wait) if non_wait else candidates[0]
 
             assert chosen_action is not None
+            action_counts[chosen_action.id] = action_counts.get(chosen_action.id, 0) + 1
             state.update(apply_cost_fields(state, chosen_action))
             if chosen_action.id == "move":
                 state["location"] = rng.choice(locations)
@@ -224,6 +230,12 @@ def run_simulation(num_characters: int = 24, world_ticks: int = 144, seed: int =
     prefix_ratio = _measure_prompt_prefix_ratio()
     v1_clients, v2_clients = _measure_client_pool_reuse()
     skew, violations = asyncio.run(_measure_actor_serialization_and_sharding(num_characters))
+    entropy_metrics = compute_action_entropy(action_counts)
+    final_scene_counts: dict[str, int] = {loc: 0 for loc in locations}
+    for st in states:
+        loc = str(st.get("location") or "home")
+        final_scene_counts[loc] = final_scene_counts.get(loc, 0) + 1
+    scene_gini = compute_scene_gini(final_scene_counts)
 
     return SimulationMetrics(
         characters=num_characters,
@@ -243,6 +255,9 @@ def run_simulation(num_characters: int = 24, world_ticks: int = 144, seed: int =
         v2_clients_created_per_1k=v2_clients,
         shard_balance_max_skew=skew,
         actor_serial_violations=violations,
+        action_shannon_entropy=entropy_metrics.shannon_entropy,
+        action_normalized_entropy=entropy_metrics.normalized_entropy,
+        scene_crowd_gini=scene_gini,
     )
 
 
@@ -265,6 +280,18 @@ def evaluate_checks(m: SimulationMetrics) -> list[tuple[str, str, str, bool]]:
             m.v2_clients_created_per_1k <= 2,
         ),
         ("Actor 并发重入冲突数", str(m.actor_serial_violations), "== 0", m.actor_serial_violations == 0),
+        (
+            "社会涌现·动作归一化香农熵",
+            f"{m.action_normalized_entropy:.4f} (H={m.action_shannon_entropy:.2f})",
+            ">= 0.5000",
+            m.action_normalized_entropy >= 0.5,
+        ),
+        (
+            "社会涌现·场景人群基尼系数",
+            f"{m.scene_crowd_gini:.4f}",
+            "<= 0.7000",
+            m.scene_crowd_gini <= 0.7,
+        ),
     ]
 
 

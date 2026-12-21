@@ -35,6 +35,7 @@ import {
   ErrorDisplay,
   StatusBadge,
 } from "@/components/ui";
+import { EmergencePanel, ObservabilityHubNav } from "@/components/monitoring/EmergencePanel";
 import { useDetailedMetrics, useLogs } from "@/lib/queries";
 
 export const Route = createFileRoute("/monitoring")({
@@ -146,11 +147,13 @@ function MonitoringPage() {
     <div className="space-y-6 animate-fade-in-up">
       <PageHeader
         title="系统监控"
-        subtitle="集成 Prometheus 指标与系统日志（每 5 秒自动刷新）"
+        subtitle="集成 Prometheus 指标、社会仿真健康度与系统日志"
         icon="📡"
         backTo="/admin"
         backLabel="返回管理"
       />
+
+      <ObservabilityHubNav active="/monitoring" />
 
       {/* 状态总览条 */}
       <GlassCard hover={false}>
@@ -217,6 +220,11 @@ function MonitoringPage() {
                 color="twilight"
               />
             </div>
+          </motion.div>
+
+          {/* 社会仿真健康度（Emergence Telemetry） */}
+          <motion.div variants={item}>
+            <EmergencePanel emergence={metrics.emergence} />
           </motion.div>
 
           {/* Redis & 错误状态 */}

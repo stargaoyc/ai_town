@@ -226,8 +226,17 @@ class PerceptionMixin:
                                 )
                 except Exception:
                     pass
+                # 叠加双时态世界/邻里语义事实账本（仅注入当前有效事实，自动取代过时认知）
+                try:
+                    from src.memory.character_facts import CharacterFactLedger
+
+                    facts_block = await CharacterFactLedger(self.redis).format_for_prompt(character_id, limit=4)
+                    if facts_block:
+                        world_event_lines.extend(facts_block.splitlines())
+                except Exception:
+                    pass
                 if world_event_lines:
-                    world_events_text = "\n".join(world_event_lines[:6])
+                    world_events_text = "\n".join(world_event_lines[:8])
             except Exception as e:
                 await session.rollback()
                 logger.warning(

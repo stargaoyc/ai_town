@@ -216,6 +216,21 @@ export interface DetailedMetrics {
   http: {
     requests?: Record<string, { total: number; by_status: Record<string, number> }>;
   };
+  emergence?: {
+    action_shannon_entropy?: number;
+    action_normalized_entropy?: number;
+    dominant_action?: string | null;
+    dominant_action_share?: number;
+    scene_crowd_gini?: number;
+    relation_mean_strength?: number;
+    relation_std_strength?: number;
+    relation_tier_entropy?: number;
+    relation_best_friend_ratio?: number;
+    relation_total_edges?: number;
+    commitments_total?: number;
+    commitments_completed?: number;
+    commitment_fulfillment_rate?: number;
+  };
 }
 
 export type DiaryEntry = components["schemas"]["DiaryOut"];
@@ -292,4 +307,19 @@ export interface TownDigestData {
   highlights: TownDigestHighlight[];
   bulletins_count: number;
   recent_interactions_count: number;
+}
+
+export interface RecommendedCharacterEntry {
+  id: string;
+  name: string;
+  age?: number | null;
+  occupation?: string | null;
+  location: string;
+  location_name: string;
+  mood: string;
+  personality: string[];
+  theme_color: string;
+  avatar_url?: string | null;
+  reason: string;
+  has_chatted: boolean;
 }

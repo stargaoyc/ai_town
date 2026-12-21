@@ -62,12 +62,13 @@ async def list_characters(limit: int = 20, active_only: bool = False) -> dict[st
     """获取角色列表
 
     Args:
-        limit: 返回数量限制（默认 20）
+        limit: 返回数量限制（默认 20，最大 200）
         active_only: 是否只返回活跃角色（默认 False）
 
     Returns:
         角色列表
     """
+    limit = min(max(limit, 1), 200)
     async with db.session() as session:
         repo = CharacterRepository(session)
         if active_only:
@@ -571,11 +572,12 @@ async def get_character_state_history(character_id: UUID, limit: int = 50) -> di
 
     Args:
         character_id: 角色 ID
-        limit: 返回记录数（默认 50）
+        limit: 返回记录数（默认 50，最大 500）
 
     Returns:
         状态历史列表（按时间正序，便于前端绘制曲线）
     """
+    limit = min(max(limit, 1), 500)
     async with db.session() as session:
         # 优先从 character_state_history 表查询（每次状态更新都会写入快照）
         stmt = (

@@ -53,16 +53,15 @@ async def main(include_characters: bool = True) -> int:
         if snapshot is None:
             print("SKIP：PG 无 world_snapshots 记录，先启动世界引擎产生快照后再演练")
             return 2
-        print(
-            f"PG 基线：snapshot tick_id={snapshot.tick_id} weather={snapshot.weather} "
-            f"角色镜像={len(states)} 条"
-        )
+        print(f"PG 基线：snapshot tick_id={snapshot.tick_id} weather={snapshot.weather} 角色镜像={len(states)} 条")
 
         # 1. 记录演练前状态
         pre_world = await r.hgetall("world:state")
         pre_char_keys = [k async for k in r.scan_iter(match="char:*:state")]
-        print(f"演练前：world:state={'有' if pre_world else '无'} tick_id={pre_world.get('tick_id', '-')}，"
-              f"角色键={len(pre_char_keys)} 个")
+        print(
+            f"演练前：world:state={'有' if pre_world else '无'} tick_id={pre_world.get('tick_id', '-')}，"
+            f"角色键={len(pre_char_keys)} 个"
+        )
 
         # 2. 模拟冷启动：清除世界与角色状态键
         await r.delete(*WORLD_KEYS)

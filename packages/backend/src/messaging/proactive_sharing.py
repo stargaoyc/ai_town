@@ -853,3 +853,192 @@ async def _push_share_to_qq(
 
     if qq_pushed > 0:
         logger.info("proactive_share_qq_pushed", character_id=str(character_id), pushed=qq_pushed)
+
+
+async def send_commitment_followup(
+    *,
+    character_id: UUID,
+    user_id: str,
+    plan_title: str,
+    action_summary: str = "",
+) -> dict[str, Any]:
+    """承诺履约后的定向专属回信：仅推送给提出该约定的 user_id（非全员广播）。"""
+    from uuid import uuid4
+
+    from src.core.background import spawn_background
+    from src.messaging.share_preferences import record_share_sent_to_user, should_suppress_share
+    from src.runtime import create_notification, get_llm, get_prompts, get_redis, get_ws_manager
+
+    redis = get_redis()
+    char_id_str = str(character_id)
+    if redis is not None:
+        suppressed, reason = await should_suppress_share(redis, user_id, char_id_str)
+        if suppressed:
+            logger.info(
+                "commitment_followup_suppressed",
+                character_id=char_id_str,
+                user_id=user_id,
+                reason=reason,
+            )
+            return {"sent": False, "reason": reason}
+
+    async with db.session() as session:
+        pair = await CharacterRepository(session).get_character_with_state(character_id)
+        if pair is None:
+            return {"sent": False, "reason": "character_not_found"}
+        char, state = pair
+        char_name = char.name
+        char_mood = state.mood or "calm"
+        personality = (char.traits or {}).get("personality", [])
+        personality_text = "、".join(personality) if isinstance(personality, list) else str(personality)
+
+    content = f"之前答应你的「{plan_title}」我刚去完成啦！{action_summary[:80]}".strip()
+    llm = get_llm()
+    prompts = get_prompts()
+    if llm is not None and prompts is not None:
+        try:
+            prompt = prompts.render(
+                "share_event",
+                character_name=char_name,
+                personality=personality_text,
+                world_section="",
+                action_desc=f"刚刚兑现了之前答应朋友的约定「{plan_title}」（{action_summary[:80]}）",
+                mood_desc=char_mood,
+            )
+            try:
+                generated = await llm.chat(prompt, model="chat", system_prompt=prompts.render("safety"))
+            except TypeError:
+                generated = await llm.chat(prompt)
+            cleaned = generated.strip().strip('"').strip("'")
+            if len(cleaned) >= 6:
+                content = _filter_outbound_reply(cleaned[:400])
+        except Exception as exc:
+            logger.debug("commitment_followup_llm_fallback", character_id=char_id_str, error=str(exc))
+
+    now = datetime.now(UTC)
+    share_id = str(uuid4())
+    qq_numbers: list[str] = []
+    async with db.session() as session:
+        conv_repo = ConversationRepository(session)
+        msg_repo = MessageRepository(session)
+        convs = await conv_repo.list_by_character(character_id=character_id, limit=100)
+        target_convs = [c for c in convs if c.user_id == user_id]
+        if not target_convs:
+            platform = "qq" if user_id.startswith("qq_") else "web"
+            created_conv = await conv_repo.get_or_create(character_id=character_id, user_id=user_id, platform=platform)
+            target_convs = [created_conv]
+        for conv in target_convs:
+            await msg_repo.add(
+                conversation_id=conv.id,
+                sender="character",
+                content=content,
+                extra_data={
+                    "share_type": "commitment_followup",
+                    "share_id": share_id,
+                    "plan_title": plan_title,
+                    "character_id": char_id_str,
+                    "character_name": char_name,
+                    "sent_at": now.isoformat(),
+                },
+            )
+            if getattr(conv, "platform", None) == "qq" and user_id.startswith("qq_") and user_id[3:].isdigit():
+                qq_numbers.append(user_id[3:])
+
+        session.add(
+            OutboxEvent(
+                event_type="share.created",
+                aggregate_type="character",
+                aggregate_id=char_id_str,
+                payload={
+                    "share_id": share_id,
+                    "character_id": char_id_str,
+                    "character_name": char_name,
+                    "content": content,
+                    "user_ids": [user_id],
+                    "qq_numbers": sorted(set(qq_numbers)),
+                    "sent_at": now.isoformat(),
+                    "origin": RUNTIME_INSTANCE_ID,
+                },
+            )
+        )
+        OUTBOX_EVENTS_TOTAL.labels(event_type="share.created", status="recorded").inc()
+
+    if redis is not None:
+        await record_share_sent_to_user(redis, user_id, char_id_str)
+
+    ws_manager = get_ws_manager()
+    if ws_manager is not None:
+        spawn_background(
+            ws_manager.send_to_user(
+                user_id=user_id,
+                character_id=char_id_str,
+                message={
+                    "type": "share",
+                    "content": content,
+                    "character_name": char_name,
+                    "character_id": char_id_str,
+                    "timestamp": now.isoformat(),
+                },
+            ),
+            name=f"commitment_ws:{char_id_str}:{user_id}",
+        )
+    spawn_background(
+        create_notification(
+            user_id=user_id,
+            notif_type="share",
+            title=f"{char_name} 兑现了与你的约定",
+            content=content[:200],
+        ),
+        name=f"commitment_notif:{char_id_str}:{user_id}",
+    )
+    if qq_numbers:
+        await _push_share_to_qq(character_id, content, qq_numbers=sorted(set(qq_numbers)))
+    logger.info("commitment_followup_sent", character_id=char_id_str, user_id=user_id, plan_title=plan_title)
+    return {"sent": True, "user_id": user_id, "content": content}
+
+
+async def run_commitment_followup_if_any(
+    *,
+    character_id: UUID,
+    completed_plans: list[tuple[UUID, str]],
+    action_summary: str = "",
+) -> int:
+    """检查刚完成的计划是否绑定了聊天承诺 user_id；命中则定向回信并消费映射键。"""
+    import json as _json
+
+    from src.runtime import get_redis
+
+    redis = get_redis()
+    if redis is None or not completed_plans:
+        return 0
+    sent_count = 0
+    for plan_id, fallback_title in completed_plans:
+        key = f"plan:commitment_user:{plan_id}"
+        try:
+            raw = await redis.get(key)
+        except Exception:
+            continue
+        if not raw:
+            continue
+        try:
+            text = raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)
+            parsed = _json.loads(text)
+            target_user = str(parsed.get("user_id") or "").strip()
+            title = str(parsed.get("title") or fallback_title or "约定").strip()
+        except Exception:
+            continue
+        if not target_user:
+            continue
+        res = await send_commitment_followup(
+            character_id=character_id,
+            user_id=target_user,
+            plan_title=title,
+            action_summary=action_summary,
+        )
+        if res.get("sent"):
+            sent_count += 1
+            try:
+                await redis.delete(key)
+            except Exception:
+                pass
+    return sent_count

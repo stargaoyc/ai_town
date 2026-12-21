@@ -10,40 +10,53 @@
 
 import asyncio
 import json
-from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Delete, delete, false, func, or_, select, true, tuple_, update
+from sqlalchemy import func, select, update
 from sqlalchemy.engine import CursorResult
-from sqlalchemy.ext.asyncio import AsyncSession
 from structlog import get_logger
 
 from src import runtime
 from src.config import settings
 from src.core.character.actor import ActorEvent, ActorEventKind, ActorSupervisor
 from src.core.clock import parse_world_time as _parse_world_time
-from src.db.models import (
-    Character,
-    CharacterDiary,
-    MemoryEpisode,
-    Message,
-    OutboxEvent,
-    PersonMemory,
-    PersonMemoryEntry,
-    Plan,
-    Reflection,
-    WorldEvent,
-    WorldSnapshot,
-)
-from src.db.repositories import CharacterRepository, MemoryRepository, PlanRepository
+from src.db.models import PersonMemory, PersonMemoryEntry, Plan
+from src.db.repositories import CharacterRepository, PlanRepository
 from src.db.session import db
 from src.memory.daily_plan_service import DailyPlanService
 from src.memory.diary_service import (
     DiaryService,
     diary_trigger_periods,
     world_real_window_seconds,
+)
+from src.scheduler.retention import (  # noqa: F401
+    _delete_in_batches as _delete_in_batches,
+)
+from src.scheduler.retention import (  # noqa: F401
+    _pk_batched_delete as _pk_batched_delete,
+)
+from src.scheduler.retention import (  # noqa: F401
+    _prepare_archive_batches as _prepare_archive_batches,
+)
+from src.scheduler.retention import (  # noqa: F401
+    _summarize_group_items as _summarize_group_items,
+)
+from src.scheduler.retention import (  # noqa: F401
+    memory_retention_loop as memory_retention_loop,
+)
+from src.scheduler.retention import (  # noqa: F401
+    run_cognition_retention_cycle as run_cognition_retention_cycle,
+)
+from src.scheduler.retention import (  # noqa: F401
+    run_memory_retention_cycle as run_memory_retention_cycle,
+)
+from src.scheduler.retention import (  # noqa: F401
+    run_messages_retention_cycle as run_messages_retention_cycle,
+)
+from src.scheduler.retention import (  # noqa: F401
+    run_world_retention_cycle as run_world_retention_cycle,
 )
 
 logger = get_logger(__name__)
@@ -140,8 +153,11 @@ async def character_tick_loop() -> None:
                 await supervisor.prune_inactive(active_ids)
 
                 batch_errors.clear()
+                from src.core.wakeup import filter_due_characters
+
+                due_ids = await filter_due_characters(redis, [c.id for c in characters])
                 enqueued = supervisor.dispatch_batch(
-                    [c.id for c in characters],
+                    due_ids,
                     ActorEvent(kind=ActorEventKind.TICK),
                 )
                 await supervisor.drain(timeout=max(settings.character_tick_seconds * 4, 60))
@@ -613,49 +629,6 @@ async def _merge_profile(prompts: Any, llm: Any, *, profile: str, entries: list[
         return None
 
 
-def _pk_batched_delete(
-    model: type[Any],
-    *conditions: ColumnElement[bool],
-    batch_size: int,
-) -> Delete:
-    """构造单批限量 DELETE：主键 IN (SELECT 主键 ... LIMIT n)
-
-    为什么按主键子查询而非 ctid：ctid 是物理行位置，并发更新下会漂移；
-    主键定位对分区表同样成立——memory_episodes 的复合主键用 row-constructor
-    IN 表达，普通表走单列 IN。ORDER BY 主键保证逐批稳定推进（uuid7 时间有序，
-    近似最旧优先）。
-    """
-    pk_cols = list(model.__table__.primary_key.columns)
-    if len(pk_cols) == 1:
-        col = pk_cols[0]
-        return delete(model).where(col.in_(select(col).where(*conditions).order_by(col).limit(batch_size)))
-    return delete(model).where(
-        tuple_(*pk_cols).in_(select(*pk_cols).where(*conditions).order_by(*pk_cols).limit(batch_size))
-    )
-
-
-async def _delete_in_batches(
-    session: AsyncSession,
-    build_stmt: Callable[[], Delete],
-    batch_size: int,
-) -> int:
-    """循环执行单批删除直至删空，返回总删除行数
-
-    大积压时一次性 DELETE 是长事务：锁与 WAL 在一个语句内一口气生成。
-    每批删除数等于 batch_size 时可能仍有剩余，必须再执行一轮；
-    某轮删除数小于 batch_size 即为最后一批（含 0 行的空轮）。
-    """
-    deleted_total = 0
-    while True:
-        result = cast("CursorResult[Any]", await session.execute(build_stmt()))
-        batch_deleted = int(result.rowcount or 0)
-        deleted_total += batch_deleted
-        logger.debug("retention_delete_batch", batch_deleted=batch_deleted, total=deleted_total)
-        if batch_deleted < batch_size:
-            break
-    return deleted_total
-
-
 async def expire_daily_plans(session_factory: Any | None = None, world_now: datetime | None = None) -> int:
     """将已过世界日期的 active daily 计划置为 expired（无 world_now 时回落真实时间 TTL）。"""
     factory = session_factory or db.session
@@ -697,417 +670,3 @@ async def expire_short_term_plans(world_now: datetime) -> int:
     if total:
         logger.info("short_term_plans_remedied", total=total, world_now=world_now.isoformat())
     return total
-
-
-async def memory_retention_loop() -> None:
-    """定期执行记忆压缩归档、分级清理、世界历史清理、消息清理与认知产物修剪。"""
-    from src.config import settings as _settings
-
-    interval = _settings.memory_retention_interval_seconds
-    logger.info("memory_retention_loop_started", interval=interval, enabled=_settings.memory_retention_enabled)
-
-    while True:
-        try:
-            await asyncio.sleep(interval)
-            await run_memory_retention_cycle()
-            await run_world_retention_cycle()
-            await run_messages_retention_cycle()
-            await run_cognition_retention_cycle()
-        except asyncio.CancelledError:
-            logger.info("memory_retention_loop_cancelled")
-            raise
-        except Exception as e:
-            logger.error("memory_retention_loop_error", error=str(e), exc_info=True)
-
-
-async def run_cognition_retention_cycle(session_factory: Any | None = None) -> dict[str, int]:
-    """单次认知产物清理 + plans 终态修剪（可测试入口）
-
-    覆盖此前无任何清理路径的五类数据：
-    - tier=1 批次反思（tier=2 元反思跨期归纳，永久保留）
-    - 角色日记
-    - Person Memory 已压缩条目（compacted=TRUE 的软归档行此前永不清理）
-    - 归档记忆行（source_type='archive'）：保留期按 created_at 计龄，
-      不继承原事件时间戳——archive.timestamp 仅承载展示/排序语义
-    - 终态计划行（completed/abandoned/expired）：expire_daily_plans 只翻
-      状态不删行，终态行此前无界累积
-
-    各 retention_days<=0 时跳过对应类。所有删除经 _delete_in_batches 分批执行，
-    避免大积压首跑时单语句长事务锁表。返回各类删除行数。
-    """
-    from src.config import settings as _settings
-
-    factory = session_factory or db.session
-    now = datetime.now(UTC)
-    batch_size = _settings.retention_delete_batch_size
-    deleted = {
-        "reflections": 0,
-        "diaries": 0,
-        "pm_entries": 0,
-        "archive_episodes": 0,
-        "plans": 0,
-        "outbox_events": 0,
-    }
-
-    async with factory() as session:
-        days = _settings.reflection_retention_days
-        if days > 0:
-            refl_cutoff = now - timedelta(days=days)
-            deleted["reflections"] = await _delete_in_batches(
-                session,
-                lambda: _pk_batched_delete(
-                    Reflection,
-                    Reflection.tier == 1,
-                    Reflection.created_at < refl_cutoff,
-                    batch_size=batch_size,
-                ),
-                batch_size,
-            )
-
-        days = _settings.diary_retention_days
-        if days > 0:
-            diary_cutoff = now - timedelta(days=days)
-            deleted["diaries"] = await _delete_in_batches(
-                session,
-                lambda: _pk_batched_delete(
-                    CharacterDiary,
-                    CharacterDiary.generated_at < diary_cutoff,
-                    batch_size=batch_size,
-                ),
-                batch_size,
-            )
-
-        days = _settings.person_memory_entry_retention_days
-        if days > 0:
-            pm_cutoff = now - timedelta(days=days)
-            deleted["pm_entries"] = await _delete_in_batches(
-                session,
-                lambda: _pk_batched_delete(
-                    PersonMemoryEntry,
-                    or_(PersonMemoryEntry.compacted.is_(True), PersonMemoryEntry.invalidated_at.is_not(None)),
-                    PersonMemoryEntry.created_at < pm_cutoff,
-                    batch_size=batch_size,
-                ),
-                batch_size,
-            )
-
-        days = _settings.archive_episode_retention_days
-        if days > 0:
-            # 归档保留期按创建时间计龄，不继承原事件时间戳：
-            # archive.timestamp 继承自原事件，旧积压压缩出的归档按它计龄会生来即到期
-            archive_cutoff = now - timedelta(days=days)
-            deleted["archive_episodes"] = await _delete_in_batches(
-                session,
-                lambda: _pk_batched_delete(
-                    MemoryEpisode,
-                    MemoryEpisode.source_type == "archive",
-                    MemoryEpisode.created_at < archive_cutoff,
-                    batch_size=batch_size,
-                ),
-                batch_size,
-            )
-
-        days = _settings.plans_retention_days
-        if days > 0:
-            plans_cutoff = now - timedelta(days=days)
-            deleted["plans"] = await _delete_in_batches(
-                session,
-                lambda: _pk_batched_delete(
-                    Plan,
-                    Plan.status.in_(("completed", "abandoned", "expired")),
-                    Plan.updated_at < plans_cutoff,
-                    batch_size=batch_size,
-                ),
-                batch_size,
-            )
-
-        days = _settings.outbox_events_retention_days
-        if days > 0:
-            outbox_cutoff = now - timedelta(days=days)
-            deleted["outbox_events"] = await _delete_in_batches(
-                session,
-                lambda: _pk_batched_delete(
-                    OutboxEvent,
-                    OutboxEvent.published_at.is_not(None),
-                    OutboxEvent.published_at < outbox_cutoff,
-                    batch_size=batch_size,
-                ),
-                batch_size,
-            )
-
-        await session.commit()
-
-    if any(deleted.values()):
-        logger.info("cognition_retention_done", **deleted)
-    return deleted
-
-
-async def run_messages_retention_cycle(session_factory: Any | None = None) -> int:
-    """单次消息表清理（可测试入口）；返回删除行数
-
-    messages_retention_days=0 表示永久保留，直接跳过。
-    删除经 _pk_batched_delete 分批：WHERE 条件与
-    MessageRepository.delete_older_than 保持一致，后者保留给其他调用方，
-    但本周期不再走它的单条全量 DELETE。
-    """
-    from src.config import settings as _settings
-
-    retention_days = _settings.messages_retention_days
-    if retention_days <= 0:
-        return 0
-
-    cutoff = datetime.now(UTC) - timedelta(days=retention_days)
-    batch_size = _settings.retention_delete_batch_size
-    factory = session_factory or db.session
-    async with factory() as session:
-        deleted = await _delete_in_batches(
-            session,
-            lambda: _pk_batched_delete(Message, Message.created_at < cutoff, batch_size=batch_size),
-            batch_size,
-        )
-
-    if deleted:
-        logger.info("messages_retention_done", deleted=deleted, retention_days=retention_days)
-    return deleted
-
-
-async def run_world_retention_cycle(session_factory: Any | None = None) -> tuple[int, int]:
-    """单次世界历史清理：超期 world_events + 过多 world_snapshots（可测试入口）
-
-    world_events 按创建时间删除超过 WORLD_EVENTS_RETENTION_DAYS 的行；
-    world_snapshots 是冷启动恢复真相源，仅保留最近 WORLD_SNAPSHOTS_KEEP_LATEST 份。
-
-    两类删除均分批执行。快照阈值子查询在批循环外构建一次，
-    与旧单语句语义严格一致——被删行都严格低于阈值，删后重算阈值只会得到同值。
-
-    Returns:
-        (deleted_events, deleted_snapshots)
-    """
-    from src.config import settings as _settings
-
-    factory = session_factory or db.session
-    events_days = _settings.world_events_retention_days
-    cutoff = datetime.now(UTC) - timedelta(days=events_days)
-    keep = _settings.world_snapshots_keep_latest
-    batch_size = _settings.retention_delete_batch_size
-
-    async with factory() as session:
-        deleted_events = 0
-        if events_days > 0:
-            deleted_events = await _delete_in_batches(
-                session,
-                lambda: _pk_batched_delete(WorldEvent, WorldEvent.created_at < cutoff, batch_size=batch_size),
-                batch_size,
-            )
-
-        deleted_snapshots = 0
-        if keep > 0:
-            threshold = (
-                select(WorldSnapshot.tick_id)
-                .order_by(WorldSnapshot.tick_id.desc())
-                .offset(keep - 1)
-                .limit(1)
-                .scalar_subquery()
-            )
-            snap_cond = WorldSnapshot.tick_id < threshold
-            deleted_snapshots = await _delete_in_batches(
-                session,
-                lambda: _pk_batched_delete(WorldSnapshot, snap_cond, batch_size=batch_size),
-                batch_size,
-            )
-
-    if deleted_events or deleted_snapshots:
-        logger.info(
-            "world_retention_done",
-            deleted_events=deleted_events,
-            deleted_snapshots=deleted_snapshots,
-        )
-    return (deleted_events, deleted_snapshots)
-
-
-async def run_memory_retention_cycle(
-    session_factory: Any | None = None,
-) -> tuple[int, int]:
-    """单次保留周期：压缩归档 + 分级删除（可测试入口）
-
-    Args:
-        session_factory: 会话上下文工厂；缺省用全局 db.session（测试可注入共享会话）
-
-    Returns:
-        (archived_groups, deleted_rows)
-    """
-    from src.config import settings as _settings
-
-    if not _settings.memory_retention_enabled:
-        return (0, 0)
-
-    factory = session_factory or db.session
-    now = datetime.now(UTC)
-    low_cutoff = now - timedelta(days=_settings.memory_retention_low_importance_days)
-    mid_cutoff = now - timedelta(days=_settings.memory_retention_mid_importance_days)
-
-    archived_groups = 0
-    deleted_rows = 0
-    compression_active = False
-    deletable_small_ids: list[UUID] = []
-    planned_archives: list[tuple[UUID, str, str, datetime, list[UUID]]] = []
-
-    # 阶段一：短会话读取压缩候选与角色名，绝不在 DB 事务内等待 LLM 摘要 RTT
-    if _settings.memory_compression_enabled:
-        llm = runtime.get_llm()
-        if llm is not None:
-            compression_active = True
-            async with factory() as read_session:
-                read_repo = MemoryRepository(read_session)
-                candidates = await read_repo.fetch_retention_candidates(
-                    low_cutoff,
-                    mid_cutoff,
-                    limit=_settings.memory_compression_batch_limit,
-                )
-                char_ids = {e.character_id for e in candidates}
-                name_by_id: dict[UUID, str] = (
-                    {
-                        row[0]: row[1]
-                        for row in (
-                            await read_session.execute(
-                                select(Character.id, Character.name).where(Character.id.in_(char_ids))
-                            )
-                        ).all()
-                    }
-                    if char_ids
-                    else {}
-                )
-                # 脱离 ORM 会话前拷贝纯值快照，避免跨会话访问延迟属性
-                candidate_snapshots = [(e.id, e.character_id, e.timestamp, e.content) for e in candidates]
-
-            planned_archives, deletable_small_ids = await _prepare_archive_batches(llm, candidate_snapshots, name_by_id)
-
-    # 阶段二：短会话原子落库归档行并执行分级删除（归档行豁免）
-    async with factory() as session:
-        repo = MemoryRepository(session)
-        for character_id, month, digest, last_ts, source_ids in planned_archives:
-            archive = MemoryEpisode(
-                character_id=character_id,
-                content=f"[归档] {month}：{digest}",
-                importance=3,
-                # timestamp 继承原事件仅用于展示/排序；保留期按 created_at 计龄
-                timestamp=last_ts,
-                source_type="archive",
-                materialized=False,
-            )
-            await repo.add(archive)
-            await repo.delete_by_ids(source_ids)
-            archived_groups += 1
-
-        # 压缩激活时只删「低于最小批的小组」——大组必须先压缩成功才允许删除；
-        # 压缩关闭/无 LLM 时保持旧直删行为
-        scope: Any = (
-            (MemoryEpisode.id.in_(deletable_small_ids) if deletable_small_ids else false())
-            if compression_active
-            else true()
-        )
-        # 复用 Repository 的分级保留条件，保证筛选与清理口径一致
-        low_tier, mid_tier = MemoryRepository.retention_tier_conditions(low_cutoff, mid_cutoff)
-        low_stmt = (
-            delete(MemoryEpisode)
-            .where(
-                scope,
-                low_tier,
-            )
-            .returning(MemoryEpisode.id)
-        )
-        low_deleted = list((await session.execute(low_stmt)).scalars())
-
-        mid_stmt = (
-            delete(MemoryEpisode)
-            .where(
-                scope,
-                mid_tier,
-            )
-            .returning(MemoryEpisode.id)
-        )
-        mid_deleted = list((await session.execute(mid_stmt)).scalars())
-        deleted_rows = len(low_deleted) + len(mid_deleted)
-
-    from src.observability.metrics import MEMORY_RETENTION_TOTAL
-
-    MEMORY_RETENTION_TOTAL.labels(kind="compressed").inc(archived_groups)
-    MEMORY_RETENTION_TOTAL.labels(kind="deleted").inc(deleted_rows)
-    logger.info(
-        "memory_retention_completed",
-        archived_groups=archived_groups,
-        deleted_low=len(low_deleted),
-        deleted_mid=len(mid_deleted),
-    )
-    return (archived_groups, deleted_rows)
-
-
-async def _prepare_archive_batches(
-    llm: Any,
-    candidates: list[tuple[UUID, UUID, datetime, str]],
-    character_names: dict[UUID, str],
-) -> tuple[list[tuple[UUID, str, str, datetime, list[UUID]]], list[UUID]]:
-    """在数据库事务外按角色×月份分组调用 LLM 生成归档摘要。
-
-    不变量：LLM 摘要失败（或解析失败）时整组跳过、原始行保留——绝不未压缩先删除。
-    """
-    from src.config import settings as _settings
-
-    groups: dict[tuple[UUID, str], list[tuple[UUID, datetime, str]]] = {}
-    for ep_id, character_id, ts, content in candidates:
-        key = (character_id, ts.strftime("%Y-%m"))
-        groups.setdefault(key, []).append((ep_id, ts, content))
-
-    prompts = runtime.get_prompts()
-    planned: list[tuple[UUID, str, str, datetime, list[UUID]]] = []
-    small_ids: list[UUID] = []
-    for (character_id, month), items in groups.items():
-        if len(items) < _settings.memory_compression_min_batch:
-            small_ids.extend(ep_id for ep_id, _ts, _content in items)
-            continue
-        digest = await _summarize_group_items(
-            prompts,
-            llm,
-            month,
-            items,
-            character_names.get(character_id, str(character_id)),
-        )
-        if not digest:
-            continue
-        planned.append((character_id, month, digest, items[-1][1], [ep_id for ep_id, _ts, _c in items]))
-    return planned, small_ids
-
-
-async def _summarize_group_items(
-    prompts: Any,
-    llm: Any,
-    month: str,
-    items: list[tuple[UUID, datetime, str]],
-    character_name: str,
-) -> str | None:
-    """LLM 生成单组月度摘要；任何失败返回 None（调用方跳过该组）。"""
-    if prompts is None:
-        logger.warning("memory_compression_prompts_unavailable")
-        return None
-    memories_text = "\n".join(f"- [{ts:%d %H:%M}] {content}" for _ep_id, ts, content in items)
-    prompt = prompts.render(
-        "memory_compress",
-        character_name=character_name,
-        month=month,
-        memories_text=memories_text,
-    )
-    try:
-        try:
-            response = await llm.chat(prompt, model="utility")
-        except TypeError:
-            response = await llm.chat(prompt)
-        text = response.strip()
-        if text.startswith("```"):
-            text = "\n".join(ln for ln in text.split("\n") if not ln.startswith("```")).strip()
-        start, end = text.find("{"), text.rfind("}") + 1
-        parsed = json.loads(text[start:end])
-        digest = parsed.get("digest")
-        return digest.strip() if isinstance(digest, str) and digest.strip() else None
-    except Exception as e:
-        logger.warning("memory_compression_llm_failed", error=str(e))
-        return None

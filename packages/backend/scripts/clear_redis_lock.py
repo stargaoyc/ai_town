@@ -1,4 +1,5 @@
 """清理 Redis 中的世界引擎 leader 锁"""
+
 import asyncio
 
 import redis.asyncio as aioredis

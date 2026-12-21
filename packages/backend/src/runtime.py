@@ -353,7 +353,9 @@ async def fetch_notifications(
 
     items_key = notification_items_key(user_id)
     index_key = notification_index_key(user_id)
-    ids = await redis.zrevrange(index_key, 0, max(limit - 1, 0))
+    # 仅看未读时先放宽扫描窗口至用户通知上限，避免顶部已读通知把较早未读条目挤出 limit
+    fetch_count = _MAX_NOTIFICATIONS_PER_USER if unread_only else max(limit, 1)
+    ids = await redis.zrevrange(index_key, 0, fetch_count - 1)
     notifications: list[dict[str, Any]] = []
 
     if ids:
@@ -367,18 +369,22 @@ async def fetch_notifications(
                 if unread_only and notif.get("read"):
                     continue
                 notifications.append(notif)
+                if len(notifications) >= limit:
+                    break
             except (json.JSONDecodeError, TypeError):
                 continue
         return notifications
 
     # 兼容历史 List 键
-    legacy_raw = await redis.lrange(notification_key(user_id), 0, max(limit - 1, 0))
+    legacy_raw = await redis.lrange(notification_key(user_id), 0, fetch_count - 1)
     for raw in legacy_raw:
         try:
             notif = json.loads(raw)
             if unread_only and notif.get("read"):
                 continue
             notifications.append(notif)
+            if len(notifications) >= limit:
+                break
         except (json.JSONDecodeError, TypeError):
             continue
     return notifications

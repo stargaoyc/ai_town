@@ -25,6 +25,7 @@ import {
   ErrorDisplay,
   EmptyState,
 } from "@/components/ui";
+import { ObservabilityHubNav } from "@/components/monitoring/EmergencePanel";
 import { useMessageStats } from "@/lib/queries";
 
 export const Route = createFileRoute("/cost")({
@@ -98,6 +99,8 @@ function CostPage() {
         backTo="/admin"
         backLabel="返回管理"
       />
+
+      <ObservabilityHubNav active="/cost" />
 
       {isLoading && <LoadingSpinner text="正在加载统计数据..." />}
       {error && <ErrorDisplay error={error} />}

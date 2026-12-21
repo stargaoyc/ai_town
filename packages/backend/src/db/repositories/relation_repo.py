@@ -7,6 +7,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from structlog import get_logger
 
@@ -53,7 +54,7 @@ class RelationRepository(BaseRepository[Relation]):
         )
 
     async def get_or_create(self, character_id: UUID, target_id: UUID) -> Relation:
-        """获取或创建关系记录（不存在则以默认值创建）"""
+        """原子获取或创建关系记录（ON CONFLICT DO NOTHING 防并发首聊主键冲突）。"""
         stmt = select(Relation).where(
             Relation.character_id == character_id,
             Relation.target_id == target_id,
@@ -63,9 +64,20 @@ class RelationRepository(BaseRepository[Relation]):
         if rel is not None:
             return rel
 
-        rel = Relation(character_id=character_id, target_id=target_id)
-        self.session.add(rel)
+        insert_stmt = (
+            pg_insert(Relation)
+            .values(character_id=character_id, target_id=target_id)
+            .on_conflict_do_nothing(index_elements=[Relation.character_id, Relation.target_id])
+        )
+        await self.session.execute(insert_stmt)
         await self.session.flush()
+        result_after = await self.session.execute(stmt)
+        rel = result_after.scalar_one_or_none()
+        if rel is None:
+            # 轻量单测假会话不支持 PG dialect INSERT 时回退 ORM add
+            rel = Relation(character_id=character_id, target_id=target_id)
+            self.session.add(rel)
+            await self.session.flush()
         logger.info(
             "relation_created",
             character_id=str(character_id),

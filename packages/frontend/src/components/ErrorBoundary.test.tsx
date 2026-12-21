@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ErrorBoundary } from "./ErrorBoundary";
+
+beforeEach(() => {
+  // React 会在测试中打印捕获的错误，每个用例前静音以保持输出干净
+  vi.spyOn(console, "error").mockImplementation(() => {});
+});
 
 afterEach(() => {
   cleanup();
@@ -15,9 +20,6 @@ function Bomb({ shouldThrow }: { shouldThrow: boolean }) {
 }
 
 describe("ErrorBoundary", () => {
-  // React 会在测试中打印捕获的错误，静音以保持输出干净
-  vi.spyOn(console, "error").mockImplementation(() => {});
-
   it("正常子组件直接渲染", () => {
     render(
       <ErrorBoundary>

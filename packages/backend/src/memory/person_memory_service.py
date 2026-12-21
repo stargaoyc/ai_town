@@ -422,13 +422,31 @@ class PersonMemoryService:
             return 0
 
         try:
+            created_plans: list[Any] = []
             async with self.session_factory() as session:
                 created = await PlanChangeApplier.create_plans(
                     PlanRepository(session),
                     character_id,
                     plan_changes,
                     world_time=world_now,
+                    created_out=created_plans,
                 )
+            if created and redis is not None:
+                # 绑定承诺计划 ID -> 提出约定的 user_id（TTL 14 天），供履约完成后定向回信
+                for plan_obj in created_plans:
+                    plan_id = getattr(plan_obj, "id", None)
+                    if plan_id is not None and hasattr(redis, "set"):
+                        try:
+                            payload = json.dumps(
+                                {"user_id": user_id, "title": str(getattr(plan_obj, "title", "") or "")},
+                                ensure_ascii=False,
+                            )
+                            await redis.set(f"plan:commitment_user:{plan_id}", payload, ex=14 * 86400)
+                        except Exception:
+                            pass
+                from src.core.wakeup import trigger_immediate_wakeup
+
+                await trigger_immediate_wakeup(redis, character_id)
             if created:
                 logger.info(
                     "person_memory_commitments_materialized",

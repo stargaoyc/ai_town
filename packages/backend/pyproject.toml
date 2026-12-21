@@ -61,6 +61,8 @@ packages = ["src"]
 [tool.ruff]
 line-length = 120
 target-version = "py313"
+# 历史 Alembic 迁移脚本属于只读时间轴快照，排除格式化检查以保持版本校验稳定
+extend-exclude = ["alembic"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]

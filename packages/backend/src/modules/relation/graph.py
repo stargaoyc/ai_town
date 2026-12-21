@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.db.models.relation import Relation
 from src.db.repositories.relation_repo import RelationRepository
+from src.db.session import register_post_commit
 
 logger = structlog.get_logger(__name__)
 
@@ -63,10 +64,34 @@ class RelationGraph:
         (0, "stranger"),
     ]
 
-    def __init__(self, session: AsyncSession, redis: Redis):
+    def __init__(self, session: AsyncSession, redis: Redis, *, defer_cache: bool = False):
         self.session = session
         self.redis = redis
         self.repo = RelationRepository(session)
+        self.defer_cache = defer_cache
+        self._pending_cache_relations: list[Relation] = []
+
+    async def flush_cache(self) -> int:
+        """在调用方 PG 事务 commit 成功后统一刷新暂存的 Redis 关系缓存，杜绝回滚脏缓存。"""
+        if not self._pending_cache_relations:
+            return 0
+        pending = list(self._pending_cache_relations)
+        self._pending_cache_relations.clear()
+        for rel in pending:
+            await self._cache_relation(rel)
+        return len(pending)
+
+    def _enqueue_or_cache(self, relation: Relation) -> bool:
+        """defer_cache=True 时人工暂存；否则若会话支持 post_commit 钩子则自动延后至 PG 提交后刷新。"""
+        if self.defer_cache:
+            self._pending_cache_relations.append(relation)
+            return True
+        snapshot = self._to_snapshot(relation)
+
+        async def _write_after_commit() -> None:
+            await self._cache_snapshot(snapshot)
+
+        return register_post_commit(self.session, _write_after_commit)
 
     async def ensure_relation(self, char_a: UUID, char_b: UUID) -> tuple[Relation, Relation]:
         """确保两个角色间存在双向关系记录
@@ -84,11 +109,13 @@ class RelationGraph:
         rel_ab = await self.repo.get_or_create(char_a, char_b)
         rel_ba = await self.repo.get_or_create(char_b, char_a)
 
-        # 缓存到 Redis
-        await self._cache_relation(rel_ab)
-        await self._cache_relation(rel_ba)
+        # 缓存到 Redis（defer_cache=True 时延后至主 PG 事务 commit 后统一刷新）
+        if not self._enqueue_or_cache(rel_ab):
+            await self._cache_relation(rel_ab)
+        if not self._enqueue_or_cache(rel_ba):
+            await self._cache_relation(rel_ba)
 
-        logger.debug("关系已确保: %s <-> %s", char_a, char_b)
+        logger.debug("relation_ensured", char_a=str(char_a), char_b=str(char_b))
         return rel_ab, rel_ba
 
     async def update_on_interaction(
@@ -168,8 +195,10 @@ class RelationGraph:
         rel_ba.last_interaction_at = now
         if eff_notes_ba is not None:
             rel_ba.notes = eff_notes_ba
-        await self._cache_relation(rel_ab)
-        await self._cache_relation(rel_ba)
+        if not self._enqueue_or_cache(rel_ab):
+            await self._cache_relation(rel_ab)
+        if not self._enqueue_or_cache(rel_ba):
+            await self._cache_relation(rel_ba)
 
         # 记录关系类型变化
         if new_type_ab != old_type_ab:
@@ -201,7 +230,7 @@ class RelationGraph:
                 relationship_type=str(cached.get("relationship_type", "stranger")),
                 strength=int(cached.get("strength", 20)),
                 last_interaction_at=last_dt,
-                notes=str(notes_raw) if notes_raw is not None else None,
+                notes=str(notes_raw) if notes_raw else None,
             )
 
         rel = await self.repo.get_or_create(character_id, target_id)
@@ -220,22 +249,26 @@ class RelationGraph:
                 return rel_type
         return "stranger"
 
-    async def _cache_relation(self, relation: Relation) -> None:
-        """缓存关系快照到 Redis 并设置 TTL，防止冷门关系永久占用内存。"""
+    async def _cache_snapshot(self, snapshot: RelationSnapshot) -> None:
+        """写入不可变关系快照至 Redis 并设置 TTL，避免提交后访问过期 ORM 属性。"""
         key = self.RELATION_KEY.format(
-            character_id=relation.character_id,
-            target_id=relation.target_id,
+            character_id=snapshot.character_id,
+            target_id=snapshot.target_id,
         )
         await self.redis.hset(
             key,
             mapping={
-                "relationship_type": relation.relationship_type,
-                "strength": str(relation.strength),
-                "notes": relation.notes or "",
-                "last_interaction_at": relation.last_interaction_at.isoformat() if relation.last_interaction_at else "",
+                "relationship_type": snapshot.relationship_type,
+                "strength": str(snapshot.strength),
+                "notes": snapshot.notes or "",
+                "last_interaction_at": snapshot.last_interaction_at.isoformat() if snapshot.last_interaction_at else "",
             },
         )
         await self.redis.expire(key, self.RELATION_CACHE_TTL_SECONDS)
+
+    async def _cache_relation(self, relation: Relation) -> None:
+        """缓存关系快照到 Redis 并设置 TTL，防止冷门关系永久占用内存。"""
+        await self._cache_snapshot(self._to_snapshot(relation))
 
     @staticmethod
     def _to_snapshot(relation: Relation) -> RelationSnapshot:

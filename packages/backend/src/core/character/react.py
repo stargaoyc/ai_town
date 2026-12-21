@@ -234,7 +234,10 @@ class ReactMixin:
         """将 ReAct 阶段暂存的关系增量、双向送礼与工具记忆落入主事务（任一失败整体回滚）。"""
         import src.core.character.tick as tick_mod
 
-        graph = tick_mod.RelationGraph(session, self.redis)
+        try:
+            graph = tick_mod.RelationGraph(session, self.redis, defer_cache=True)
+        except TypeError:
+            graph = tick_mod.RelationGraph(session, self.redis)
         for item in context.get("pending_relation_deltas") or []:
             rel_target = UUID(str(item["target_id"]))
             delta = int(item["delta"])
@@ -247,6 +250,8 @@ class ReactMixin:
                 delta=delta,
                 new_strength=snap_ab.strength,
             )
+        if hasattr(graph, "flush_cache") and getattr(graph, "defer_cache", False):
+            context.setdefault("post_commit_relation_graphs", []).append(graph)
 
         pending_gifts = context.get("pending_recipient_gifts") or []
         if pending_gifts:

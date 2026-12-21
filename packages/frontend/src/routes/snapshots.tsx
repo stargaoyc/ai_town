@@ -11,6 +11,7 @@ import {
   EmptyState,
   StatusBadge,
 } from "@/components/ui";
+import { ObservabilityHubNav } from "@/components/monitoring/EmergencePanel";
 import { useWorldSnapshots } from "@/lib/queries";
 import type { SnapshotEntry } from "@/lib/api";
 
@@ -150,6 +151,8 @@ function SnapshotsPage() {
         backTo="/admin"
         backLabel="返回管理"
       />
+
+      <ObservabilityHubNav active="/snapshots" />
 
       {/* 顶部统计 */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

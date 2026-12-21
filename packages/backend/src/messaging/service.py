@@ -20,7 +20,6 @@ person_memory_entries），不写入 memory_episodes——角色间经历与
 from __future__ import annotations
 
 import json
-import random
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -41,6 +40,51 @@ from src.db.repositories import (
 )
 from src.llm import LLMClient, PromptTemplates
 from src.llm.client import bind_cost_scope, clear_cost_scope
+from src.messaging.reply_utils import (
+    _GREETING_MATCHERS as _GREETING_MATCHERS,
+)
+from src.messaging.reply_utils import (
+    _OUTBOUND_LEAK_PATTERNS as _OUTBOUND_LEAK_PATTERNS,
+)
+from src.messaging.reply_utils import (
+    DEFAULT_ERROR_REPLY as DEFAULT_ERROR_REPLY,
+)
+from src.messaging.reply_utils import (
+    GREETING_KEYWORDS as GREETING_KEYWORDS,
+)
+from src.messaging.reply_utils import (
+    GROUP_REPLY_EMOTION_PROBABILITY as GROUP_REPLY_EMOTION_PROBABILITY,
+)
+from src.messaging.reply_utils import (
+    GROUP_REPLY_GREETING_PROBABILITY as GROUP_REPLY_GREETING_PROBABILITY,
+)
+from src.messaging.reply_utils import (
+    GROUP_REPLY_LLM_NO_FALLBACK as GROUP_REPLY_LLM_NO_FALLBACK,
+)
+from src.messaging.reply_utils import (
+    GROUP_REPLY_PROBABILITY_CAP as GROUP_REPLY_PROBABILITY_CAP,
+)
+from src.messaging.reply_utils import (
+    REPLY_EXTRACTION_FALLBACK as REPLY_EXTRACTION_FALLBACK,
+)
+from src.messaging.reply_utils import (
+    JsonFieldStreamExtractor as JsonFieldStreamExtractor,
+)
+from src.messaging.reply_utils import (
+    _build_greeting_matchers as _build_greeting_matchers,
+)
+from src.messaging.reply_utils import (
+    _filter_outbound_reply as _filter_outbound_reply,
+)
+from src.messaging.reply_utils import (
+    _match_greeting_keyword as _match_greeting_keyword,
+)
+from src.messaging.reply_utils import (
+    _probability_roll as _probability_roll,
+)
+from src.messaging.reply_utils import (
+    extract_chat_response,
+)
 from src.observability.langfuse_tracing import bind_chat_context, clear_chat_context
 from src.observability.tracing import trace_span
 from src.security.prompt_guard import PromptGuard
@@ -64,171 +108,6 @@ COMPRESSED_HISTORY_LIMIT = 10  # 压缩后保留最近 10 条原文
 _COGNITION_ITEM_MAX_CHARS = 300
 # 认知未开启/无数据/加载失败时统一占位：模板键恒存在，render_system 才能渲染
 _COGNITION_EMPTY_TEXT = "暂无"
-
-# 默认错误回复（LLM 失败时返回，避免用户会话阻塞）
-DEFAULT_ERROR_REPLY = "（角色陷入了沉思，未能给出回复，请稍后再试）"
-
-# LLM 输出无法解析出 response 字段时的兜底回复
-# 直接把 raw JSON/blob 原文透传给用户会暴露工程噪音，改用固定歉意文案；
-# 原始输出记 warning 日志供排查
-REPLY_EXTRACTION_FALLBACK = "（未能完全理解，换个说法试试）"
-
-
-class JsonFieldStreamExtractor:
-    """增量提取流式 JSON 中指定字符串字段的纯文本增量。
-
-    用于从 chat.yaml 约定的 `{"response": "...", "emotion": "...", "action": "..."}`
-    原始 token 流中实时剥离 JSON 骨架，仅吐出人类可读的回复正文增量。
-    """
-
-    def __init__(self, field: str = "response") -> None:
-        self._field_pattern = re.compile(rf'"{re.escape(field)}"\s*[:：]\s*"')
-        self._header_buf = ""
-        self._state: str = "seeking"  # seeking | reading | done
-        self._escape = False
-        self._unicode_buf: str | None = None
-
-    def feed(self, chunk: str) -> str:
-        """喂入一段原始 token，返回本段解码出的纯文本增量（无新增则返回空串）。"""
-        if not chunk or self._state == "done":
-            return ""
-
-        if self._state == "seeking":
-            self._header_buf += chunk
-            match = self._field_pattern.search(self._header_buf)
-            if match is None:
-                return ""
-            self._state = "reading"
-            remainder = self._header_buf[match.end() :]
-            self._header_buf = ""
-            return self._consume_value(remainder)
-
-        return self._consume_value(chunk)
-
-    def _consume_value(self, text: str) -> str:
-        out: list[str] = []
-        for ch in text:
-            if self._state == "done":
-                break
-            if self._unicode_buf is not None:
-                self._unicode_buf += ch
-                if len(self._unicode_buf) == 4:
-                    try:
-                        out.append(chr(int(self._unicode_buf, 16)))
-                    except ValueError:
-                        out.append("\\u" + self._unicode_buf)
-                    self._unicode_buf = None
-                continue
-            if self._escape:
-                self._escape = False
-                if ch == "n":
-                    out.append("\n")
-                elif ch == "r":
-                    out.append("\r")
-                elif ch == "t":
-                    out.append("\t")
-                elif ch == "u":
-                    self._unicode_buf = ""
-                else:
-                    out.append(ch)
-                continue
-            if ch == "\\":
-                self._escape = True
-                continue
-            if ch == '"':
-                self._state = "done"
-                break
-            out.append(ch)
-        return "".join(out)
-
-
-# 出站回复泄露过滤：剥离内部 UUID、字段名、残留 JSON 键、AI 身份自曝与游戏化数值
-_OUTBOUND_LEAK_PATTERNS: tuple[tuple[str, str], ...] = (
-    ("uuid", r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"),
-    ("field_name", r"\b(user_id|character_id|action_id|tick_id|conversation_id|episode_id)\b"),
-    ("json_key", r'["\u201c](?:response|emotion|action)["\u201d]\s*[:：]'),
-    ("persona_meta", r"(?:作为(?:一个|一名)?\s*)?(?:AI\s*(?:大?语言模型|助手|模型)|大?语言模型|人工智能模型)"),
-    ("stat_value", r"(?:精力|体力|饱腹度|社交精力|手机电量|好感度)(?:值|是|为|[:：])?\s*\d+\s*/\s*100"),
-)
-
-
-def _filter_outbound_reply(text: str) -> str:
-    """剥离出站回复中的内部标识与工程痕迹。"""
-    cleaned = text
-    for desc, pattern in _OUTBOUND_LEAK_PATTERNS:
-        cleaned = re.sub(pattern, f"[{desc}]", cleaned, flags=re.IGNORECASE)
-    return cleaned
-
-
-# 群聊智能回复各分支的回复概率（互斥分支非叠加，最终回复率为各触发路径的组合上界）
-GROUP_REPLY_PROBABILITY_CAP = 0.7  # 疑问句启发式回复概率
-GROUP_REPLY_EMOTION_PROBABILITY = 0.5  # 情绪句启发式回复概率
-# 问候语命中回复概率（0.9 闸门避免与其他关键词机器人确定性互答）
-GROUP_REPLY_GREETING_PROBABILITY = 0.9
-GROUP_REPLY_LLM_NO_FALLBACK = 0.15  # LLM 判定不回复后的活跃度兜底
-
-
-def _probability_roll(p: float) -> bool:
-    """统一概率闸门：所有随机回复分支必须经过此处，保证概率语义单一可审计"""
-    return random.random() < p
-
-
-# 群聊智能回复：常见问候语关键词（命中则直接回复）
-GREETING_KEYWORDS = frozenset(
-    {
-        "你好",
-        "您好",
-        "嗨",
-        "哈喽",
-        "hello",
-        "hi",
-        "hey",
-        "早上好",
-        "下午好",
-        "晚上好",
-        "早安",
-        "晚安",
-        "午安",
-        "在吗",
-        "在不在",
-        "有人吗",
-        "你好呀",
-        "你好啊",
-        "哈喽啊",
-        "大家好",
-    }
-)
-
-
-def _build_greeting_matchers() -> tuple[tuple[str, re.Pattern[str]], ...]:
-    """问候关键词编译为匹配器：纯 ASCII 词用词边界，CJK 词用子串
-
-    ASCII 词必须整词命中——裸子串会让 hi/hey 命中 this/they/which 的内部，
-    使 0.9 概率的问候层在混合语言群里变成误报引擎；CJK 无词边界概念，
-    子串匹配才能覆盖「早上好呀」等扩展语气形式。按关键词排序保证
-    多词同时命中时的决策与 reason 确定性。
-    """
-    return tuple(
-        (
-            keyword,
-            re.compile(rf"\b{re.escape(keyword)}\b", re.IGNORECASE)
-            if keyword.isascii()
-            else re.compile(re.escape(keyword), re.IGNORECASE),
-        )
-        for keyword in sorted(GREETING_KEYWORDS)
-    )
-
-
-_GREETING_MATCHERS = _build_greeting_matchers()
-
-
-def _match_greeting_keyword(text: str) -> str | None:
-    """边界感知的问候语匹配：命中返回首个关键词，未命中返回 None"""
-    for keyword, matcher in _GREETING_MATCHERS:
-        if matcher.search(text):
-            return keyword
-    return None
-
 
 # 匹配 [CQ:xxx,...] 码（OneBot 图片/表情/at 等）
 _CQ_CODE_PATTERN = re.compile(r"\[CQ:[^\]]+\]")
@@ -543,6 +422,10 @@ class MessageService:
             conversation_id=conversation.id,
             limit=DEFAULT_HISTORY_LIMIT,
         )
+        # 在进入多会话上下文读取与长耗时 LLM 流式生成前先提交用户消息并归还数据库连接，
+        # 避免高并发下持外层连接再开嵌套 db.session() 触发连接池自死锁或长时间 idle-in-transaction
+        await self.session.commit()
+
         # 排除刚写入的用户消息（避免在 history 中重复）
         # list_recent 返回最近 N 条含刚写入的，需确保末尾为用户消息
         context = await self._build_context(
@@ -593,6 +476,8 @@ class MessageService:
             cost=cost,
             extra_data={"error": error} if error else None,
         )
+        # 回复落库后立即提交，再执行可能触发 LLM 摘要的上下文压缩，避免持事务等待压缩 HTTP RTT
+        await self.session.commit()
 
         # 7. 更新会话（轻量更新 last_message_at，必要时压缩 context）
         await self._maybe_compress_context(conversation, character)
@@ -1103,69 +988,8 @@ class MessageService:
 
     @staticmethod
     def _extract_chat_response(raw: str) -> str:
-        """从 LLM 输出中提取回复文本
-
-        chat.yaml 要求输出 JSON：{"response": "...", "emotion": "...", "action": "..."}
-        但 LLM 可能：
-        1. 直接返回纯文本（旧模型或配置变更）
-        2. 返回带 markdown code fence 的 JSON
-        3. 返回 JSON 但带额外说明文字
-        4. 返回 malformed JSON（缺少逗号、引号不匹配等）
-
-        本方法依次尝试：
-        1. 标准 JSON 解析
-        2. 正则提取 "response" 字段值
-        3. 返回原文
-
-        Args:
-            raw: LLM 原始输出
-
-        Returns:
-            提取后的回复文本
-        """
-        text = raw.strip()
-        # 去除可能的 markdown code fence
-        if text.startswith("```"):
-            lines = text.split("\n")
-            if lines[0].startswith("```"):
-                lines = lines[1:]
-            if lines and lines[-1].startswith("```"):
-                lines = lines[:-1]
-            text = "\n".join(lines).strip()
-
-        # 策略1：标准 JSON 解析
-        try:
-            data = json.loads(text)
-            if isinstance(data, dict):
-                response = data.get("response")
-                if isinstance(response, str) and response.strip():
-                    return response.strip()
-        except (json.JSONDecodeError, TypeError):
-            pass
-
-        # 策略2：正则提取 "response" 字段值（容错 malformed JSON）
-        # 匹配 "response": "..." 或 "response"："..."（中文冒号）
-        # 支持转义引号和跨行内容
-        match = re.search(
-            r'"response"\s*[:：]\s*"((?:[^"\\]|\\.)*)"',
-            text,
-            re.DOTALL,
-        )
-        if match:
-            value = match.group(1)
-            # 反转义常见的转义序列
-            value = value.replace("\\n", "\n").replace("\\'", "'").replace('\\"', '"')
-            if value.strip():
-                return value.strip()
-
-        # 策略3：未解析出 response 字段，说明输出不符合 chat.yaml 的 JSON 契约。
-        # 不再透传 raw 原文（可能是 JSON 垃圾），改为固定歉意文案；原文入日志排查
-        logger.warning(
-            "chat_reply_extraction_failed",
-            raw_length=len(text),
-            raw_preview=text[:300],
-        )
-        return REPLY_EXTRACTION_FALLBACK
+        """从 LLM 输出中提取回复文本（委托 reply_utils.extract_chat_response）。"""
+        return extract_chat_response(raw)
 
     async def _maybe_compress_context(
         self,
@@ -1207,6 +1031,9 @@ class MessageService:
         if not to_compress:
             await self.conversation_repo.touch_last_message(conversation.id)
             return
+
+        # 压缩前先提交只读查询事务释放连接，避免在 DB 事务中等待 LLM 摘要 RTT
+        await self.session.commit()
 
         prior_summary = str(existing_context.get("summary") or "").strip()
         lines = [

@@ -54,6 +54,8 @@ class Plan(Base):
     progress: Mapped[int] = mapped_column(Integer, default=0, comment="进度 0-100")
     # 0024 迁移：short_term 计划顺延计数（deadline 已过时补救顺延，达上限强制过期防膨胀）
     extend_count: Mapped[int] = mapped_column(Integer, default=0, comment="短期计划顺延次数")
+    # 0028 迁移：若本计划源自与用户的对话承诺，记录提出约定的 user_id 供完成后定向异步回信
+    source_user_id: Mapped[str | None] = mapped_column(String(100), nullable=True, comment="对话承诺来源用户 ID")
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default="now()", comment="创建时间")
     updated_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), server_default="now()", onupdate=func.now(), comment="更新时间（触发器自动维护）"

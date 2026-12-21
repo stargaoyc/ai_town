@@ -1,9 +1,10 @@
 import { Link } from "@tanstack/react-router";
 import { ExternalLink, MessageCircle, Navigation, Sparkles } from "lucide-react";
+import { CharacterAvatar } from "@/components/CharacterAvatar";
 import { GlassCard, ProgressBar, StatusBadge } from "@/components/ui";
 import type { MapCharacter, MapScene } from "@/lib/api-types";
 import { useAuthStore } from "@/stores/auth";
-import { avatarColor, MOOD_EMOJI, SCENE_LAYOUT } from "./mapConstants";
+import { MOOD_EMOJI, SCENE_LAYOUT } from "./mapConstants";
 
 interface TownMapInspectorProps {
   scenes: MapScene[];
@@ -37,12 +38,13 @@ export function TownMapInspector({
       {selectedCharacter && (
         <GlassCard hover={false} className="space-y-3 border-sakura-200/80">
           <div className="flex items-center gap-3 min-w-0">
-            <div
-              className="w-11 h-11 rounded-2xl flex items-center justify-center text-white font-bold text-lg shadow-md shrink-0"
-              style={{ backgroundColor: avatarColor(selectedCharacter.id) }}
-            >
-              {selectedCharacter.name.slice(0, 1)}
-            </div>
+            <CharacterAvatar
+              name={selectedCharacter.name}
+              occupation={selectedCharacter.occupation}
+              moodEmoji={MOOD_EMOJI[selectedCharacter.mood ?? ""] ?? "😌"}
+              size="sm"
+              className="!w-11 !h-11"
+            />
             <div className="min-w-0">
               <div className="font-semibold text-twilight-700 truncate flex items-center gap-1.5">
                 {selectedCharacter.name}
@@ -187,12 +189,13 @@ export function TownMapInspector({
                         : "bg-white/60 border-white/50 hover:bg-white/85"
                     }`}
                   >
-                    <span
-                      className="w-7 h-7 rounded-lg text-white text-xs font-bold flex items-center justify-center shrink-0"
-                      style={{ backgroundColor: avatarColor(ch.id) }}
-                    >
-                      {ch.name.slice(0, 1)}
-                    </span>
+                    <CharacterAvatar
+                      name={ch.name}
+                      occupation={ch.occupation}
+                      moodEmoji={MOOD_EMOJI[ch.mood ?? ""] ?? null}
+                      size="sm"
+                      className="!w-8 !h-8 !rounded-lg"
+                    />
                     <div className="min-w-0 flex-1">
                       <div className="text-xs font-medium text-twilight-700 truncate">
                         {ch.name} {MOOD_EMOJI[ch.mood ?? ""] ?? ""}

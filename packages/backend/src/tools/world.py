@@ -23,9 +23,9 @@ from typing import Any
 import structlog
 import yaml
 
+from src.actions.world_pack import resolve_world_pack_paths
 from src.db.repositories import CharacterRepository
 from src.db.session import db
-from src.paths import find_project_root
 from src.runtime import get_redis, get_scene_loader
 
 logger = structlog.get_logger()
@@ -33,9 +33,6 @@ logger = structlog.get_logger()
 # Redis 键名
 WORLD_STATE_KEY = "world:state"
 WORLD_TIME_KEY = "world:state:time"
-
-# 场景配置文件路径（经 find_project_root 兼容仓库/容器两种布局）
-_SCENES_PATH = find_project_root() / "configs" / "scenes.yaml"
 
 
 def _decode(value: Any) -> str:
@@ -73,7 +70,8 @@ def _load_scenes() -> list[dict[str, Any]]:
                 }
                 for s in loaded.values()
             ]
-    with open(_SCENES_PATH, encoding="utf-8") as f:
+    scenes_path = resolve_world_pack_paths().scenes_yaml
+    with open(scenes_path, encoding="utf-8") as f:
         data = yaml.safe_load(f)
     if not data:
         return []

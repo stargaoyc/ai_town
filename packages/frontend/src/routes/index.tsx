@@ -2,6 +2,8 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { motion } from "framer-motion";
 import { Activity, Clock, Map as MapIcon, MessageCircle, Sparkles, Users } from "lucide-react";
 import { GlassCard, ErrorDisplay, StatusBadge, PageHeader, SkeletonList } from "@/components/ui";
+import { CharacterAvatar } from "@/components/CharacterAvatar";
+import { RecommendedCharactersCard } from "@/components/RecommendedCharactersCard";
 import { TownDigestCard } from "@/components/TownDigestCard";
 import { useHealth, useWorld, useCharacters } from "@/lib/queries";
 import { useAuthStore } from "@/stores/auth";
@@ -40,6 +42,9 @@ function HomePage() {
 
       {/* 今日小镇速报（你离开期间的微事件、互动、礼物与日记） */}
       <TownDigestCard />
+
+      {/* 今日初见推荐（性格互补的 3-4 位居民，降低 24 人冷启动门槛） */}
+      <RecommendedCharactersCard />
 
       {/* 沉浸式陪伴主入口（Residents / Town View） */}
       <motion.div
@@ -108,11 +113,20 @@ function HomePage() {
                 key={ch.id}
                 to="/chat/$characterId"
                 params={{ characterId: ch.id }}
-                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/75 border border-sakura-200/60 text-xs text-twilight-600 hover:bg-sakura-50 hover:border-sakura-300 transition-all"
+                className="inline-flex items-center gap-2 pl-1.5 pr-3 py-1 rounded-full bg-white/75 border border-sakura-200/60 text-xs text-twilight-600 hover:bg-sakura-50 hover:border-sakura-300 transition-all"
               >
-                <span className="w-5 h-5 rounded-full bg-gradient-to-br from-sakura-400 to-twilight-400 text-white text-[10px] font-bold flex items-center justify-center">
-                  {ch.name.slice(0, 1)}
-                </span>
+                <CharacterAvatar
+                  name={ch.name}
+                  avatarUrl={ch.avatar_url}
+                  themeColor={
+                    typeof ch.traits?.favorite_color === "string"
+                      ? ch.traits.favorite_color
+                      : undefined
+                  }
+                  occupation={ch.occupation}
+                  size="sm"
+                  className="!w-6 !h-6 !rounded-full"
+                />
                 <span className="font-medium">{ch.name}</span>
                 {ch.occupation && <span className="text-twilight-400">· {ch.occupation}</span>}
               </Link>

@@ -128,6 +128,7 @@ class EpisodeService:
         related_characters: list[UUID] | None = None,
         source_type: str = "action",
         trust_level: str | None = None,
+        event_time: datetime | None = None,
     ) -> MemoryEpisode | None:
         """创建记忆片段
 
@@ -193,13 +194,16 @@ class EpisodeService:
                 llm_importance=final_importance,
             )
 
+        now_utc = datetime.now(UTC)
         episode = MemoryEpisode(
             character_id=character_id,
             content=sanitized_content,
             embedding=None,  # 异步 worker 生成
             materialized=False,  # 标记为未向量化
             importance=final_importance,
-            timestamp=datetime.now(UTC),
+            # 区分事件发生时间（event_time）与入库时间（created_at），避免历史补录扭曲时间轴
+            timestamp=event_time or now_utc,
+            created_at=now_utc,
             action_id=action_id,
             location=location,
             related_characters=related_characters or [],

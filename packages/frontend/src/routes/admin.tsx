@@ -27,49 +27,149 @@ const item = {
   show: { opacity: 1, y: 0 },
 };
 
-// 功能导航项（从原"更多"下拉菜单迁移）
-const toolLinks = [
-  { to: "/import", label: "角色导入", icon: "📥", desc: "导入 YAML 角色卡" },
+// 收敛后的分组功能导航（消除 21 个平铺调试入口的视觉碎片化；单角色档案已整合进角色详情页内部 Tab）
+const navGroups = [
   {
-    to: "/state-charts",
-    label: "状态图表",
-    icon: "📊",
-    desc: "角色状态趋势可视化",
+    title: "可观测中心（统一多标签工作台）",
+    links: [
+      {
+        to: "/monitoring" as const,
+        label: "系统监控 & 涌现健康",
+        icon: "📡",
+        desc: "指标、涌现熵/基尼与实时日志",
+      },
+      {
+        to: "/metrics" as const,
+        label: "Prometheus 指标",
+        icon: "📈",
+        desc: "原始 Prometheus 指标面板",
+      },
+      {
+        to: "/cost" as const,
+        label: "LLM 成本仪表",
+        icon: "💰",
+        desc: "按角色/日期的 Token 与账单",
+      },
+      {
+        to: "/qq-monitor" as const,
+        label: "QQ 通道监控",
+        icon: "💬",
+        desc: "OneBot 入出站消息流",
+      },
+      {
+        to: "/snapshots" as const,
+        label: "世界快照",
+        icon: "📸",
+        desc: "冷启动检查点与状态快照",
+      },
+    ],
   },
   {
-    to: "/memories",
-    label: "记忆时间线",
-    icon: "🧠",
-    desc: "查看角色记忆片段",
+    title: "世界事件、角色卡与会话资产",
+    links: [
+      {
+        to: "/import" as const,
+        label: "角色卡导入",
+        icon: "📥",
+        desc: "导入或批量更新 YAML 角色卡",
+      },
+      {
+        to: "/character-card" as const,
+        label: "角色卡预览",
+        icon: "🎴",
+        desc: "检验角色卡字段与配置",
+      },
+      {
+        to: "/export" as const,
+        label: "聊天记录导出",
+        icon: "📦",
+        desc: "导出指定角色的历史对话",
+      },
+      {
+        to: "/events" as const,
+        label: "世界事件流",
+        icon: "⏱️",
+        desc: "时间/天气/场景/节日差分流",
+      },
+      {
+        to: "/actions" as const,
+        label: "行为审计日志",
+        icon: "📝",
+        desc: "全镇角色行为执行记录",
+      },
+      {
+        to: "/shares" as const,
+        label: "主动分享记录",
+        icon: "📤",
+        desc: "角色主动推送与履约回信历史",
+      },
+      {
+        to: "/conversations" as const,
+        label: "会话总览",
+        icon: "🗨️",
+        desc: "跨角色会话管理",
+      },
+    ],
   },
-  { to: "/diaries", label: "角色日记", icon: "📖", desc: "基于记忆的叙事归档" },
   {
-    to: "/person-memory",
-    label: "用户记忆",
-    icon: "👤",
-    desc: "角色对用户的记忆",
+    title: "全局调试与深度检验（单角色维度已整合至角色详情页 Tab）",
+    links: [
+      {
+        to: "/vector-search" as const,
+        label: "向量检索调试",
+        icon: "🔍",
+        desc: "pgvector 混合检索与相似度测试",
+      },
+      {
+        to: "/person-memory" as const,
+        label: "用户记忆管理",
+        icon: "👤",
+        desc: "查看与排查角色对用户的记忆",
+      },
+      {
+        to: "/relationships" as const,
+        label: "全局关系图谱",
+        icon: "🔗",
+        desc: "全镇角色社交网络",
+      },
+      {
+        to: "/compare" as const,
+        label: "多角色对比",
+        icon: "🔄",
+        desc: "横向对比多位居民状态",
+      },
+      {
+        to: "/memories" as const,
+        label: "记忆时间线",
+        icon: "🧠",
+        desc: "按角色查看情景记忆流",
+      },
+      {
+        to: "/diaries" as const,
+        label: "角色日记",
+        icon: "📖",
+        desc: "日/周/月/年叙事归档",
+      },
+      {
+        to: "/reflections" as const,
+        label: "反思洞察",
+        icon: "💭",
+        desc: "批次反思与跨期元反思",
+      },
+      {
+        to: "/plans" as const,
+        label: "规划系统",
+        icon: "📋",
+        desc: "角色长期/短期/当日计划",
+      },
+      {
+        to: "/state-charts" as const,
+        label: "状态趋势图",
+        icon: "📊",
+        desc: "生理与情绪历史曲线",
+      },
+    ],
   },
-  { to: "/reflections", label: "反思查看", icon: "💭", desc: "角色反思与洞察" },
-  { to: "/plans", label: "规划系统", icon: "📋", desc: "角色计划与进度" },
-  {
-    to: "/relationships",
-    label: "关系图谱",
-    icon: "🔗",
-    desc: "角色社交关系网络",
-  },
-  { to: "/metrics", label: "指标面板", icon: "📈", desc: "Prometheus 指标" },
-  { to: "/monitoring", label: "系统监控", icon: "📡", desc: "指标与日志监控" },
-  { to: "/cost", label: "成本仪表", icon: "💰", desc: "LLM 调用成本分析" },
-  { to: "/events", label: "事件时间线", icon: "⏱️", desc: "世界事件流" },
-  { to: "/actions", label: "行为日志", icon: "📝", desc: "角色行为记录" },
-  { to: "/qq-monitor", label: "QQ监控", icon: "💬", desc: "QQ 消息监控" },
-  { to: "/shares", label: "主动分享", icon: "📤", desc: "角色主动分享历史" },
-  { to: "/export", label: "导出", icon: "📦", desc: "聊天记录导出" },
-  { to: "/conversations", label: "会话管理", icon: "🗨️", desc: "管理对话会话" },
-  { to: "/vector-search", label: "向量检索", icon: "🔍", desc: "语义搜索测试" },
-  { to: "/snapshots", label: "快照管理", icon: "📸", desc: "世界快照管理" },
-  { to: "/character-card", label: "角色卡", icon: "🎴", desc: "角色卡预览" },
-  { to: "/compare", label: "角色对比", icon: "🔄", desc: "多角色对比分析" },
 ];
 
 function AdminPage() {
@@ -78,36 +178,42 @@ function AdminPage() {
 
   return (
     <div className="space-y-6 animate-fade-in-up">
-      <PageHeader title="系统管理" subtitle="运维操作、状态监控与功能导航" icon="⚙️" />
+      <PageHeader
+        title="导演与系统控制台"
+        subtitle="运维操作、可观测工作台与世界治理入口"
+        icon="⚙️"
+      />
 
-      {/* 功能导航区 */}
-      <motion.div variants={container} initial="hidden" animate="show">
-        <GlassCard hover={false}>
-          <h3 className="font-semibold text-sakura-600 mb-4 flex items-center gap-2 text-lg">
-            <LayoutGrid className="w-5 h-5" />
-            功能导航
-          </h3>
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
-            {toolLinks.map((tl) => (
-              <motion.div key={tl.to} variants={item}>
-                <Link
-                  to={tl.to}
-                  className="block p-4 rounded-2xl bg-white/40 border border-white/40 hover:border-sakura-200/60 hover:bg-sakura-50/40 transition-all hover:scale-[1.02] group"
-                >
-                  <div className="flex items-start gap-3">
-                    <span className="text-2xl shrink-0">{tl.icon}</span>
-                    <div className="min-w-0">
-                      <div className="font-medium text-twilight-600 text-sm group-hover:text-sakura-600 transition-colors">
-                        {tl.label}
+      {/* 分组收敛功能导航区 */}
+      <motion.div variants={container} initial="hidden" animate="show" className="space-y-4">
+        {navGroups.map((group) => (
+          <GlassCard key={group.title} hover={false}>
+            <h3 className="font-semibold text-sakura-600 mb-3 flex items-center gap-2 text-base">
+              <LayoutGrid className="w-4 h-4" />
+              {group.title}
+            </h3>
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+              {group.links.map((tl) => (
+                <motion.div key={tl.to} variants={item}>
+                  <Link
+                    to={tl.to}
+                    className="block p-3.5 rounded-2xl bg-white/45 border border-white/45 hover:border-sakura-200/60 hover:bg-sakura-50/40 transition-all hover:scale-[1.01] group"
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <span className="text-xl shrink-0">{tl.icon}</span>
+                      <div className="min-w-0">
+                        <div className="font-medium text-twilight-600 text-sm group-hover:text-sakura-600 transition-colors">
+                          {tl.label}
+                        </div>
+                        <div className="text-xs text-twilight-400 mt-0.5 truncate">{tl.desc}</div>
                       </div>
-                      <div className="text-xs text-twilight-400 mt-0.5 truncate">{tl.desc}</div>
                     </div>
-                  </div>
-                </Link>
-              </motion.div>
-            ))}
-          </div>
-        </GlassCard>
+                  </Link>
+                </motion.div>
+              ))}
+            </div>
+          </GlassCard>
+        ))}
       </motion.div>
 
       {isLoading && <SkeletonList count={2} />}

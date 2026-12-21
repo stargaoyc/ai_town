@@ -10,6 +10,7 @@ import {
   EmptyState,
   StatusBadge,
 } from "@/components/ui";
+import { ObservabilityHubNav } from "@/components/monitoring/EmergencePanel";
 import { useOnebotMessages } from "@/lib/queries";
 import { formatRelativeTime } from "@/lib/format";
 
@@ -53,6 +54,8 @@ function QqMonitorPage() {
         backTo="/admin"
         backLabel="返回管理"
       />
+
+      <ObservabilityHubNav active="/qq-monitor" />
 
       {/* 顶部统计栏 */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

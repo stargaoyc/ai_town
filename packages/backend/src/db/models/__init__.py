@@ -5,6 +5,7 @@
 
 from src.db.models.action_record import ActionRecord
 from src.db.models.character import Character, CharacterState
+from src.db.models.character_fact import CharacterFact
 from src.db.models.character_state_history import CharacterStateHistory
 from src.db.models.conversation import Conversation, Message
 from src.db.models.diary import CharacterDiary
@@ -21,6 +22,7 @@ from src.db.models.world_snapshot import WorldSnapshot
 
 __all__ = [
     "Character",
+    "CharacterFact",
     "CharacterState",
     "ActionRecord",
     "MemoryEpisode",

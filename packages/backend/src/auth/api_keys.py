@@ -28,6 +28,8 @@ class APIKeyManager:
 
     def __init__(self) -> None:
         self._keys: dict[str, dict[str, Any]] = {}
+        # 记录已持久化到 Redis 的 Key，校验时以 Redis 为撤销真相源，防止多副本撤销漂移
+        self._redis_backed: set[str] = set()
 
     def generate_key(self, user_id: str, role: str = ROLE_VIEWER) -> str:
         """生成新 API Key 并写入本地映射。"""
@@ -51,6 +53,7 @@ class APIKeyManager:
 
     def revoke_key(self, key: str) -> bool:
         """同步撤销本地内存中的 API Key。"""
+        self._redis_backed.discard(key)
         if key not in self._keys:
             return False
         del self._keys[key]
@@ -72,13 +75,11 @@ class APIKeyManager:
                 "created_at": self._keys[key]["created_at"].isoformat(),
             }
             await store.hset(_REDIS_KEYS_HASH, _hash_key(key), json.dumps(record, ensure_ascii=False))
+            self._redis_backed.add(key)
         return key
 
     async def validate_key_async(self, key: str, *, redis: Any | None = None) -> dict[str, Any] | None:
-        """校验 API Key：优先查本地内存，未命中时按 SHA-256 哈希回源 Redis。"""
-        local = self.validate_key(key)
-        if local is not None:
-            return local
+        """校验 API Key：Redis 托管 Key 以共享存储为准（防多副本已撤销 Key 仍放行）。"""
         if not key:
             return None
 
@@ -87,8 +88,15 @@ class APIKeyManager:
             from src.runtime import get_redis
 
             store = get_redis()
+
+        # 非 Redis 托管的本地内存 Key（单测同步生成或无 Redis 降级）直接走本地表
+        if key not in self._redis_backed:
+            local = self.validate_key(key)
+            if local is not None:
+                return local
+
         if store is None:
-            return None
+            return self.validate_key(key)
 
         try:
             raw = await store.hget(_REDIS_KEYS_HASH, _hash_key(key))
@@ -96,6 +104,10 @@ class APIKeyManager:
             logger.warning("api_key_redis_lookup_failed", error=str(exc))
             return None
         if not raw:
+            # 若此前由本实例签发且托管在 Redis，说明已被其他副本撤销，同步剔除本地缓存
+            if key in self._redis_backed:
+                self._redis_backed.discard(key)
+                self._keys.pop(key, None)
             return None
         try:
             data = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else str(raw))

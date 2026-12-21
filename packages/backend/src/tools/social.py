@@ -132,8 +132,22 @@ RELATION_MAX = 100
 
 
 def _get_gift_catalog_dict() -> dict[str, GiftItem]:
-    """获取礼物 ID → GiftItem 映射"""
-    return {item.item_id: item for item in DEFAULT_GIFT_CATALOG}
+    """获取礼物 ID → GiftItem 映射（合并商店目录，确保角色买到的任意商品都可作为礼物赠送）。"""
+    from src.tools.shop import DEFAULT_CATALOG
+
+    catalog: dict[str, GiftItem] = {
+        shop_item.item_id: GiftItem(
+            item_id=shop_item.item_id,
+            name=shop_item.name,
+            value=shop_item.base_price,
+            description=shop_item.description,
+        )
+        for shop_item in DEFAULT_CATALOG
+    }
+    # 专用礼物目录优先覆盖（保留既有价值档位与礼物专属条目）
+    for item in DEFAULT_GIFT_CATALOG:
+        catalog[item.item_id] = item
+    return catalog
 
 
 def _get_relation_tier(relation_strength: int) -> tuple[str, float, int | None]:
