@@ -27,7 +27,7 @@ const item = {
   show: { opacity: 1, y: 0 },
 };
 
-// 收敛后的分组功能导航（消除 21 个平铺调试入口的视觉碎片化；单角色档案已整合进角色详情页内部 Tab）
+// 收敛后的分组功能导航（已移除 13 个重复单表/碎片路由；单角色记忆/计划/反思/日记/关系/趋势均整合至角色详情页 6-Tab）
 const navGroups = [
   {
     title: "可观测中心（统一多标签工作台）",
@@ -36,19 +36,7 @@ const navGroups = [
         to: "/monitoring" as const,
         label: "系统监控 & 涌现健康",
         icon: "📡",
-        desc: "指标、涌现熵/基尼与实时日志",
-      },
-      {
-        to: "/metrics" as const,
-        label: "Prometheus 指标",
-        icon: "📈",
-        desc: "原始 Prometheus 指标面板",
-      },
-      {
-        to: "/cost" as const,
-        label: "LLM 成本仪表",
-        icon: "💰",
-        desc: "按角色/日期的 Token 与账单",
+        desc: "Prometheus 指标、LLM 成本、涌现熵/基尼与实时日志",
       },
       {
         to: "/qq-monitor" as const,
@@ -56,28 +44,16 @@ const navGroups = [
         icon: "💬",
         desc: "OneBot 入出站消息流",
       },
-      {
-        to: "/snapshots" as const,
-        label: "世界快照",
-        icon: "📸",
-        desc: "冷启动检查点与状态快照",
-      },
     ],
   },
   {
-    title: "世界事件、角色卡与会话资产",
+    title: "世界治理、角色资产与调试",
     links: [
       {
         to: "/import" as const,
         label: "角色卡导入",
         icon: "📥",
         desc: "导入或批量更新 YAML 角色卡",
-      },
-      {
-        to: "/character-card" as const,
-        label: "角色卡预览",
-        icon: "🎴",
-        desc: "检验角色卡字段与配置",
       },
       {
         to: "/export" as const,
@@ -98,23 +74,6 @@ const navGroups = [
         desc: "全镇角色行为执行记录",
       },
       {
-        to: "/shares" as const,
-        label: "主动分享记录",
-        icon: "📤",
-        desc: "角色主动推送与履约回信历史",
-      },
-      {
-        to: "/conversations" as const,
-        label: "会话总览",
-        icon: "🗨️",
-        desc: "跨角色会话管理",
-      },
-    ],
-  },
-  {
-    title: "全局调试与深度检验（单角色维度已整合至角色详情页 Tab）",
-    links: [
-      {
         to: "/vector-search" as const,
         label: "向量检索调试",
         icon: "🔍",
@@ -125,48 +84,6 @@ const navGroups = [
         label: "用户记忆管理",
         icon: "👤",
         desc: "查看与排查角色对用户的记忆",
-      },
-      {
-        to: "/relationships" as const,
-        label: "全局关系图谱",
-        icon: "🔗",
-        desc: "全镇角色社交网络",
-      },
-      {
-        to: "/compare" as const,
-        label: "多角色对比",
-        icon: "🔄",
-        desc: "横向对比多位居民状态",
-      },
-      {
-        to: "/memories" as const,
-        label: "记忆时间线",
-        icon: "🧠",
-        desc: "按角色查看情景记忆流",
-      },
-      {
-        to: "/diaries" as const,
-        label: "角色日记",
-        icon: "📖",
-        desc: "日/周/月/年叙事归档",
-      },
-      {
-        to: "/reflections" as const,
-        label: "反思洞察",
-        icon: "💭",
-        desc: "批次反思与跨期元反思",
-      },
-      {
-        to: "/plans" as const,
-        label: "规划系统",
-        icon: "📋",
-        desc: "角色长期/短期/当日计划",
-      },
-      {
-        to: "/state-charts" as const,
-        label: "状态趋势图",
-        icon: "📊",
-        desc: "生理与情绪历史曲线",
       },
     ],
   },

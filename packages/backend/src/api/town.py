@@ -149,7 +149,8 @@ async def get_town_map() -> dict[str, Any]:
         except (TypeError, ValueError):
             temperature = None
 
-    # 单次 JOIN 加载全部活跃角色与状态，避免按场景 N+1 查询
+    # 单次 JOIN 加载全部活跃角色与状态 + 近 2 小时场景热闻气泡，避免按场景 N+1 查询
+    scene_stories: dict[str, str] = {}
     async with db.session() as session:
         rows = list(
             (
@@ -160,6 +161,33 @@ async def get_town_map() -> dict[str, Any]:
                 )
             ).all()
         )
+        name_map = {c.id: c.name for c, _s in rows}
+        try:
+            recent_since = datetime.now(UTC) - timedelta(hours=2)
+            recent_social = list(
+                (
+                    await session.execute(
+                        select(ActionRecord)
+                        .where(
+                            ActionRecord.timestamp >= recent_since,
+                            ActionRecord.action_id.in_(("chat_with", "group_activity")),
+                            ActionRecord.location.is_not(None),
+                        )
+                        .order_by(ActionRecord.timestamp.desc())
+                        .limit(24)
+                    )
+                ).scalars()
+            )
+            for act in recent_social:
+                loc_key = str(act.location or "")
+                if not loc_key or loc_key in scene_stories:
+                    continue
+                actor_name = name_map.get(act.character_id, "居民")
+                verb = "小聚" if act.action_id == "group_activity" else "闲聊"
+                detail = str(act.reason or act.result or "").strip().replace("\n", " ")[:18]
+                scene_stories[loc_key] = f"{actor_name}{verb}：{detail}" if detail else f"{actor_name}刚在这里{verb}"
+        except Exception:
+            pass
 
     # 批量从 Redis 叠加最新热缓存状态（单次 pipeline）
     redis_states: list[dict[Any, Any]] = []
@@ -258,6 +286,7 @@ async def get_town_map() -> dict[str, Any]:
                 "is_open": scene_loader.is_scene_open(scene.id, cur_hour, is_workday),
                 "crowdedness": round(crowdedness, 3),
                 "characters": present,
+                "recent_story": scene_stories.get(scene.id),
             }
         )
         for neighbor, minutes in scene_loader.get_neighbors(scene.id).items():
@@ -913,13 +942,14 @@ async def get_recommended_characters(
     user: CurrentUser,
     limit: int = 4,
 ) -> dict[str, Any]:
-    """首页「今日初见推荐」：按未结识优先 + 性格/职业互补，精选 3-4 位居民降低 24 人冷启动门槛。"""
-    from src.db.models import Conversation
+    """首页「今日初见推荐」：按熟人引荐 + 未结识优先 + 性格/职业互补，精选 3-4 位居民降低 24 人冷启动门槛。"""
+    from src.db.models import Conversation, Relation
 
     limit = min(max(limit, 1), 8)
     user_id = str(user["user_id"])
     scene_loader = get_scene_loader()
 
+    referred_by_map: dict[UUID, str] = {}
     async with db.session() as session:
         rows = list(
             (
@@ -934,8 +964,30 @@ async def get_recommended_characters(
             await session.execute(select(Conversation.character_id).where(Conversation.user_id == user_id))
         ).all()
         chatted_ids = {row[0] for row in chatted_rows}
+        # 熟人引荐：从用户已聊过的角色关系网中找出高好感（>=45）且尚未结识的好友
+        if chatted_ids:
+            try:
+                name_by_id = {c.id: c.name for c, _s in rows}
+                rel_rows = (
+                    await session.execute(
+                        select(Relation.character_id, Relation.target_id, Relation.strength)
+                        .where(
+                            Relation.character_id.in_(chatted_ids),
+                            Relation.strength >= 45,
+                        )
+                        .order_by(Relation.strength.desc())
+                        .limit(30)
+                    )
+                ).all()
+                for src_id, tgt_id, _strength in rel_rows:
+                    if tgt_id not in chatted_ids and tgt_id not in referred_by_map:
+                        ref_name = name_by_id.get(src_id)
+                        if ref_name:
+                            referred_by_map[tgt_id] = ref_name
+            except Exception:
+                pass
 
-    # 按「尚未聊过优先 + 职业/外向内向均衡 + 当前活跃场景」打分挑选互补组合
+    # 按「熟人引荐 + 尚未聊过优先 + 职业/外向内向均衡 + 当前活跃场景」打分挑选互补组合
     scored: list[tuple[int, str, Character, CharacterState]] = []
     for char, st in rows:
         traits = char.traits if isinstance(char.traits, dict) else {}
@@ -943,6 +995,8 @@ async def get_recommended_characters(
         score = 0
         if char.id not in chatted_ids:
             score += 40
+        if char.id in referred_by_map:
+            score += 25
         if st.location and st.location != "home":
             score += 15
         if st.mood in ("happy", "excited", "calm"):
@@ -986,7 +1040,10 @@ async def get_recommended_characters(
         scene_obj = scene_loader.get_scene(loc_id) if scene_loader is not None else None
         loc_name = scene_obj.name if scene_obj is not None else loc_id
         has_chatted = char.id in chatted_ids
-        if not has_chatted and loc_id != "home":
+        referrer = referred_by_map.get(char.id)
+        if referrer and not has_chatted:
+            reason = f"你的熟人「{referrer}」引荐 · 此刻正在{loc_name}"
+        elif not has_chatted and loc_id != "home":
             reason = f"此刻正在{loc_name}，适合开启第一段对话"
         elif not has_chatted:
             reason = f"{' · '.join(personality[:2]) or '性格独特'}，还没和 TA 打过招呼"
@@ -1005,6 +1062,7 @@ async def get_recommended_characters(
                 "theme_color": theme_color,
                 "avatar_url": char.avatar_url,
                 "reason": reason,
+                "referred_by": referrer,
                 "has_chatted": has_chatted,
             }
         )

@@ -1218,7 +1218,7 @@ export interface paths {
         };
         /**
          * Get Recommended Characters
-         * @description 首页「今日初见推荐」：按未结识优先 + 性格/职业互补，精选 3-4 位居民降低 24 人冷启动门槛。
+         * @description 首页「今日初见推荐」：按熟人引荐 + 未结识优先 + 性格/职业互补，精选 3-4 位居民降低 24 人冷启动门槛。
          */
         get: operations["get_recommended_characters_api_v1_town_recommended_characters_get"];
         put?: never;
@@ -2379,6 +2379,8 @@ export interface components {
             is_open: boolean;
             /** Crowdedness */
             crowdedness: number;
+            /** Recent Story */
+            recent_story?: string | null;
             /** Characters */
             characters: components["schemas"]["MapCharacterOut"][];
         };
@@ -2733,6 +2735,8 @@ export interface components {
              * @default
              */
             reason: string;
+            /** Referred By */
+            referred_by?: string | null;
             /**
              * Has Chatted
              * @default false

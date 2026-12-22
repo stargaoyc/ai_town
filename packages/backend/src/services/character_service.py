@@ -35,7 +35,7 @@ class CharacterService:
                 "personality": traits.get("personality", []),
                 "traits": traits,
                 "backstory": character.backstory,
-                "avatar_url": character.avatar_url,
+                "avatar_url": getattr(character, "avatar_url", None),
                 "is_active": character.is_active,
             },
             "state": {

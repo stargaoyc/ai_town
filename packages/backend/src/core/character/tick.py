@@ -1159,12 +1159,15 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin):
     async def tick_all_active(
         self,
         characters: list[Character] | None = None,
+        *,
+        has_interrupt: bool = False,
     ) -> list[tuple[Character, BaseException | None]]:
         """并发执行所有活跃角色的 Tick
 
         Args:
             characters: 可选，外部已查询的活跃角色列表；None 时自行查询。
                 主循环传入以复用查询结果并获取逐角色执行结果。
+            has_interrupt: 为 True 时绕过忙碌门控（供管理端强制 Tick 使用）。
 
         Returns:
             (character, exception) 列表；exception 为 None 表示该角色 Tick 成功
@@ -1174,10 +1177,13 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin):
                 char_repo = CharacterRepository(session)
                 characters = await char_repo.get_active_characters()
 
-        logger.info("tick_all_start", count=len(characters))
+        logger.info("tick_all_start", count=len(characters), has_interrupt=has_interrupt)
 
         results = await asyncio.gather(
-            *(self.tick_character(char.id) for char in characters),
+            *(
+                self.tick_character(char.id, has_interrupt=True) if has_interrupt else self.tick_character(char.id)
+                for char in characters
+            ),
             return_exceptions=True,
         )
 

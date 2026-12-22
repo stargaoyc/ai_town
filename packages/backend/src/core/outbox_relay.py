@@ -81,6 +81,8 @@ class OutboxRelay:
                 return 0
 
             published_ids: list[Any] = []
+            use_pipeline = hasattr(self.redis, "pipeline")
+            pipe = self.redis.pipeline(transaction=False) if use_pipeline else None
             for ev in events:
                 envelope = {
                     "id": str(ev.id),
@@ -91,19 +93,25 @@ class OutboxRelay:
                     "created_at": ev.created_at.isoformat() if ev.created_at else datetime.now(UTC).isoformat(),
                 }
                 serialized = json.dumps(envelope, ensure_ascii=False)
-                await self.redis.xadd(
-                    OUTBOX_STREAM,
-                    {
-                        "event_type": ev.event_type,
-                        "aggregate_id": ev.aggregate_id,
-                        "data": serialized,
-                    },
-                    maxlen=_STREAM_MAXLEN,
-                    approximate=True,
-                )
-                await self.redis.publish(f"{OUTBOX_PUBSUB_PREFIX}{ev.event_type}", serialized)
-                OUTBOX_EVENTS_TOTAL.labels(event_type=ev.event_type, status="published").inc()
+                stream_fields = {
+                    "event_type": ev.event_type,
+                    "aggregate_id": ev.aggregate_id,
+                    "data": serialized,
+                }
+                channel = f"{OUTBOX_PUBSUB_PREFIX}{ev.event_type}"
+                if pipe is not None:
+                    pipe.xadd(OUTBOX_STREAM, stream_fields, maxlen=_STREAM_MAXLEN, approximate=True)  # type: ignore[arg-type]
+                    pipe.publish(channel, serialized)
+                else:
+                    await self.redis.xadd(OUTBOX_STREAM, stream_fields, maxlen=_STREAM_MAXLEN, approximate=True)
+                    await self.redis.publish(channel, serialized)
                 published_ids.append(ev.id)
+
+            if pipe is not None and published_ids:
+                await pipe.execute()
+
+            for ev in events:
+                OUTBOX_EVENTS_TOTAL.labels(event_type=ev.event_type, status="published").inc()
 
             if published_ids:
                 await session.execute(

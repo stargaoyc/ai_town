@@ -153,8 +153,8 @@ async def force_tick(
     if not characters:
         return {"message": "No active characters found", "count": 0}
 
-    # 并发推进（受引擎内部 Semaphore 限流），避免串行遍历触发网关超时
-    outcomes = await character_engine.tick_all_active(characters)
+    # 并发推进（受引擎内部 Semaphore 限流），传入 has_interrupt=True 确保强制 Tick 真正唤醒忙碌角色
+    outcomes = await character_engine.tick_all_active(characters, has_interrupt=True)
     success_count = 0
     for char, exc in outcomes:
         if exc is None:
@@ -251,15 +251,16 @@ async def reset_world_time(
     # 同时清除主哈希中的 world_time 字段
     await redis.hdel("world:state", "world_time")
 
-    # 如果指定了新时间，直接写入
+    # 如果指定了新时间，直接写入（保留单调递增的 world_engine.tick_id，避免重置为 0 引发事件唯一键冲突）
     if new_time:
         try:
             parsed = datetime.fromisoformat(new_time)
+            preserved_tick_id = str(world_engine.tick_id)
             await redis.hset(
                 TIME_KEY,
                 mapping={
                     "world_time": parsed.isoformat(),
-                    "tick_id": "0",
+                    "tick_id": preserved_tick_id,
                     "day_phase": compute_day_phase(parsed.hour),
                     "season": compute_season(parsed.month),
                 },
@@ -269,7 +270,7 @@ async def reset_world_time(
                 "world:state",
                 mapping={
                     "world_time": parsed.isoformat(),
-                    "tick_id": "0",
+                    "tick_id": preserved_tick_id,
                 },
             )
             logger.info("world_time_reset", old_time=old_time, new_time=parsed.isoformat(), source="api_specified")

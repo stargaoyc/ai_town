@@ -52,10 +52,16 @@ export function RecommendedCharactersCard() {
                   {ch.occupation ?? "小镇居民"}
                 </div>
               </div>
-              {!ch.has_chatted && (
-                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-sakura-100/90 text-sakura-600 shrink-0">
-                  初见
+              {ch.referred_by ? (
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-amber-100/90 text-amber-700 shrink-0">
+                  🤝 {ch.referred_by}引荐
                 </span>
+              ) : (
+                !ch.has_chatted && (
+                  <span className="px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-sakura-100/90 text-sakura-600 shrink-0">
+                    初见
+                  </span>
+                )
               )}
             </div>
 

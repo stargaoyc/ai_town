@@ -60,7 +60,7 @@ def _get_person_memory_service() -> PersonMemoryService:
 async def list_diaries(
     character_id: str,
     period: Literal["day", "week", "month", "year"] | None = None,
-    limit: int = Query(20, ge=1, le=200),
+    limit: Annotated[int, Query(ge=1, le=200)] = 20,
 ) -> dict[str, Any]:
     """获取角色日记列表
 
@@ -159,8 +159,8 @@ async def get_person_memory(
 async def list_person_memory_entries(
     character_id: str,
     user: PrincipalWithRole,
-    user_id: str | None = Query(None, description="用户标识（缺省为当前登录用户）"),
-    limit: int = Query(50, ge=1, le=200),
+    user_id: Annotated[str | None, Query(description="用户标识（缺省为当前登录用户）")] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> dict[str, Any]:
     """查看角色对自己当前仍生效的逐条记忆事实（仅本人或 admin/operator）。"""
     target_user_id = (user_id or user["user_id"]).strip()
@@ -184,7 +184,7 @@ async def forget_person_memory_entry(
     character_id: str,
     entry_id: str,
     user: PrincipalWithRole,
-    user_id: str | None = Query(None, description="用户标识（缺省为当前登录用户）"),
+    user_id: Annotated[str | None, Query(description="用户标识（缺省为当前登录用户）")] = None,
 ) -> dict[str, Any]:
     """让角色“忘掉”某条关于自己的记忆事实（双时态软失效，仅本人或 admin/operator）。"""
     target_user_id = (user_id or user["user_id"]).strip()
@@ -211,7 +211,7 @@ async def confirm_person_memory_entry(
     character_id: str,
     entry_id: str,
     user: PrincipalWithRole,
-    user_id: str | None = Query(None, description="用户标识（缺省为当前登录用户）"),
+    user_id: Annotated[str | None, Query(description="用户标识（缺省为当前登录用户）")] = None,
 ) -> dict[str, Any]:
     """将某条待确认事实提升为高可信 `user_confirmed`（仅本人或 admin/operator）。"""
     target_user_id = (user_id or user["user_id"]).strip()
@@ -234,8 +234,8 @@ async def confirm_person_memory_entry(
 async def list_character_commitments(
     character_id: str,
     user: PrincipalWithRole,
-    user_id: str | None = Query(None, description="用户标识（缺省为当前登录用户）"),
-    limit: int = Query(20, ge=1, le=100),
+    user_id: Annotated[str | None, Query(description="用户标识（缺省为当前登录用户）")] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> dict[str, Any]:
     """查看角色记下的与当前用户的对话约定（进行中与已兑现，严格归属校验）。"""
     from src.db.models import Plan

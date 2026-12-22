@@ -223,7 +223,9 @@ class MapSceneOut(BaseModel):
     workday_only: bool
     is_open: bool
     crowdedness: float
+    recent_story: str | None = None
     characters: list[MapCharacterOut]
+    recent_story: str | None = None
 
 
 class MapEdgeOut(BaseModel):
@@ -614,6 +616,7 @@ class RecommendedCharacterOut(BaseModel):
     theme_color: str = "sakura_pink"
     avatar_url: str | None = None
     reason: str = ""
+    referred_by: str | None = None
     has_chatted: bool = False
 
 

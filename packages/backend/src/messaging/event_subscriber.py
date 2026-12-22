@@ -176,11 +176,12 @@ class DomainEventSubscriber:
                 except ValueError:
                     logger.warning("remote_admin_reset_time_invalid", new_time=new_time)
                     return False
+                preserved_tick_id = str(world_engine.tick_id)
                 await self.redis.hset(
                     TIME_KEY,
                     mapping={
                         "world_time": parsed.isoformat(),
-                        "tick_id": "0",
+                        "tick_id": preserved_tick_id,
                         "day_phase": compute_day_phase(parsed.hour),
                         "season": compute_season(parsed.month),
                     },
@@ -189,7 +190,7 @@ class DomainEventSubscriber:
                     "world:state",
                     mapping={
                         "world_time": parsed.isoformat(),
-                        "tick_id": "0",
+                        "tick_id": preserved_tick_id,
                     },
                 )
             logger.info("remote_admin_world_time_reset", new_time=new_time)
@@ -227,7 +228,7 @@ class DomainEventSubscriber:
             owned = [c for c in active if owns_character_shard(c.id, shard_idx, shard_total)]
             if not owned:
                 return False
-            await character_engine.tick_all_active(owned)
+            await character_engine.tick_all_active(owned, has_interrupt=True)
             logger.info("remote_admin_shard_tick_executed", count=len(owned), shard_index=shard_idx)
             return True
         except Exception as exc:

@@ -126,17 +126,24 @@ class DailyPlanService:
             return []
 
         items: list[dict[str, Any]] = []
-        for item in result.get("plans", [])[:_DAILY_PLAN_MAX_PER_CHARACTER]:
+        seen_titles: set[str] = set()
+        for item in result.get("plans", []):
+            if len(items) >= _DAILY_PLAN_MAX_PER_CHARACTER:
+                break
             if not isinstance(item, dict):
                 continue
             title = item.get("title")
             if not isinstance(title, str) or not title.strip():
                 continue
+            clean_title = title.strip()[:180]
+            if clean_title in seen_titles:
+                continue
+            seen_titles.add(clean_title)
             description = item.get("description")
             reason = item.get("reason")
             items.append(
                 {
-                    "title": title.strip()[:180],
+                    "title": clean_title,
                     "description": description.strip()[:1000] if isinstance(description, str) else None,
                     "reason": reason.strip()[:2000] if isinstance(reason, str) and reason.strip() else None,
                 }

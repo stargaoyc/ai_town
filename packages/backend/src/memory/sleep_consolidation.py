@@ -129,6 +129,7 @@ class SleepConsolidationService:
         effective_seconds = window_seconds if window_seconds is not None else float(window_hours) * 3600.0
         now_utc = datetime.now(UTC)
         since = now_utc - timedelta(seconds=max(effective_seconds, 60.0))
+        used_newest_first = True
         async with self.session_factory() as session:
             mem_repo = MemoryRepository(session)
             try:
@@ -140,6 +141,7 @@ class SleepConsolidationService:
                     newest_first=True,
                 )
             except TypeError:
+                used_newest_first = False
                 episodes = await mem_repo.get_by_character_and_time_range(
                     character_id,
                     start_date=since,
@@ -153,7 +155,10 @@ class SleepConsolidationService:
         if not await self._claim_daily_slot(character_id, world_date):
             return {"consolidated": False, "reason": "already_consolidated"}
 
-        snippets = [f"- {ep.content[:120]}" for ep in episodes[-15:]]
+        # newest_first=True 时列表为时间倒序（index 0 最新），应取前 15 条并翻回时间正序；
+        # 兼容旧时间正序替身时保留取末尾 15 条语义
+        recent_episodes = list(reversed(episodes[:15])) if used_newest_first else episodes[-15:]
+        snippets = [f"- {ep.content[:120]}" for ep in recent_episodes]
         partner_counts: Counter[UUID] = Counter()
         for ep in episodes:
             for rel_id in ep.related_characters or []:

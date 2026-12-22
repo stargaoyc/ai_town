@@ -4,10 +4,7 @@ import { GlassCard, StatusBadge } from "@/components/ui";
 import type { DetailedMetrics } from "@/lib/api-types";
 
 const OBSERVABILITY_TABS = [
-  { to: "/monitoring" as const, label: "总览与日志" },
-  { to: "/metrics" as const, label: "Prometheus 指标" },
-  { to: "/cost" as const, label: "LLM 成本" },
-  { to: "/snapshots" as const, label: "世界快照" },
+  { to: "/monitoring" as const, label: "总览、指标与日志" },
   { to: "/qq-monitor" as const, label: "QQ 通道" },
 ];
 

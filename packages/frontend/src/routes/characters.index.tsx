@@ -68,12 +68,6 @@ function CharactersListPage() {
               📥 导入角色卡
             </Link>
             <Link
-              to="/character-card"
-              className="px-3 py-1.5 rounded-xl bg-white/65 border border-sakura-200/60 text-xs font-medium text-twilight-600 hover:bg-sakura-50 hover:text-sakura-600 transition-colors"
-            >
-              🎴 角色卡预览
-            </Link>
-            <Link
               to="/export"
               className="px-3 py-1.5 rounded-xl bg-white/65 border border-sakura-200/60 text-xs font-medium text-twilight-600 hover:bg-sakura-50 hover:text-sakura-600 transition-colors"
             >

@@ -183,7 +183,7 @@ def upgrade() -> None:
     op.execute("CREATE INDEX idx_plans_char_status ON plans (character_id, status)")
     op.execute(
         "CREATE UNIQUE INDEX uq_plans_daily_char_date "
-        "ON plans (character_id, plan_date) WHERE type = 'daily' AND plan_date IS NOT NULL"
+        "ON plans (character_id, plan_date, title) WHERE type = 'daily' AND plan_date IS NOT NULL"
     )
     op.execute(
         "CREATE INDEX idx_plans_source_user "

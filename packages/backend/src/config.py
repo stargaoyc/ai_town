@@ -208,6 +208,9 @@ class Settings(BaseSettings):
     # 月度分区自动预创建与回收调度器（开发期与中小规模默认关闭，保留配置供大规模部署一键开启）
     partition_scheduler_enabled: bool = False
 
+    # 记忆热点晋升阈值（借鉴 MemoryOS）：累计语义召回次数 >= N 的高价值记忆自动免受低/中档保留期清理（0=关闭）
+    memory_hot_access_threshold: int = 3
+
     # HNSW 索引维护：保留周期大量 DELETE 后索引项不被 VACUUM 回收，
     # 中小规模默认关闭以减少后台运维开销；大规模部署可设为 True 定期在线重建
     hnsw_reindex_enabled: bool = False

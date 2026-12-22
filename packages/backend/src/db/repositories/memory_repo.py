@@ -224,20 +224,25 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         low_cutoff: datetime,
         mid_cutoff: datetime,
     ) -> tuple[Any, Any]:
-        """返回 (低档条件, 中档条件)；importance >= permanent 永久保留。"""
+        """返回 (低档条件, 中档条件)；importance >= permanent 或高频召回热点记忆永久保留。"""
         permanent = settings.memory_retention_permanent_importance
-        low_tier = and_(
+        hot_threshold = settings.memory_hot_access_threshold
+        low_conds: list[Any] = [
             MemoryEpisode.importance <= 3,
             MemoryEpisode.timestamp < low_cutoff,
             MemoryEpisode.source_type != "archive",
-        )
-        mid_tier = and_(
+        ]
+        mid_conds: list[Any] = [
             MemoryEpisode.importance >= 4,
             MemoryEpisode.importance < permanent,
             MemoryEpisode.timestamp < mid_cutoff,
             MemoryEpisode.source_type != "archive",
-        )
-        return low_tier, mid_tier
+        ]
+        if hot_threshold > 0:
+            not_hot = MemoryEpisode.access_count < hot_threshold
+            low_conds.append(not_hot)
+            mid_conds.append(not_hot)
+        return and_(*low_conds), and_(*mid_conds)
 
     async def fetch_retention_candidates(
         self,
@@ -311,6 +316,28 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         )
         result = await self.session.execute(stmt)
         return list(result.scalars())
+
+    async def claim_unmaterialized(
+        self,
+        limit: int = 100,
+        *,
+        lease_seconds: int = 120,
+    ) -> list[MemoryEpisode]:
+        """短事务租约认领未向量化记忆（SKIP LOCKED + 写入临时租约 next_retry_at），供事务外调用 Embedding API。"""
+        from datetime import datetime
+
+        episodes = await self.fetch_unmaterialized(limit=limit)
+        if not episodes:
+            return []
+        lease_until = datetime.now(UTC) + timedelta(seconds=max(10, lease_seconds))
+        for ep in episodes:
+            await self.session.execute(
+                update(MemoryEpisode)
+                .where(MemoryEpisode.id == ep.id, MemoryEpisode.character_id == ep.character_id)
+                .values(next_retry_at=lease_until)
+            )
+        await self.session.flush()
+        return episodes
 
     async def update_embedding(
         self,

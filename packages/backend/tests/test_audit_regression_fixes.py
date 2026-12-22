@@ -1225,8 +1225,14 @@ class TestNextGenCognitionWakeupAndTelemetry:
                 SimpleNamespace(location="home", mood="happy"),
             ),
         ]
-        # c3 已经聊过，推荐列表应把未聊过的 c1 / c2 排在最前
-        results = iter([SimpleNamespace(all=lambda: rows), SimpleNamespace(all=lambda: [(c3,)])])
+        # c3 已经聊过，且 c3 与 c1 关系强度 75（熟人引荐），推荐列表应把未聊过的 c1 / c2 排在最前并标注 c1 由小春引荐
+        results = iter(
+            [
+                SimpleNamespace(all=lambda: rows),
+                SimpleNamespace(all=lambda: [(c3,)]),
+                SimpleNamespace(all=lambda: [(c3, c1, 75)]),
+            ]
+        )
 
         @asynccontextmanager
         async def _fake_session() -> Any:
@@ -1245,6 +1251,9 @@ class TestNextGenCognitionWakeupAndTelemetry:
         ids = [item["id"] for item in res["data"]]
         assert set(ids) == {str(c1), str(c2)}
         assert all(item["has_chatted"] is False for item in res["data"])
+        c1_item = next(item for item in res["data"] if item["id"] == str(c1))
+        assert c1_item["referred_by"] == "小春"
+        assert "小春" in c1_item["reason"]
 
     async def test_commitment_followup_delivers_and_clears_binding(self, monkeypatch: pytest.MonkeyPatch) -> None:
         import json
@@ -1477,6 +1486,7 @@ class TestConsolidatedMigrationsAndShortTxn:
                 str(_CHAR_ID),
                 {"user_id": "resident", "role": "viewer"},
                 user_id="someone_else",
+                limit=20,
             )
         assert exc_403.value.status_code == 403
 
@@ -1485,6 +1495,7 @@ class TestConsolidatedMigrationsAndShortTxn:
             str(_CHAR_ID),
             {"user_id": "resident", "role": "viewer"},
             user_id=None,
+            limit=20,
         )
         assert res["total"] == 1
         assert res["data"][0]["title"] == "去书店找旧诗集"
@@ -1506,3 +1517,314 @@ class TestConsolidatedMigrationsAndShortTxn:
             assert len(vec) == settings.embedding_dim
         finally:
             await client.close()
+
+    async def test_rebuild_scene_occupancy_clears_stale_empty_scenes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import src.core.rehydration as reh_mod
+        import src.runtime as rt_mod
+
+        class _Pipe:
+            def __init__(self, ops: list[tuple[str, tuple[Any, ...]]]) -> None:
+                self._ops = ops
+
+            def delete(self, *args: Any) -> None:
+                self._ops.append(("delete", args))
+
+            def sadd(self, *args: Any) -> None:
+                self._ops.append(("sadd", args))
+
+            def hset(self, *args: Any) -> None:
+                self._ops.append(("hset", args))
+
+            async def execute(self) -> list[Any]:
+                return []
+
+        ops: list[tuple[str, tuple[Any, ...]]] = []
+
+        class _FakeRedis:
+            async def hgetall(self, key: str) -> dict[str, str]:
+                del key
+                return {"old_empty_scene": "2"}
+
+            def pipeline(self, transaction: bool = False) -> _Pipe:
+                del transaction
+                return _Pipe(ops)
+
+        monkeypatch.setattr(rt_mod, "get_scene_loader", lambda: None)
+        states = [cast(Any, SimpleNamespace(character_id=_CHAR_ID, location="cafe"))]
+        count = await reh_mod.rebuild_scene_occupancy(cast(Any, _FakeRedis()), states=states)
+        assert count == 1
+        assert ("delete", ("scene:old_empty_scene:characters",)) in ops
+        assert ("hset", ("scene:old_empty_scene:state", "current_count", "0")) in ops
+        assert ("hset", ("scene:cafe:state", "current_count", "1")) in ops
+
+    async def test_outbox_relay_batches_redis_calls_with_pipeline(self) -> None:
+        from src.core.outbox_relay import OutboxRelay
+
+        pipe_calls: list[str] = []
+        executed = 0
+
+        class _Pipe:
+            def xadd(self, *args: Any, **kwargs: Any) -> None:
+                del args, kwargs
+                pipe_calls.append("xadd")
+
+            def publish(self, *args: Any, **kwargs: Any) -> None:
+                del args, kwargs
+                pipe_calls.append("publish")
+
+            async def execute(self) -> list[Any]:
+                nonlocal executed
+                executed += 1
+                return []
+
+        class _PipeRedis:
+            def pipeline(self, transaction: bool = False) -> _Pipe:
+                del transaction
+                return _Pipe()
+
+        ev1 = SimpleNamespace(
+            id=UUID("01964000-0000-7000-8000-000000000501"),
+            event_type="share.created",
+            aggregate_type="character",
+            aggregate_id=str(_CHAR_ID),
+            payload={"ok": True},
+            created_at=datetime(2026, 12, 22, 8, 0, tzinfo=UTC),
+        )
+        ev2 = SimpleNamespace(
+            id=UUID("01964000-0000-7000-8000-000000000502"),
+            event_type="share.created",
+            aggregate_type="character",
+            aggregate_id=str(_CHAR_ID),
+            payload={"ok": True},
+            created_at=datetime(2026, 12, 22, 8, 1, tzinfo=UTC),
+        )
+        session_calls = 0
+
+        @asynccontextmanager
+        async def _factory() -> Any:
+            class _S:
+                async def execute(self, stmt: Any) -> Any:
+                    nonlocal session_calls
+                    del stmt
+                    session_calls += 1
+                    if session_calls == 1:
+                        return SimpleNamespace(scalars=lambda: [ev1, ev2])
+                    return SimpleNamespace(rowcount=2)
+
+            yield _S()
+
+        relay = OutboxRelay(session_factory=_factory, redis=cast(Any, _PipeRedis()))
+        published = await relay.publish_batch()
+        assert published == 2
+        assert executed == 1
+        assert pipe_calls == ["xadd", "publish", "xadd", "publish"]
+
+    def test_memory_retention_conditions_protect_hot_accessed_episodes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from src.db.repositories.memory_repo import MemoryRepository
+
+        monkeypatch.setattr(settings, "memory_hot_access_threshold", 5, raising=False)
+        now = datetime(2026, 12, 22, 10, 0, tzinfo=UTC)
+        low_cond, mid_cond = MemoryRepository.retention_tier_conditions(now, now)
+        assert "access_count" in str(low_cond)
+        assert "access_count" in str(mid_cond)
+
+    async def test_sleep_consolidation_newest_first_selects_latest_in_chronological_order(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.memory.sleep_consolidation as sleep_mod
+
+        captured_prompts: list[str] = []
+
+        # 模拟 newest_first=True 返回 20 条倒序记忆：ep-19 最新，ep-0 最旧
+        episodes_desc = [SimpleNamespace(content=f"事件-{i}", related_characters=[]) for i in range(19, -1, -1)]
+
+        class _FakeMemRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def get_by_character_and_time_range(
+                self, *args: Any, newest_first: bool = False, **kwargs: Any
+            ) -> list[Any]:
+                del args, kwargs
+                assert newest_first is True
+                return episodes_desc
+
+        class _SpyLLM:
+            async def chat(self, prompt: str, model: str = "utility") -> str:
+                del model
+                captured_prompts.append(prompt)
+                return '{"digest": "充实的一天", "partner_note": ""}'
+
+        class _FakeEpSvc:
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                del args, kwargs
+
+            async def create_episode(self, **kwargs: Any) -> Any:
+                del kwargs
+                return SimpleNamespace(id=UUID("01964000-0000-7000-8000-000000000601"))
+
+        @asynccontextmanager
+        async def _factory() -> Any:
+            yield object()
+
+        monkeypatch.setattr(sleep_mod, "MemoryRepository", _FakeMemRepo)
+        monkeypatch.setattr(sleep_mod, "EpisodeService", _FakeEpSvc)
+
+        svc = sleep_mod.SleepConsolidationService(session_factory=_factory, redis=None, llm=_SpyLLM(), prompts=None)
+        res = await svc.consolidate_character(
+            _CHAR_ID,
+            "小艾",
+            world_now=datetime(2026, 12, 22, 23, 30, tzinfo=WORLD_TIMEZONE),
+        )
+        assert res["consolidated"] is True
+        prompt = captured_prompts[0]
+        # 最新事件-19 必须入 Prompt，最旧事件-0 必须被截断，且按正序（事件-5 早于 事件-19）
+        assert "事件-19" in prompt
+        assert "事件-5" in prompt
+        assert "事件-0" not in prompt
+        assert prompt.index("事件-5") < prompt.index("事件-19")
+
+    async def test_embedding_worker_lease_runs_embed_batch_outside_db_session(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.memory.embedding_worker as ew_mod
+
+        active_sessions = 0
+        events: list[str] = []
+        ep_id = UUID("01964000-0000-7000-8000-000000000701")
+
+        @asynccontextmanager
+        async def _tracking_factory() -> Any:
+            nonlocal active_sessions
+            active_sessions += 1
+            events.append("db_open")
+            try:
+                yield SimpleNamespace(commit=lambda: _async_val(None))
+            finally:
+                active_sessions -= 1
+                events.append("db_close")
+
+        class _LeaseRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def claim_unmaterialized(self, limit: int = 20) -> list[Any]:
+                del limit
+                events.append("claim")
+                return [
+                    SimpleNamespace(
+                        id=ep_id,
+                        character_id=_CHAR_ID,
+                        content="午后在公园散步",
+                        timestamp=datetime(2026, 12, 22, 14, 0, tzinfo=UTC),
+                        fail_count=0,
+                    )
+                ]
+
+            async def find_paraphrase_duplicate(self, **kwargs: Any) -> bool:
+                del kwargs
+                return False
+
+            async def update_embedding(self, **kwargs: Any) -> None:
+                del kwargs
+                events.append("write_emb")
+
+        class _SpyEmbedLLM:
+            async def embed_batch(self, texts: list[str]) -> list[list[float]]:
+                assert active_sessions == 0, "embed_batch must run outside DB session"
+                events.append(f"embed:{len(texts)}")
+                return [[0.1, 0.2]]
+
+        monkeypatch.setattr(ew_mod, "MemoryRepository", _LeaseRepo)
+        worker = ew_mod.EmbeddingWorker(session_factory=_tracking_factory, llm_client=cast(Any, _SpyEmbedLLM()))
+        count = await worker._process_batch()
+        assert count == 1
+        assert events.index("claim") < events.index("db_close") < events.index("embed:1") < events.index("write_emb")
+
+    async def test_recommended_characters_surfaces_friend_referral(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import src.api.town as town_mod
+
+        c_friend = UUID("01964000-0000-7000-8000-000000000801")
+        c_referred = UUID("01964000-0000-7000-8000-000000000802")
+
+        rows = [
+            (
+                SimpleNamespace(
+                    id=c_friend,
+                    name="小春",
+                    age=16,
+                    occupation="甜品师",
+                    traits={"personality": ["活泼"], "favorite_color": "sky_blue", "mbti": "ENFP"},
+                    avatar_url=None,
+                ),
+                SimpleNamespace(location="cafe", mood="happy"),
+            ),
+            (
+                SimpleNamespace(
+                    id=c_referred,
+                    name="春树",
+                    age=17,
+                    occupation="高中生",
+                    traits={"personality": ["热情"], "favorite_color": "sunset_orange", "mbti": "ENFJ"},
+                    avatar_url=None,
+                ),
+                SimpleNamespace(location="plaza", mood="happy"),
+            ),
+        ]
+        # 用户已聊过小春（c_friend），且小春与春树关系 65 -> 春树应带有「小春」引荐标记
+        results = iter(
+            [
+                SimpleNamespace(all=lambda: rows),
+                SimpleNamespace(all=lambda: [(c_friend,)]),
+                SimpleNamespace(all=lambda: [(c_friend, c_referred, 65)]),
+            ]
+        )
+
+        @asynccontextmanager
+        async def _fake_session() -> Any:
+            class _S:
+                async def execute(self, stmt: Any) -> Any:
+                    del stmt
+                    return next(results)
+
+            yield _S()
+
+        monkeypatch.setattr(town_mod.db, "session", _fake_session)
+        monkeypatch.setattr(town_mod, "get_scene_loader", lambda: None)
+
+        res = await town_mod.get_recommended_characters({"user_id": "resident"}, limit=2)
+        assert res["data"][0]["id"] == str(c_referred)
+        assert res["data"][0]["referred_by"] == "小春"
+        assert "小春" in res["data"][0]["reason"]
+
+    async def test_reset_world_time_preserves_monotonic_tick_id(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import src.api.admin as admin_mod
+
+        hsets: list[tuple[str, dict[str, str]]] = []
+
+        class _ResetRedis:
+            async def hgetall(self, key: str) -> dict[str, str]:
+                del key
+                return {"world_time": "2026-12-20T08:00:00+08:00"}
+
+            async def delete(self, *keys: str) -> int:
+                return len(keys)
+
+            async def hdel(self, key: str, *fields: str) -> int:
+                del key
+                return len(fields)
+
+            async def hset(self, key: str, mapping: dict[str, str] | None = None, **kwargs: Any) -> int:
+                del kwargs
+                hsets.append((key, dict(mapping or {})))
+                return len(mapping or {})
+
+        fake_engine = SimpleNamespace(tick_id=420, _is_still_leader=lambda: _async_val(True))
+        monkeypatch.setattr(admin_mod, "get_redis", lambda: _ResetRedis())
+        monkeypatch.setattr(admin_mod, "get_world_engine", lambda: fake_engine)
+
+        res = await admin_mod.reset_world_time({"user_id": "admin", "role": "admin"}, "2026-12-22T09:00:00+08:00")
+        assert res["new_time"] == "2026-12-22T09:00:00+08:00"
+        by_key = dict(hsets)
+        assert by_key["world:state"]["tick_id"] == "420"
+        assert by_key["world:state:time"]["tick_id"] == "420"

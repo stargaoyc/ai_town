@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { queryKeys } from "@/lib/queries";
 import { useAuthStore } from "@/stores/auth";
 
 type DashboardMessage = {
@@ -52,9 +53,9 @@ export function useDashboardSocket() {
     };
 
     const applyFrame = (msg: DashboardMessage) => {
-      const worldChanged = qcRef.current.getQueryData(["world"]) !== undefined;
+      const worldChanged = qcRef.current.getQueryData(queryKeys.world) !== undefined;
       if (worldChanged) {
-        qcRef.current.setQueryData(["world"], (old: unknown) =>
+        qcRef.current.setQueryData(queryKeys.world, (old: unknown) =>
           old && typeof old === "object"
             ? {
                 ...old,
@@ -67,16 +68,16 @@ export function useDashboardSocket() {
         );
       }
       // 同步本地健康缓存中的 world_tick，避免每 5s 收到 WS 帧就反向触发 HTTP /health 轮询
-      qcRef.current.setQueryData(["health"], (old: unknown) =>
+      qcRef.current.setQueryData(queryKeys.health, (old: unknown) =>
         old && typeof old === "object" ? { ...old, world_tick: msg.world.tick_id } : old,
       );
 
       if (lastUnreadRef.current !== null && lastUnreadRef.current !== msg.notifications_unread) {
-        qcRef.current.invalidateQueries({ queryKey: ["notifications"] });
+        qcRef.current.invalidateQueries({ queryKey: queryKeys.notificationsAll });
       }
       lastUnreadRef.current = msg.notifications_unread;
 
-      // 世界推进或场景人数变化时，自动刷新 2D 地图与场景列表缓存
+      // 世界推进或场景人数变化时，自动刷新 2D 地图、场景列表与首页小镇速报
       const sceneSig = msg.scene_counts
         ? JSON.stringify(Object.entries(msg.scene_counts).sort(([a], [b]) => a.localeCompare(b)))
         : "";
@@ -84,8 +85,9 @@ export function useDashboardSocket() {
       const scenesChanged =
         lastSceneSigRef.current !== null && lastSceneSigRef.current !== sceneSig;
       if (tickChanged || scenesChanged) {
-        qcRef.current.invalidateQueries({ queryKey: ["townMap"] });
-        qcRef.current.invalidateQueries({ queryKey: ["scenes"] });
+        qcRef.current.invalidateQueries({ queryKey: queryKeys.townMap });
+        qcRef.current.invalidateQueries({ queryKey: queryKeys.scenes });
+        qcRef.current.invalidateQueries({ queryKey: ["townDigest"] });
       }
       lastTickRef.current = msg.world.tick_id;
       lastSceneSigRef.current = sceneSig;

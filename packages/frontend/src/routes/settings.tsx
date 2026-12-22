@@ -24,7 +24,6 @@ import {
 import { RuntimeConfigCard } from "@/components/settings/RuntimeConfigCard";
 import { useAuthStore } from "@/stores/auth";
 import { toast } from "@/stores/toast";
-import { toast } from "@/stores/toast";
 import {
   useAdminStatus,
   useModules,

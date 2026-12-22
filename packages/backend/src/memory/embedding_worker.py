@@ -15,6 +15,7 @@ import asyncio
 import time
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
+from typing import Any
 
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -100,95 +101,103 @@ class EmbeddingWorker:
         from src.observability.metrics import EMBEDDING_BATCH_DURATION, EMBEDDING_EPISODES_TOTAL
 
         start = time.perf_counter()
-        async with self.session_factory() as session:
-            repo = MemoryRepository(session)
-            episodes = await repo.fetch_unmaterialized(limit=self.batch_size)
 
+        # 阶段一（短会话）：通过 DB Lease（next_retry_at 临时租约）认领一批待向量化记忆并立即释放 DB 连接；
+        # 兼容仅实现 fetch_unmaterialized 的轻量测试替身。
+        snapshots: list[tuple[Any, Any, str, Any, int]] = []
+        async with self.session_factory() as claim_session:
+            claim_repo = MemoryRepository(claim_session)
+            if hasattr(claim_repo, "claim_unmaterialized"):
+                episodes = await claim_repo.claim_unmaterialized(limit=self.batch_size)
+            else:
+                episodes = await claim_repo.fetch_unmaterialized(limit=self.batch_size)
             if not episodes:
                 return 0
+            snapshots = [
+                (ep.id, ep.character_id, ep.content, ep.timestamp, int(getattr(ep, "fail_count", 0) or 0))
+                for ep in episodes
+            ]
+            await claim_session.commit()
 
-            logger.info(
-                "embedding_batch_start",
-                count=len(episodes),
-            )
+        logger.info("embedding_batch_start", count=len(snapshots))
 
-            # 数组输入单次 API 调用，替代逐条 embed 的 N×RTT 模式
-            texts = [episode.content for episode in episodes]
-            batch_embeddings: list[list[float]] | None
-            batch_error: str | None = None
-            try:
-                batch_embeddings = await self.llm_client.embed_batch(texts)
-            except Exception as e:
-                batch_embeddings = None
-                batch_error = str(e)
+        # 阶段二（事务外）：单次数组往返调用 Embedding API，零数据库连接与行锁占用
+        texts = [content for _eid, _cid, content, _ts, _fc in snapshots]
+        batch_embeddings: list[list[float]] | None
+        batch_error: str | None = None
+        try:
+            batch_embeddings = await self.llm_client.embed_batch(texts)
+        except Exception as e:
+            batch_embeddings = None
+            batch_error = str(e)
 
-            success_count = 0
-            failed_count = 0
-            circuit_break_count = 0
-            dedup_count = 0
-            for i, episode in enumerate(episodes):
+        # 阶段三（短会话）：逐行去重并落库向量或退避记账
+        success_count = 0
+        failed_count = 0
+        circuit_break_count = 0
+        dedup_count = 0
+        async with self.session_factory() as write_session:
+            repo = MemoryRepository(write_session)
+            for i, (ep_id, ep_char_id, _content, ep_ts, ep_fail_count) in enumerate(snapshots):
                 try:
                     if batch_embeddings is None:
                         raise RuntimeError(f"embedding_batch_failed: {batch_error}")
                     embedding = batch_embeddings[i]
-                    # 语义去重：与同角色近窗口已向量化记忆比对余弦距离
                     if settings.memory_dedup_enabled:
                         is_dup = await repo.find_paraphrase_duplicate(
-                            character_id=episode.character_id,
+                            character_id=ep_char_id,
                             embedding=embedding,
-                            before_ts=episode.timestamp,
+                            before_ts=ep_ts,
                             window_hours=settings.memory_dedup_window_hours,
                             similarity_threshold=settings.memory_dedup_similarity_threshold,
                         )
                         if is_dup:
-                            await repo.mark_duplicate(episode.id, episode.character_id)
+                            await repo.mark_duplicate(ep_id, ep_char_id)
                             dedup_count += 1
                             from src.observability.metrics import MEMORY_DEDUP_TOTAL
 
                             MEMORY_DEDUP_TOTAL.labels(kind="paraphrase").inc()
                             continue
                     await repo.update_embedding(
-                        episode_id=episode.id,
-                        character_id=episode.character_id,
+                        episode_id=ep_id,
+                        character_id=ep_char_id,
                         embedding=embedding,
                     )
                     success_count += 1
                 except Exception as e:
                     failed_count += 1
-                    # v3: 标记失败并累加 fail_count，达 5 次后自动熔断
                     await repo.mark_embedding_failed(
-                        episode_id=episode.id,
-                        character_id=episode.character_id,
+                        episode_id=ep_id,
+                        character_id=ep_char_id,
                         error=str(e),
                     )
-                    # 检测熔断（fail_count 达到 5 表示刚刚跨过阈值）
-                    if episode.fail_count + 1 >= 5:
+                    if ep_fail_count + 1 >= 5:
                         circuit_break_count += 1
                     logger.error(
                         "embedding_failed",
-                        episode_id=str(episode.id),
-                        character_id=str(episode.character_id),
+                        episode_id=str(ep_id),
+                        character_id=str(ep_char_id),
                         error=str(e),
-                        fail_count=episode.fail_count + 1,
-                        circuit_broken=episode.fail_count + 1 >= 5,
+                        fail_count=ep_fail_count + 1,
+                        circuit_broken=ep_fail_count + 1 >= 5,
                     )
 
-            await session.commit()
+            await write_session.commit()
 
-            EMBEDDING_EPISODES_TOTAL.labels(status="success").inc(success_count)
-            EMBEDDING_EPISODES_TOTAL.labels(status="failed").inc(failed_count)
-            EMBEDDING_EPISODES_TOTAL.labels(status="deduped").inc(dedup_count)
-            EMBEDDING_BATCH_DURATION.observe(time.perf_counter() - start)
+        EMBEDDING_EPISODES_TOTAL.labels(status="success").inc(success_count)
+        EMBEDDING_EPISODES_TOTAL.labels(status="failed").inc(failed_count)
+        EMBEDDING_EPISODES_TOTAL.labels(status="deduped").inc(dedup_count)
+        EMBEDDING_BATCH_DURATION.observe(time.perf_counter() - start)
 
-            logger.info(
-                "embedding_batch_done",
-                count=len(episodes),
-                success=success_count,
-                failed=failed_count,
-                circuit_broken=circuit_break_count,
-                deduped=dedup_count,
-            )
-            return len(episodes)
+        logger.info(
+            "embedding_batch_done",
+            count=len(snapshots),
+            success=success_count,
+            failed=failed_count,
+            circuit_broken=circuit_break_count,
+            deduped=dedup_count,
+        )
+        return len(snapshots)
 
 
 # === 独立运行入口 ===

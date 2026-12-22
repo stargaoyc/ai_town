@@ -98,7 +98,7 @@ describe("useAuthStore", () => {
     expect(isDirectorRoute("/settings")).toBe(true);
     expect(isDirectorRoute("/world")).toBe(true);
     expect(isDirectorRoute("/monitoring")).toBe(true);
-    expect(isDirectorRoute("/memories")).toBe(true);
+    expect(isDirectorRoute("/actions")).toBe(true);
 
     expect(isDirectorRoute("/")).toBe(false);
     expect(isDirectorRoute("/map")).toBe(false);

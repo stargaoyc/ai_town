@@ -84,6 +84,7 @@ export interface MapScene {
   is_open: boolean;
   crowdedness: number;
   characters: MapCharacter[];
+  recent_story?: string | null;
 }
 
 export interface MapEdge {
@@ -321,6 +322,7 @@ export interface RecommendedCharacterEntry {
   theme_color: string;
   avatar_url?: string | null;
   reason: string;
+  referred_by?: string | null;
   has_chatted: boolean;
 }
 

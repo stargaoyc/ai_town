@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { motion } from "framer-motion";
 import {
@@ -24,7 +24,6 @@ import {
   ConfirmDialog,
 } from "@/components/ui";
 import { SharePreferencesCard } from "@/components/notifications/SharePreferencesCard";
-import { useAuthStore } from "@/stores/auth";
 import { toast } from "@/stores/toast";
 import {
   useNotifications,
@@ -94,7 +93,6 @@ const item = {
 };
 
 function NotificationsPage() {
-  const canAccessDirector = useAuthStore((s) => s.canAccessDirector);
   const { data, isLoading, error, refetch, isFetching } = useNotifications(100); // 无轮询：WS 推送失效缓存，此处可手动刷新
   const markRead = useMarkNotificationRead();
   const markAllRead = useMarkAllNotificationsRead();
@@ -110,29 +108,11 @@ function NotificationsPage() {
 
   return (
     <div className="space-y-6 animate-fade-in-up">
-      <div className="flex items-start justify-between flex-wrap gap-3">
-        <PageHeader
-          title="通知中心"
-          subtitle="查看主动分享、系统告警、角色状态与 QQ 连接通知"
-          icon="🔔"
-        />
-        {canAccessDirector && (
-          <div className="flex items-center gap-2 pt-1">
-            <Link
-              to="/shares"
-              className="px-3 py-1.5 rounded-xl bg-white/65 border border-sakura-200/60 text-xs font-medium text-twilight-600 hover:bg-sakura-50 hover:text-sakura-600 transition-colors"
-            >
-              📤 分享历史
-            </Link>
-            <Link
-              to="/conversations"
-              className="px-3 py-1.5 rounded-xl bg-white/65 border border-sakura-200/60 text-xs font-medium text-twilight-600 hover:bg-sakura-50 hover:text-sakura-600 transition-colors"
-            >
-              🗨️ 会话总览
-            </Link>
-          </div>
-        )}
-      </div>
+      <PageHeader
+        title="通知中心"
+        subtitle="查看主动分享、系统告警、角色状态与 QQ 连接通知"
+        icon="🔔"
+      />
 
       {/* 顶部统计卡片 */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">

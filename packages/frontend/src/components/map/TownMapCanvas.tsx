@@ -178,6 +178,30 @@ export function TownMapCanvas({
                 onMouseLeave={() => onHoverScene(null)}
                 onClick={() => onSelectScene(scene.id)}
               >
+                {scene.recent_story && (
+                  <g transform="translate(0, -49)">
+                    <rect
+                      x="-74"
+                      y="-11"
+                      width="148"
+                      height="21"
+                      rx="10.5"
+                      fill={isNight ? "rgba(251,113,133,0.92)" : "rgba(255,241,242,0.96)"}
+                      stroke={isNight ? "#fda4af" : "#fda4af"}
+                      strokeWidth="1"
+                    />
+                    <text
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      fontSize="9.5"
+                      fontWeight="600"
+                      fill={isNight ? "#ffffff" : "#be123c"}
+                    >
+                      💬 {scene.recent_story.slice(0, 14)}
+                      {scene.recent_story.length > 14 ? "…" : ""}
+                    </text>
+                  </g>
+                )}
                 {isSelected && (
                   <circle
                     r="54"

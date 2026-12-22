@@ -11,30 +11,17 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as WorldRouteImport } from './routes/world'
 import { Route as VectorSearchRouteImport } from './routes/vector-search'
-import { Route as StateChartsRouteImport } from './routes/state-charts'
-import { Route as SnapshotsRouteImport } from './routes/snapshots'
-import { Route as SharesRouteImport } from './routes/shares'
 import { Route as SettingsRouteImport } from './routes/settings'
-import { Route as RelationshipsRouteImport } from './routes/relationships'
-import { Route as ReflectionsRouteImport } from './routes/reflections'
 import { Route as QqMonitorRouteImport } from './routes/qq-monitor'
-import { Route as PlansRouteImport } from './routes/plans'
 import { Route as PersonMemoryRouteImport } from './routes/person-memory'
 import { Route as NotificationsRouteImport } from './routes/notifications'
 import { Route as MonitoringRouteImport } from './routes/monitoring'
-import { Route as MetricsRouteImport } from './routes/metrics'
-import { Route as MemoriesRouteImport } from './routes/memories'
 import { Route as MapRouteImport } from './routes/map'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as ImportRouteImport } from './routes/import'
 import { Route as ExportRouteImport } from './routes/export'
 import { Route as EventsRouteImport } from './routes/events'
-import { Route as DiariesRouteImport } from './routes/diaries'
-import { Route as CostRouteImport } from './routes/cost'
-import { Route as ConversationsRouteImport } from './routes/conversations'
-import { Route as CompareRouteImport } from './routes/compare'
 import { Route as CharactersRouteImport } from './routes/characters'
-import { Route as CharacterCardRouteImport } from './routes/character-card'
 import { Route as AdminRouteImport } from './routes/admin'
 import { Route as ActionsRouteImport } from './routes/actions'
 import { Route as IndexRouteImport } from './routes/index'
@@ -52,44 +39,14 @@ const VectorSearchRoute = VectorSearchRouteImport.update({
   path: '/vector-search',
   getParentRoute: () => rootRouteImport,
 } as any)
-const StateChartsRoute = StateChartsRouteImport.update({
-  id: '/state-charts',
-  path: '/state-charts',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const SnapshotsRoute = SnapshotsRouteImport.update({
-  id: '/snapshots',
-  path: '/snapshots',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const SharesRoute = SharesRouteImport.update({
-  id: '/shares',
-  path: '/shares',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const SettingsRoute = SettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
   getParentRoute: () => rootRouteImport,
 } as any)
-const RelationshipsRoute = RelationshipsRouteImport.update({
-  id: '/relationships',
-  path: '/relationships',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ReflectionsRoute = ReflectionsRouteImport.update({
-  id: '/reflections',
-  path: '/reflections',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const QqMonitorRoute = QqMonitorRouteImport.update({
   id: '/qq-monitor',
   path: '/qq-monitor',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const PlansRoute = PlansRouteImport.update({
-  id: '/plans',
-  path: '/plans',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PersonMemoryRoute = PersonMemoryRouteImport.update({
@@ -105,16 +62,6 @@ const NotificationsRoute = NotificationsRouteImport.update({
 const MonitoringRoute = MonitoringRouteImport.update({
   id: '/monitoring',
   path: '/monitoring',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const MetricsRoute = MetricsRouteImport.update({
-  id: '/metrics',
-  path: '/metrics',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const MemoriesRoute = MemoriesRouteImport.update({
-  id: '/memories',
-  path: '/memories',
   getParentRoute: () => rootRouteImport,
 } as any)
 const MapRoute = MapRouteImport.update({
@@ -142,34 +89,9 @@ const EventsRoute = EventsRouteImport.update({
   path: '/events',
   getParentRoute: () => rootRouteImport,
 } as any)
-const DiariesRoute = DiariesRouteImport.update({
-  id: '/diaries',
-  path: '/diaries',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const CostRoute = CostRouteImport.update({
-  id: '/cost',
-  path: '/cost',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ConversationsRoute = ConversationsRouteImport.update({
-  id: '/conversations',
-  path: '/conversations',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const CompareRoute = CompareRouteImport.update({
-  id: '/compare',
-  path: '/compare',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const CharactersRoute = CharactersRouteImport.update({
   id: '/characters',
   path: '/characters',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const CharacterCardRoute = CharacterCardRouteImport.update({
-  id: '/character-card',
-  path: '/character-card',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AdminRoute = AdminRouteImport.update({
@@ -207,30 +129,17 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/actions': typeof ActionsRoute
   '/admin': typeof AdminRoute
-  '/character-card': typeof CharacterCardRoute
   '/characters': typeof CharactersRouteWithChildren
-  '/compare': typeof CompareRoute
-  '/conversations': typeof ConversationsRoute
-  '/cost': typeof CostRoute
-  '/diaries': typeof DiariesRoute
   '/events': typeof EventsRoute
   '/export': typeof ExportRoute
   '/import': typeof ImportRoute
   '/login': typeof LoginRoute
   '/map': typeof MapRoute
-  '/memories': typeof MemoriesRoute
-  '/metrics': typeof MetricsRoute
   '/monitoring': typeof MonitoringRoute
   '/notifications': typeof NotificationsRoute
   '/person-memory': typeof PersonMemoryRoute
-  '/plans': typeof PlansRoute
   '/qq-monitor': typeof QqMonitorRoute
-  '/reflections': typeof ReflectionsRoute
-  '/relationships': typeof RelationshipsRoute
   '/settings': typeof SettingsRoute
-  '/shares': typeof SharesRoute
-  '/snapshots': typeof SnapshotsRoute
-  '/state-charts': typeof StateChartsRoute
   '/vector-search': typeof VectorSearchRoute
   '/world': typeof WorldRoute
   '/characters/$characterId': typeof CharactersCharacterIdRoute
@@ -241,29 +150,16 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/actions': typeof ActionsRoute
   '/admin': typeof AdminRoute
-  '/character-card': typeof CharacterCardRoute
-  '/compare': typeof CompareRoute
-  '/conversations': typeof ConversationsRoute
-  '/cost': typeof CostRoute
-  '/diaries': typeof DiariesRoute
   '/events': typeof EventsRoute
   '/export': typeof ExportRoute
   '/import': typeof ImportRoute
   '/login': typeof LoginRoute
   '/map': typeof MapRoute
-  '/memories': typeof MemoriesRoute
-  '/metrics': typeof MetricsRoute
   '/monitoring': typeof MonitoringRoute
   '/notifications': typeof NotificationsRoute
   '/person-memory': typeof PersonMemoryRoute
-  '/plans': typeof PlansRoute
   '/qq-monitor': typeof QqMonitorRoute
-  '/reflections': typeof ReflectionsRoute
-  '/relationships': typeof RelationshipsRoute
   '/settings': typeof SettingsRoute
-  '/shares': typeof SharesRoute
-  '/snapshots': typeof SnapshotsRoute
-  '/state-charts': typeof StateChartsRoute
   '/vector-search': typeof VectorSearchRoute
   '/world': typeof WorldRoute
   '/characters/$characterId': typeof CharactersCharacterIdRoute
@@ -275,30 +171,17 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/actions': typeof ActionsRoute
   '/admin': typeof AdminRoute
-  '/character-card': typeof CharacterCardRoute
   '/characters': typeof CharactersRouteWithChildren
-  '/compare': typeof CompareRoute
-  '/conversations': typeof ConversationsRoute
-  '/cost': typeof CostRoute
-  '/diaries': typeof DiariesRoute
   '/events': typeof EventsRoute
   '/export': typeof ExportRoute
   '/import': typeof ImportRoute
   '/login': typeof LoginRoute
   '/map': typeof MapRoute
-  '/memories': typeof MemoriesRoute
-  '/metrics': typeof MetricsRoute
   '/monitoring': typeof MonitoringRoute
   '/notifications': typeof NotificationsRoute
   '/person-memory': typeof PersonMemoryRoute
-  '/plans': typeof PlansRoute
   '/qq-monitor': typeof QqMonitorRoute
-  '/reflections': typeof ReflectionsRoute
-  '/relationships': typeof RelationshipsRoute
   '/settings': typeof SettingsRoute
-  '/shares': typeof SharesRoute
-  '/snapshots': typeof SnapshotsRoute
-  '/state-charts': typeof StateChartsRoute
   '/vector-search': typeof VectorSearchRoute
   '/world': typeof WorldRoute
   '/characters/$characterId': typeof CharactersCharacterIdRoute
@@ -311,30 +194,17 @@ export interface FileRouteTypes {
     | '/'
     | '/actions'
     | '/admin'
-    | '/character-card'
     | '/characters'
-    | '/compare'
-    | '/conversations'
-    | '/cost'
-    | '/diaries'
     | '/events'
     | '/export'
     | '/import'
     | '/login'
     | '/map'
-    | '/memories'
-    | '/metrics'
     | '/monitoring'
     | '/notifications'
     | '/person-memory'
-    | '/plans'
     | '/qq-monitor'
-    | '/reflections'
-    | '/relationships'
     | '/settings'
-    | '/shares'
-    | '/snapshots'
-    | '/state-charts'
     | '/vector-search'
     | '/world'
     | '/characters/$characterId'
@@ -345,29 +215,16 @@ export interface FileRouteTypes {
     | '/'
     | '/actions'
     | '/admin'
-    | '/character-card'
-    | '/compare'
-    | '/conversations'
-    | '/cost'
-    | '/diaries'
     | '/events'
     | '/export'
     | '/import'
     | '/login'
     | '/map'
-    | '/memories'
-    | '/metrics'
     | '/monitoring'
     | '/notifications'
     | '/person-memory'
-    | '/plans'
     | '/qq-monitor'
-    | '/reflections'
-    | '/relationships'
     | '/settings'
-    | '/shares'
-    | '/snapshots'
-    | '/state-charts'
     | '/vector-search'
     | '/world'
     | '/characters/$characterId'
@@ -378,30 +235,17 @@ export interface FileRouteTypes {
     | '/'
     | '/actions'
     | '/admin'
-    | '/character-card'
     | '/characters'
-    | '/compare'
-    | '/conversations'
-    | '/cost'
-    | '/diaries'
     | '/events'
     | '/export'
     | '/import'
     | '/login'
     | '/map'
-    | '/memories'
-    | '/metrics'
     | '/monitoring'
     | '/notifications'
     | '/person-memory'
-    | '/plans'
     | '/qq-monitor'
-    | '/reflections'
-    | '/relationships'
     | '/settings'
-    | '/shares'
-    | '/snapshots'
-    | '/state-charts'
     | '/vector-search'
     | '/world'
     | '/characters/$characterId'
@@ -413,30 +257,17 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   ActionsRoute: typeof ActionsRoute
   AdminRoute: typeof AdminRoute
-  CharacterCardRoute: typeof CharacterCardRoute
   CharactersRoute: typeof CharactersRouteWithChildren
-  CompareRoute: typeof CompareRoute
-  ConversationsRoute: typeof ConversationsRoute
-  CostRoute: typeof CostRoute
-  DiariesRoute: typeof DiariesRoute
   EventsRoute: typeof EventsRoute
   ExportRoute: typeof ExportRoute
   ImportRoute: typeof ImportRoute
   LoginRoute: typeof LoginRoute
   MapRoute: typeof MapRoute
-  MemoriesRoute: typeof MemoriesRoute
-  MetricsRoute: typeof MetricsRoute
   MonitoringRoute: typeof MonitoringRoute
   NotificationsRoute: typeof NotificationsRoute
   PersonMemoryRoute: typeof PersonMemoryRoute
-  PlansRoute: typeof PlansRoute
   QqMonitorRoute: typeof QqMonitorRoute
-  ReflectionsRoute: typeof ReflectionsRoute
-  RelationshipsRoute: typeof RelationshipsRoute
   SettingsRoute: typeof SettingsRoute
-  SharesRoute: typeof SharesRoute
-  SnapshotsRoute: typeof SnapshotsRoute
-  StateChartsRoute: typeof StateChartsRoute
   VectorSearchRoute: typeof VectorSearchRoute
   WorldRoute: typeof WorldRoute
   ChatCharacterIdRoute: typeof ChatCharacterIdRoute
@@ -458,27 +289,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof VectorSearchRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/state-charts': {
-      id: '/state-charts'
-      path: '/state-charts'
-      fullPath: '/state-charts'
-      preLoaderRoute: typeof StateChartsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/snapshots': {
-      id: '/snapshots'
-      path: '/snapshots'
-      fullPath: '/snapshots'
-      preLoaderRoute: typeof SnapshotsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/shares': {
-      id: '/shares'
-      path: '/shares'
-      fullPath: '/shares'
-      preLoaderRoute: typeof SharesRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/settings': {
       id: '/settings'
       path: '/settings'
@@ -486,32 +296,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/relationships': {
-      id: '/relationships'
-      path: '/relationships'
-      fullPath: '/relationships'
-      preLoaderRoute: typeof RelationshipsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/reflections': {
-      id: '/reflections'
-      path: '/reflections'
-      fullPath: '/reflections'
-      preLoaderRoute: typeof ReflectionsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/qq-monitor': {
       id: '/qq-monitor'
       path: '/qq-monitor'
       fullPath: '/qq-monitor'
       preLoaderRoute: typeof QqMonitorRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/plans': {
-      id: '/plans'
-      path: '/plans'
-      fullPath: '/plans'
-      preLoaderRoute: typeof PlansRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/person-memory': {
@@ -533,20 +322,6 @@ declare module '@tanstack/react-router' {
       path: '/monitoring'
       fullPath: '/monitoring'
       preLoaderRoute: typeof MonitoringRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/metrics': {
-      id: '/metrics'
-      path: '/metrics'
-      fullPath: '/metrics'
-      preLoaderRoute: typeof MetricsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/memories': {
-      id: '/memories'
-      path: '/memories'
-      fullPath: '/memories'
-      preLoaderRoute: typeof MemoriesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/map': {
@@ -584,46 +359,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof EventsRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/diaries': {
-      id: '/diaries'
-      path: '/diaries'
-      fullPath: '/diaries'
-      preLoaderRoute: typeof DiariesRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/cost': {
-      id: '/cost'
-      path: '/cost'
-      fullPath: '/cost'
-      preLoaderRoute: typeof CostRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/conversations': {
-      id: '/conversations'
-      path: '/conversations'
-      fullPath: '/conversations'
-      preLoaderRoute: typeof ConversationsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/compare': {
-      id: '/compare'
-      path: '/compare'
-      fullPath: '/compare'
-      preLoaderRoute: typeof CompareRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/characters': {
       id: '/characters'
       path: '/characters'
       fullPath: '/characters'
       preLoaderRoute: typeof CharactersRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/character-card': {
-      id: '/character-card'
-      path: '/character-card'
-      fullPath: '/character-card'
-      preLoaderRoute: typeof CharacterCardRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/admin': {
@@ -689,30 +429,17 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   ActionsRoute: ActionsRoute,
   AdminRoute: AdminRoute,
-  CharacterCardRoute: CharacterCardRoute,
   CharactersRoute: CharactersRouteWithChildren,
-  CompareRoute: CompareRoute,
-  ConversationsRoute: ConversationsRoute,
-  CostRoute: CostRoute,
-  DiariesRoute: DiariesRoute,
   EventsRoute: EventsRoute,
   ExportRoute: ExportRoute,
   ImportRoute: ImportRoute,
   LoginRoute: LoginRoute,
   MapRoute: MapRoute,
-  MemoriesRoute: MemoriesRoute,
-  MetricsRoute: MetricsRoute,
   MonitoringRoute: MonitoringRoute,
   NotificationsRoute: NotificationsRoute,
   PersonMemoryRoute: PersonMemoryRoute,
-  PlansRoute: PlansRoute,
   QqMonitorRoute: QqMonitorRoute,
-  ReflectionsRoute: ReflectionsRoute,
-  RelationshipsRoute: RelationshipsRoute,
   SettingsRoute: SettingsRoute,
-  SharesRoute: SharesRoute,
-  SnapshotsRoute: SnapshotsRoute,
-  StateChartsRoute: StateChartsRoute,
   VectorSearchRoute: VectorSearchRoute,
   WorldRoute: WorldRoute,
   ChatCharacterIdRoute: ChatCharacterIdRoute,

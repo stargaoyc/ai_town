@@ -2622,7 +2622,7 @@
           "town"
         ],
         "summary": "Get Recommended Characters",
-        "description": "首页「今日初见推荐」：按未结识优先 + 性格/职业互补，精选 3-4 位居民降低 24 人冷启动门槛。",
+        "description": "首页「今日初见推荐」：按熟人引荐 + 未结识优先 + 性格/职业互补，精选 3-4 位居民降低 24 人冷启动门槛。",
         "operationId": "get_recommended_characters_api_v1_town_recommended_characters_get",
         "parameters": [
           {
@@ -5340,6 +5340,17 @@
             "type": "number",
             "title": "Crowdedness"
           },
+          "recent_story": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recent Story"
+          },
           "characters": {
             "items": {
               "$ref": "#/components/schemas/MapCharacterOut"
@@ -6350,6 +6361,17 @@
             "type": "string",
             "title": "Reason",
             "default": ""
+          },
+          "referred_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Referred By"
           },
           "has_chatted": {
             "type": "boolean",

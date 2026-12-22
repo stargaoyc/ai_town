@@ -114,6 +114,9 @@ export function useChatSocket(
           } else if (frame.type === "reply" || frame.type === "share") {
             qcRef.current.invalidateQueries({ queryKey: queryKeys.messages(characterId) });
             qcRef.current.invalidateQueries({ queryKey: queryKeys.conversations });
+            qcRef.current.invalidateQueries({
+              queryKey: queryKeys.characterCommitments(characterId, userId ?? undefined),
+            });
             if (frame.type === "reply") {
               setStreamingContent(null);
               optionsRef.current?.onReply?.(frame);

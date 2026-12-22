@@ -54,89 +54,98 @@ async def rehydrate_states(redis: Redis) -> None:
     2. 最新 world_snapshots → world:state（键缺失才写）
     3. 场景占用全量重建（visitors/成员名单无其他恢复路径）
     """
-    # 角色状态回灌
+    # 角色状态回灌：短会话读取 PG 镜像后立即释放数据库连接，再回灌 Redis 缺失键
     restored_chars = 0
     async with db.session() as session:
         char_repo = CharacterRepository(session)
         states = await char_repo.get_all_states()
-        for st in states:
-            key = f"char:{st.character_id}:state"
-            if await redis.exists(key):
-                continue
-            await restore_character_to_redis(redis, st)
-            restored_chars += 1
+    for st in states:
+        key = f"char:{st.character_id}:state"
+        if await redis.exists(key):
+            continue
+        await restore_character_to_redis(redis, st)
+        restored_chars += 1
     if restored_chars:
         logger.info("rehydrated_character_states", count=restored_chars)
 
-    # 世界状态回灌（主哈希摘要 + world:state:time 维度恢复，确保冷启动首 Tick 前时钟与昼夜相位立即可用）
+    # 世界状态回灌（短会话读取最新快照后立即释放 DB 连接，再恢复 world:state 与 world:state:time）
     async with db.session() as session:
         snapshot_repo = WorldSnapshotRepository(session)
         snapshot = await snapshot_repo.get_latest()
-        if snapshot is not None and not await redis.exists("world:state"):
-            from src.core.world.evolutions.time_evolution import TIME_KEY, compute_day_phase, compute_season
+    if snapshot is not None and not await redis.exists("world:state"):
+        from src.core.world.evolutions.time_evolution import TIME_KEY, compute_day_phase, compute_season
 
-            wt_iso = snapshot.world_time.isoformat() if snapshot.world_time else ""
-            mapping: dict[str, str] = {
-                "tick_id": str(snapshot.tick_id),
-                "world_time": wt_iso,
-                "weather": snapshot.weather or "sunny",
-                "updated_at": datetime.now(UTC).isoformat(),
-            }
-            if snapshot.world_time is not None:
-                day_phase = compute_day_phase(snapshot.world_time.hour)
-                season = compute_season(snapshot.world_time.month)
-                mapping["day_phase"] = day_phase
-                mapping["season"] = season
-                if not await redis.exists(TIME_KEY):
-                    pipe = redis.pipeline(transaction=False)
-                    pipe.hset(
-                        TIME_KEY,
-                        mapping={
-                            "world_time": wt_iso,
-                            "tick_id": str(snapshot.tick_id),
-                            "day_phase": day_phase,
-                            "season": season,
-                        },
-                    )
-                    await pipe.execute()
-            await redis.hset("world:state", mapping=mapping)  # type: ignore[arg-type]
-            logger.info("rehydrated_world_state", tick_id=snapshot.tick_id)
+        wt_iso = snapshot.world_time.isoformat() if snapshot.world_time else ""
+        mapping: dict[str, str] = {
+            "tick_id": str(snapshot.tick_id),
+            "world_time": wt_iso,
+            "weather": snapshot.weather or "sunny",
+            "updated_at": datetime.now(UTC).isoformat(),
+        }
+        if snapshot.world_time is not None:
+            day_phase = compute_day_phase(snapshot.world_time.hour)
+            season = compute_season(snapshot.world_time.month)
+            mapping["day_phase"] = day_phase
+            mapping["season"] = season
+            if not await redis.exists(TIME_KEY):
+                pipe = redis.pipeline(transaction=False)
+                pipe.hset(
+                    TIME_KEY,
+                    mapping={
+                        "world_time": wt_iso,
+                        "tick_id": str(snapshot.tick_id),
+                        "day_phase": day_phase,
+                        "season": season,
+                    },
+                )
+                await pipe.execute()
+        await redis.hset("world:state", mapping=mapping)  # type: ignore[arg-type]
+        logger.info("rehydrated_world_state", tick_id=snapshot.tick_id)
 
-    await rebuild_scene_occupancy(redis)
+    await rebuild_scene_occupancy(redis, states=states)
 
 
-async def rebuild_scene_occupancy(redis: Redis) -> int:
-    """从 PG location 全量重建场景占用三件套
+async def rebuild_scene_occupancy(redis: Redis, *, states: list[CharacterState] | None = None) -> int:
+    """从 PG location 全量重建场景占用三件套（含已清空场景归零，避免残留幽灵在场人数）。
 
     world:scene:visitors / scene:{id}:characters / scene:{id}:state.current_count
-    此前无任何恢复路径：Redis 丢失后拥挤度静默归零，而 PG 中角色位置仍在，
-    漂移要等每个角色下次 move 才逐个修正。PG 的 location 是唯一可推导真相源。
-
-    Returns:
-        参与重建的角色数
+    PG 的 location 是唯一可推导真相源；传入已加载的 states 时跳过重复查询 PG。
     """
     from src.modules.town.loader import SceneLoader
+    from src.runtime import get_scene_loader
 
-    async with db.session() as session:
-        states = await CharacterRepository(session).get_all_states()
+    if states is None:
+        async with db.session() as session:
+            states = await CharacterRepository(session).get_all_states()
 
     members: dict[str, list[str]] = {}
     for st in states:
         if st.location:
             members.setdefault(st.location, []).append(str(st.character_id))
 
+    scene_loader = get_scene_loader()
+    all_scene_ids = set(members.keys())
+    try:
+        prev_visitors = await redis.hgetall(SceneLoader.VISITORS_KEY)
+        for k in prev_visitors or {}:
+            all_scene_ids.add(k.decode("utf-8") if isinstance(k, bytes | bytearray) else str(k))
+    except Exception:
+        pass
+    if scene_loader is not None:
+        all_scene_ids |= set(scene_loader.get_all_scenes().keys())
+
     pipe = redis.pipeline(transaction=False)
     pipe.delete(SceneLoader.VISITORS_KEY)
-    known_scenes = set(members.keys())
-    for scene_id, ids in members.items():
+    for scene_id in sorted(all_scene_ids):
+        ids = members.get(scene_id, [])
         chars_key = SceneLoader.SCENE_CHARACTERS_KEY.format(scene_id=scene_id)
         state_key = SceneLoader.SCENE_STATE_KEY.format(scene_id=scene_id)
         pipe.delete(chars_key)
         if ids:
             pipe.sadd(chars_key, *ids)
+            pipe.hset(SceneLoader.VISITORS_KEY, scene_id, str(len(ids)))
         pipe.hset(state_key, "current_count", str(len(ids)))
-        pipe.hset(SceneLoader.VISITORS_KEY, scene_id, str(len(ids)))
     await pipe.execute()
 
-    logger.info("scene_occupancy_rebuilt", characters=len(states), scenes=len(known_scenes))
+    logger.info("scene_occupancy_rebuilt", characters=len(states), scenes=len(members))
     return len(states)
