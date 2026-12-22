@@ -1,6 +1,6 @@
 # AI Town 行为一致性与长程认知评测报告
 
-- **评测时间**: 2026-12-21 11:02 UTC+08:00
+- **评测时间**: 2026-12-22 19:24 UTC+08:00
 - **综合得分**: **100.00%** (`PASS`)
 
 | 评测维度 | 通过 / 总计 | 得分 | 状态 |
@@ -9,6 +9,7 @@
 | Outbound Safety & Memory Admission | 7 / 7 | 100.00% | PASS |
 | Bi-Temporal Memory Resolution | 3 / 3 | 100.00% | PASS |
 | Emotion Inertia & Social Dynamics | 3 / 3 | 100.00% | PASS |
+| Persona Boundaries & Commitments | 3 / 3 | 100.00% | PASS |
 
 ## World Fact & Action Pack Fidelity
 - PASS: 虚拟时间与天气精确注入动态上下文
@@ -34,3 +35,8 @@
 - PASS: 情绪具备惯性缓释（-0.75 -> -0.562, mood=angry），无单步瞬跳
 - PASS: 极低体力正确驱动疲惫低落情绪 (tired, v=-0.21, a=0.0)
 - PASS: 二维情绪象限与离散标签双向稳定对齐
+
+## Persona Boundaries & Commitments
+- PASS: 决策与互聊 Prompt 均忠实注入 dislikes 与社交边界，打破礼貌回音室
+- PASS: decision system_template 全镇静态规则置顶，支持跨角色 Prefix Cache 共享
+- PASS: 对话承诺抽取与口语截止时间解析准确

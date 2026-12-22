@@ -190,19 +190,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     LLM_DAILY_BUDGET_USD.set(settings.llm_daily_budget_usd)
 
-    # 1.5 预创建分区（确保月初写入不报错）
-    try:
-        from sqlalchemy import text
+    # 1.5 预创建分区（仅启用 partition_scheduler_enabled 时执行，中小规模默认关闭降低运维面）
+    if settings.partition_scheduler_enabled:
+        try:
+            from sqlalchemy import text
 
-        from src.db.session import db
+            from src.db.session import db
 
-        async with db.session() as session:
-            await session.execute(text("SELECT pre_create_partitions(3);"))
-            await session.commit()
-        logger.info("partitions_pre_created", months_ahead=3)
-    except Exception as e:
-        logger.warning("partition_pre_create_failed", error=str(e), exc_info=True)
-        # 不中断启动，分区可能已存在或由运维手动创建
+            async with db.session() as session:
+                await session.execute(text("SELECT pre_create_partitions(3);"))
+                await session.commit()
+            logger.info("partitions_pre_created", months_ahead=3)
+        except Exception as e:
+            logger.warning("partition_pre_create_failed", error=str(e), exc_info=True)
 
     # 1.6 启动时从 PG 回灌 Redis 缺失的实时状态
     # Redis 重启/清空后恢复角色与世界状态，避免从零开始
@@ -312,15 +312,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             embedding_worker = None
             runtime.set_embedding_worker(embedding_worker)
 
-        # 启动月度分区预创建与回收调度器
-        try:
-            partition_scheduler = PartitionScheduler()
-            await partition_scheduler.start()
-            runtime.set_partition_scheduler(partition_scheduler)
-            logger.info("partition_scheduler_started")
-        except Exception as e:
-            logger.error("partition_scheduler_start_failed", error=str(e), exc_info=True)
-            partition_scheduler = None
+        # 启动月度分区预创建与回收调度器（按需扩展开关控制，默认关闭）
+        if settings.partition_scheduler_enabled:
+            try:
+                partition_scheduler = PartitionScheduler()
+                await partition_scheduler.start()
+                runtime.set_partition_scheduler(partition_scheduler)
+                logger.info("partition_scheduler_started")
+            except Exception as e:
+                logger.error("partition_scheduler_start_failed", error=str(e), exc_info=True)
+                partition_scheduler = None
+        else:
+            logger.info("partition_scheduler_disabled_by_config")
 
         # 启动 World Engine
         try:
@@ -354,7 +357,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         spawn_background(person_memory_compaction_loop(), name="person_memory_compaction_loop")
         spawn_background(reconciliation_loop(), name="reconciliation_loop")
         spawn_background(redis_health_loop(), name="redis_health_loop")
-        spawn_background(hnsw_reindex_loop(), name="hnsw_reindex_loop")
+        if settings.hnsw_reindex_enabled:
+            spawn_background(hnsw_reindex_loop(), name="hnsw_reindex_loop")
         logger.info("background_workers_started")
     else:
         # 无状态 API 副本：不持有本地仿真引擎，管理端强制 Tick 通过 Redis Pub/Sub 派发至 Worker 分片

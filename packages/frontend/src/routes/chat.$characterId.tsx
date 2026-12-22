@@ -14,11 +14,20 @@ import {
   Mic,
   MicOff,
   HeartHandshake,
+  Sparkles,
   X,
 } from "lucide-react";
 import { GlassCard, LoadingSpinner } from "@/components/ui";
+import { CharacterAvatar } from "@/components/CharacterAvatar";
 import { UserMemoryDrawer } from "@/components/chat/UserMemoryDrawer";
-import { useMessages, useSendMessage, useVoiceStatus } from "@/lib/queries";
+import { MOOD_EMOJI } from "@/components/map/mapConstants";
+import {
+  useCharacter,
+  useMessages,
+  useSendMessage,
+  useTownDigest,
+  useVoiceStatus,
+} from "@/lib/queries";
 import { useAuthStore } from "@/stores/auth";
 import { useChatSocket } from "@/hooks/useChatSocket";
 import { useSpeechPlayer } from "@/hooks/useSpeechPlayer";
@@ -36,9 +45,32 @@ function cleanCQCodes(text: string): string {
   return text.replace(CQ_CODE_PATTERN, "").trim();
 }
 
+function buildIcebreakers(
+  name: string,
+  occupation?: string | null,
+  location?: string | null,
+  activeEventName?: string | null,
+): string[] {
+  const prompts: string[] = [];
+  if (activeEventName) {
+    prompts.push(`听说小镇最近正在办「${activeEventName}」，你去凑热闹了吗？`);
+  }
+  if (location && location !== "home") {
+    prompts.push(`看你现在正好在 ${location}，那边今天氛围怎么样？`);
+  }
+  if (occupation) {
+    prompts.push(`最近做「${occupation}」有没有遇到什么有意思的小事？`);
+  }
+  prompts.push(`${name}，今天过得怎么样？有什么想聊聊的吗？`);
+  prompts.push(`刚来小镇没多久，你最推荐我去哪个角落逛逛？`);
+  return prompts.slice(0, 3);
+}
+
 function ChatPage() {
   const { characterId } = Route.useParams();
   const userId = useAuthStore((s) => s.userId);
+  const { data: character } = useCharacter(characterId);
+  const { data: digest } = useTownDigest(24);
   const { data: messages, isLoading } = useMessages(characterId);
   const { data: voiceStatus } = useVoiceStatus();
   const sendMutation = useSendMessage();
@@ -86,8 +118,8 @@ function ChatPage() {
 
   const isSending = wsPending || sendMutation.isPending;
 
-  const handleSend = () => {
-    const text = input.trim();
+  const sendContent = (rawText: string) => {
+    const text = rawText.trim();
     if (!text || !userId || isSending) return;
     setErrorBanner(null);
     // 优先走 WebSocket，WS 离线时允许平滑降级至 REST
@@ -109,6 +141,15 @@ function ChatPage() {
     }
     setInput("");
   };
+
+  const handleSend = () => sendContent(input);
+
+  const icebreakers = buildIcebreakers(
+    character?.name ?? "你",
+    character?.occupation,
+    character?.state?.location,
+    digest?.active_events?.[0]?.name,
+  );
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -137,8 +178,24 @@ function ChatPage() {
         <Link to="/characters" className="p-2 rounded-xl hover:bg-white/40 transition-colors">
           <ArrowLeft className="w-5 h-5 text-twilight-500" />
         </Link>
-        <div className="flex-1">
-          <h1 className="text-lg font-semibold text-twilight-600">与角色对话</h1>
+        {character && (
+          <CharacterAvatar
+            name={character.name}
+            avatarUrl={character.avatar_url}
+            themeColor={
+              typeof character.traits?.favorite_color === "string"
+                ? character.traits.favorite_color
+                : undefined
+            }
+            occupation={character.occupation}
+            moodEmoji={character.state?.mood ? (MOOD_EMOJI[character.state.mood] ?? null) : null}
+            size="sm"
+          />
+        )}
+        <div className="flex-1 min-w-0">
+          <h1 className="text-lg font-semibold text-twilight-600 truncate">
+            {character ? `与 ${character.name} 对话` : "与角色对话"}
+          </h1>
           <p className="text-xs text-twilight-400">
             {wsStatus === "open"
               ? "实时连接"
@@ -216,9 +273,26 @@ function ChatPage() {
       <GlassCard hover={false} className="flex-1 overflow-y-auto mb-4 p-4">
         {isLoading && <LoadingSpinner text="加载历史消息..." />}
         {!isLoading && allMessages.length === 0 && !optimisticText && (
-          <div className="flex flex-col items-center justify-center h-full text-twilight-400">
+          <div className="flex flex-col items-center justify-center h-full text-twilight-400 px-4">
             <MessageCircle className="w-12 h-12 mb-3 opacity-40" />
-            <p className="text-sm">开始和角色对话吧</p>
+            <p className="text-sm font-medium text-twilight-600">
+              和 {character?.name ?? "小镇居民"} 开启第一段对话吧
+            </p>
+            <p className="text-xs text-twilight-400 mt-1 mb-4">点击下方灵感话题直接破冰</p>
+            <div className="flex flex-col gap-2 w-full max-w-md">
+              {icebreakers.map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  disabled={!userId || isSending}
+                  onClick={() => sendContent(prompt)}
+                  className="text-left px-3.5 py-2.5 rounded-2xl bg-white/75 border border-sakura-200/60 hover:border-sakura-400 hover:bg-sakura-50/70 text-xs text-twilight-600 transition-all flex items-center gap-2 disabled:opacity-50"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-sakura-400 shrink-0" />
+                  <span>{prompt}</span>
+                </button>
+              ))}
+            </div>
           </div>
         )}
         <div className="space-y-4">

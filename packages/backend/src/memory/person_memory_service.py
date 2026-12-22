@@ -5,6 +5,9 @@
 并落库结构化 preferences；热度由后台任务周期衰减。
 """
 
+from __future__ import annotations
+
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -21,6 +24,67 @@ from src.memory.admission import TrustLevel, admit_memory_text, classify_user_fa
 from src.runtime import get_llm
 
 logger = get_logger(__name__)
+
+
+# 会话轮次防抖缓冲：按 (character_id, user_id) 合并短时间连发的多轮消息，降低重复 LLM 抽取与写竞争
+_debounce_buffers: dict[tuple[UUID, str], list[tuple[str, str]]] = {}
+_debounce_tasks: dict[tuple[UUID, str], asyncio.Task[Any]] = {}
+
+
+def schedule_debounced_person_memory_update(
+    *,
+    service: PersonMemoryService,
+    character_id: UUID,
+    character_name: str,
+    user_id: str,
+    platform: str,
+    user_message: str,
+    character_reply: str,
+    debounce_seconds: float | None = None,
+) -> asyncio.Task[Any]:
+    """按配置窗口防抖合并同一用户的连续对话后统一抽取 Person Memory（0 秒时退化为立即异步执行）。"""
+    from src.core.background import spawn_background
+
+    delay = settings.person_memory_debounce_seconds if debounce_seconds is None else debounce_seconds
+    if delay <= 0:
+        return spawn_background(
+            service.update_memory(
+                character_id=character_id,
+                character_name=character_name,
+                user_id=user_id,
+                platform=platform,
+                user_message=user_message,
+                character_reply=character_reply,
+            ),
+            name=f"person_memory_update:{character_id}",
+        )
+
+    key = (character_id, user_id)
+    _debounce_buffers.setdefault(key, []).append((user_message, character_reply))
+    prev_task = _debounce_tasks.get(key)
+    if prev_task is not None and not prev_task.done():
+        prev_task.cancel()
+
+    async def _flush_after_delay() -> None:
+        await asyncio.sleep(delay)
+        turns = _debounce_buffers.pop(key, [])
+        _debounce_tasks.pop(key, None)
+        if not turns:
+            return
+        merged_user = "\n".join(u for u, _r in turns)[-800:]
+        merged_reply = "\n".join(r for _u, r in turns)[-800:]
+        await service.update_memory(
+            character_id=character_id,
+            character_name=character_name,
+            user_id=user_id,
+            platform=platform,
+            user_message=merged_user,
+            character_reply=merged_reply,
+        )
+
+    task = spawn_background(_flush_after_delay(), name=f"person_memory_debounce:{character_id}:{user_id}")
+    _debounce_tasks[key] = task
+    return task
 
 
 def _char_bigrams(text: str) -> set[str]:
@@ -412,6 +476,7 @@ class PersonMemoryService:
                 "priority": 4,
                 "reason": f"与远方朋友 {display_uid} 聊天时的约定",
                 "description": final_desc[:240],
+                "source_user_id": str(user_id)[:100],
             }
             deadline_iso = self._resolve_commitment_deadline(item.get("deadline_hint", ""), world_now)
             if deadline_iso:

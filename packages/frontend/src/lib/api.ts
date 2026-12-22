@@ -4,6 +4,7 @@ import type {
   AdminStatus,
   AppNotification,
   Character,
+  CharacterCommitmentEntry,
   CharacterState,
   Conversation,
   DetailedMetrics,
@@ -419,6 +420,13 @@ export const api = {
       `/characters/${characterId}/person-memory/entries?${search.toString()}`,
     );
   },
+  getCharacterCommitments: (characterId: string, userId?: string, limit = 20) => {
+    const search = new URLSearchParams({ limit: String(limit) });
+    if (userId) search.set("user_id", userId);
+    return request<{ data: CharacterCommitmentEntry[]; total: number }>(
+      `/characters/${characterId}/commitments?${search.toString()}`,
+    );
+  },
   forgetPersonMemoryEntry: (characterId: string, entryId: string, userId?: string) => {
     const qs = userId ? `?user_id=${encodeURIComponent(userId)}` : "";
     return request<{ success: boolean; entry_id: string }>(
@@ -520,6 +528,7 @@ export type {
   DiaryEntry,
   PersonMemoryEntry,
   PersonMemoryFactEntry,
+  CharacterCommitmentEntry,
   SharePreferences,
   TownBulletinEntry,
   TownDigestData,

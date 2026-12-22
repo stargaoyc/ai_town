@@ -350,3 +350,237 @@ class ReflectionService:
         if not prompts:
             logger.warning("reflection_prompts_unavailable", character_id=str(character_id))
         return prompts
+
+    @classmethod
+    async def run_reflection_short_txn(
+        cls,
+        *,
+        session_factory: Any,
+        llm: LLMClient,
+        character_id: UUID,
+        major_importance: int | None = None,
+        prompts: Any | None = None,
+        redis: Any | None = None,
+    ) -> Reflection | None:
+        """短事务编排反思（读快照 → 事务外 LLM 与 Embedding → 短会话写库），彻底消除长连接占用。"""
+        # 1. 重大事件冷却判定（无需持 DB 连接）
+        should_major = False
+        cooldown_key = f"char:{character_id}:reflect:major"
+        if (
+            major_importance is not None
+            and major_importance >= settings.reflection_major_importance
+            and redis is not None
+        ):
+            if await redis.get(cooldown_key) is None:
+                should_major = True
+
+        # 2. 短会话读取未反思计数与候选快照后立即释放 DB 连接
+        ep_snapshots: list[tuple[UUID, UUID, datetime, str]] = []
+        async with session_factory() as read_session:
+            mem_repo = MemoryRepository(read_session)
+            count = await mem_repo.count_unreflected(character_id)
+            MEMORY_REFLECTION_RATE.set(float(count))
+            if should_major or count >= settings.reflection_threshold:
+                episodes = await mem_repo.fetch_unreflected(character_id, limit=settings.reflection_pool_size)
+                ep_snapshots = [(e.id, e.character_id, e.timestamp, e.content) for e in episodes]
+
+        if not ep_snapshots:
+            return None
+
+        # 3. 事务外：LLM 主题归纳与 Embedding（零 DB 连接占用）
+        helper = cls(llm, MemoryRepository(None), ReflectionRepository(None), prompts=prompts, redis=redis)  # type: ignore[arg-type]
+        resolved_prompts = prompts or helper._load_prompts(character_id)
+        if resolved_prompts is None:
+            return None
+
+        memories_text = "\n".join(
+            f"[{idx}] [{ts:%m-%d %H:%M}] {content}" for idx, (_eid, _cid, ts, content) in enumerate(ep_snapshots, 1)
+        )
+        prompt = resolved_prompts.render("reflection", memories_text=memories_text)
+        result = await llm.structured_output(
+            prompt,
+            schema={
+                "type": "object",
+                "properties": {
+                    "reflections": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "summary": {"type": "string"},
+                                "detail": {"type": "string"},
+                                "memory_ids": {"type": "array", "items": {"type": "integer"}},
+                            },
+                        },
+                    }
+                },
+            },
+        )
+        themes = helper._parse_themes(result, total=len(ep_snapshots))
+        if not themes:
+            themes = [
+                {
+                    "summary": "近期经历小结",
+                    "detail": "\n".join(content for _eid, _cid, _ts, content in ep_snapshots[:10]),
+                    "memory_ids": list(range(1, len(ep_snapshots) + 1)),
+                }
+            ]
+
+        prepared_themes: list[tuple[str, int, list[float] | None, list[int]]] = []
+        for theme in themes:
+            support_count = len(theme["memory_ids"])
+            derived_importance = max(3, min(9, 3 + round(support_count * 6 / max(len(ep_snapshots), 1))))
+            content = f"{theme['summary']}：{theme['detail']}"
+            embedding = await helper._embed_content(character_id, content)
+            prepared_themes.append((content, derived_importance, embedding, theme["memory_ids"]))
+
+        # 4. 短会话原子写入批次反思与来源映射，并标记已反思
+        saved: Reflection | None = None
+        produced = 0
+        async with session_factory() as write_session:
+            mem_repo = MemoryRepository(write_session)
+            ref_repo = ReflectionRepository(write_session)
+            for content, derived_importance, embedding, mem_ids in prepared_themes:
+                if embedding is not None and await ref_repo.find_paraphrase_duplicate(character_id, embedding):
+                    logger.info(
+                        "reflection_duplicate_skipped",
+                        character_id=str(character_id),
+                        content_preview=content[:80],
+                    )
+                    continue
+                stored = await ref_repo.add(
+                    Reflection(
+                        character_id=character_id,
+                        content=content,
+                        tier=1,
+                        importance=derived_importance,
+                        embedding=embedding,
+                    )
+                )
+                produced += 1
+                saved = stored
+                for memory_idx in mem_ids:
+                    ep_id, ep_char_id, _ts, _c = ep_snapshots[memory_idx - 1]
+                    write_session.add(
+                        ReflectionSource(
+                            reflection_id=stored.id,
+                            memory_id=ep_id,
+                            memory_character_id=ep_char_id,
+                        )
+                    )
+            await write_session.flush()
+            await mem_repo.mark_reflected([eid for eid, _cid, _ts, _c in ep_snapshots])
+
+        if should_major and saved is not None and redis is not None:
+            await redis.set(cooldown_key, "1", ex=settings.reflection_major_cooldown_seconds)
+            logger.info("reflection_major_triggered", character_id=str(character_id), importance=major_importance)
+
+        logger.info(
+            "thematic_reflection_completed",
+            character_id=str(character_id),
+            themes=produced,
+            episodes=len(ep_snapshots),
+        )
+
+        # 5. 跨期元反思同样按「短会话读 → 事务外 LLM/Embed → 短会话写」执行
+        try:
+            meta_saved = await cls._run_meta_reflection_short_txn(
+                session_factory=session_factory,
+                llm=llm,
+                character_id=character_id,
+                prompts=resolved_prompts,
+            )
+            if meta_saved is not None:
+                saved = meta_saved
+        except Exception as e:
+            logger.warning("meta_reflection_failed", character_id=str(character_id), error=str(e))
+
+        return saved
+
+    @classmethod
+    async def _run_meta_reflection_short_txn(
+        cls,
+        *,
+        session_factory: Any,
+        llm: LLMClient,
+        character_id: UUID,
+        prompts: Any,
+    ) -> Reflection | None:
+        now = datetime.now(UTC)
+        cooldown_start = now - timedelta(days=settings.meta_reflection_cooldown_days)
+        async with session_factory() as read_session:
+            ref_repo = ReflectionRepository(read_session)
+            if await ref_repo.count_recent(character_id, since=cooldown_start, tier=2) > 0:
+                return None
+            if await ref_repo.count_recent(character_id, since=now - timedelta(days=365), tier=None) < (
+                settings.meta_reflection_min_total
+            ):
+                return None
+            contents = await ref_repo.get_recent_with_ids(character_id, limit=settings.meta_source_limit, max_tier=1)
+        if len(contents) < 3:
+            return None
+
+        prompt = prompts.render(
+            "reflection_meta",
+            reflections_text="\n".join(f"- {c}" for _rid, c in contents),
+        )
+        result = await llm.structured_output(
+            prompt,
+            schema={
+                "type": "object",
+                "properties": {
+                    "metas": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "meta_summary": {"type": "string"},
+                                "meta_detail": {"type": "string"},
+                                "evolved_trait": {"type": "string"},
+                            },
+                        },
+                    }
+                },
+            },
+        )
+        metas = [
+            m
+            for m in result.get("metas", [])
+            if isinstance(m, dict) and isinstance(m.get("meta_summary"), str) and m["meta_summary"].strip()
+        ]
+        if not metas:
+            return None
+
+        helper = cls(llm, MemoryRepository(None), ReflectionRepository(None), prompts=prompts)  # type: ignore[arg-type]
+        source_ids = [str(rid) for rid, _content in contents]
+        prepared_metas: list[tuple[str, list[float] | None, str | None]] = []
+        for meta in metas:
+            detail = meta.get("meta_detail") or ""
+            text_content = f"[长期倾向] {meta['meta_summary']}：{detail}".strip()
+            emb = await helper._embed_content(character_id, text_content)
+            raw_trait = meta.get("evolved_trait")
+            trait = raw_trait.strip()[:32] if isinstance(raw_trait, str) and raw_trait.strip() else None
+            prepared_metas.append((text_content, emb, trait))
+
+        saved: Reflection | None = None
+        evolved_traits: list[str] = []
+        async with session_factory() as write_session:
+            ref_repo = ReflectionRepository(write_session)
+            svc = cls(llm, MemoryRepository(write_session), ref_repo, prompts=prompts)
+            for text_content, emb, trait in prepared_metas:
+                reflection = Reflection(
+                    character_id=character_id,
+                    content=text_content,
+                    tier=2,
+                    importance=8,
+                    embedding=emb,
+                    source_reflection_ids=source_ids,
+                )
+                saved = await ref_repo.add(reflection)
+                if trait:
+                    evolved_traits.append(trait)
+            if evolved_traits:
+                await svc._record_evolved_traits(character_id, evolved_traits)
+
+        logger.info("meta_reflection_completed", character_id=str(character_id), metas=len(prepared_metas))
+        return saved

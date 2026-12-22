@@ -183,16 +183,22 @@ class PlanChangeApplier:
             description = change.get("description")
             # 0025：制定理由（与 action_records.reason 同源语义，供 auto_complete 对照）
             reason = change.get("reason")
-            normalized.append(
-                {
-                    "title": title.strip()[:200],
-                    "description": description.strip()[:2000] if isinstance(description, str) else None,
-                    "reason": reason.strip()[:2000] if isinstance(reason, str) and reason.strip() else None,
-                    "type": plan_type,
-                    "priority": priority_value,
-                    "deadline": deadline,
-                }
+            # 0028：对话承诺来源用户 ID（仅可信内部服务写入，供计划完成后定向异步回信）
+            raw_source_uid = change.get("source_user_id")
+            source_user_id = (
+                raw_source_uid.strip()[:100] if isinstance(raw_source_uid, str) and raw_source_uid.strip() else None
             )
+            item_out: dict[str, Any] = {
+                "title": title.strip()[:200],
+                "description": description.strip()[:2000] if isinstance(description, str) else None,
+                "reason": reason.strip()[:2000] if isinstance(reason, str) and reason.strip() else None,
+                "type": plan_type,
+                "priority": priority_value,
+                "deadline": deadline,
+            }
+            if source_user_id is not None:
+                item_out["source_user_id"] = source_user_id
+            normalized.append(item_out)
         # 上限作用于「有效」条目——非法条目不占名额
         return normalized[:_PLAN_CREATE_MAX_PER_DECISION]
 

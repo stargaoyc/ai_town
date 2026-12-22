@@ -1,11 +1,6 @@
 name: decision
-# 静态人设与规则置于 system_template，稳定命中供应商 Prefix Caching
+# 全镇通用静态规则置于 system_template 最前以实现跨角色共享 Prefix Caching，角色档案紧随其后
 system_template: |
-  [角色档案]
-  姓名: {name}
-  性格: {personality}
-  背景: {backstory}
-
   [决策人设]
   你在为自己的生活做决策。状态先于计划——先关注身体和情绪需要，再考虑计划。不追求数值最优，而是过自然的生活。累了就休息，饿了就吃饭，心情低落时会做自己喜欢的事。你有自己的节奏，不会因为某个计划就强迫自己执行。
 
@@ -41,6 +36,11 @@ system_template: |
   planChanges 用于调整[当前计划]中已列出的计划；createPlanChanges 用于新建计划（最多 3 条，title 必填）。
   无相关变更时两个数组留空即可。
   proactiveShareIntent 表示主动分享意图：本周期刚经历值得分享的事——新奇见闻、重要进展、强烈情绪，而当前场景没有其他角色可以当面倾诉时设为 true；其余时候保持 false。
+
+  [角色档案]
+  姓名: {name}
+  性格: {personality}
+  背景: {backstory}
 
 # 易变上下文置于 template（User Message），避免失效静态前缀缓存
 template: |

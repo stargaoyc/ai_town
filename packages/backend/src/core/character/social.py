@@ -410,6 +410,28 @@ class SocialMixin:
                             char_b=target_id,
                             strength_delta=delta_ab,
                         )
+                # 将非对称关系印象同步沉淀至 PG 双时态语义事实账本（新印象自动取代旧印象）
+                if note_ab or note_ba:
+                    try:
+                        from src.memory.fact_ledger_service import CharacterFactService
+
+                        fact_svc = CharacterFactService(rel_session)
+                        if note_ab:
+                            await fact_svc.upsert_fact(
+                                character_id,
+                                subject=target_char.name,
+                                predicate="关系印象",
+                                content=note_ab,
+                            )
+                        if note_ba:
+                            await fact_svc.upsert_fact(
+                                target_id,
+                                subject=character.name,
+                                predicate="关系印象",
+                                content=note_ba,
+                            )
+                    except Exception as fact_exc:
+                        logger.debug("chat_fact_upsert_skipped", error=str(fact_exc))
         except Exception as e:
             logger.warning(
                 "chat_relation_update_failed_continue",
@@ -424,38 +446,61 @@ class SocialMixin:
         # embedding worker 管线对对话记忆与 Action 记忆一致生效，
         # 不再绕过服务层直插 ORM（此前无去重、无评分、importance 硬编码）
         try:
+            loc = state.get("location", "某处")
+            initiator_mem = f"在{loc}和{target_char.name}聊天。{dialogue[:_CHAT_MEMORY_MAX_CHARS]}"
+            target_mem = f"在{loc}和{character.name}聊天。{dialogue[:_CHAT_MEMORY_MAX_CHARS]}"
+            init_imp = 6
+            tgt_imp = 6
+            if settings.memory_llm_scoring_enabled:
+                scorer = EpisodeService(self.llm, MemoryRepository(None), prompts=self.prompts)  # type: ignore[arg-type]
+                init_imp = await scorer.score_importance_with_llm(
+                    character_name=character.name,
+                    content=initiator_mem,
+                    action_id="chat_with",
+                    reason=decision.reason,
+                    mood=state.get("mood"),
+                    location=state.get("location"),
+                    fallback_importance=6,
+                )
+                tgt_imp = await scorer.score_importance_with_llm(
+                    character_name=target_char.name,
+                    content=target_mem,
+                    action_id="chat_with",
+                    reason=decision.reason,
+                    mood=target_mood or state.get("mood"),
+                    location=state.get("location"),
+                    fallback_importance=6,
+                )
+
             async with db.session() as session:
                 episode_service = EpisodeService(self.llm, MemoryRepository(session), prompts=self.prompts)
 
                 # 发起方记忆：第一人称视角
                 await episode_service.create_episode(
                     character_id=character_id,
-                    content=(
-                        f"在{state.get('location', '某处')}和{target_char.name}聊天。"
-                        f"{dialogue[:_CHAT_MEMORY_MAX_CHARS]}"
-                    ),
+                    content=initiator_mem,
                     location=state.get("location"),
-                    importance=6,
+                    importance=init_imp,
                     character_name=character.name,
                     reason=decision.reason,
                     mood=state.get("mood"),
                     related_characters=[target_id],
                     source_type="conversation",
+                    skip_llm_scoring=True,
                 )
 
                 # 对方记忆：第一人称视角（target 视角，使用对方真实情绪而非发起方情绪）
                 await episode_service.create_episode(
                     character_id=target_id,
-                    content=(
-                        f"在{state.get('location', '某处')}和{character.name}聊天。{dialogue[:_CHAT_MEMORY_MAX_CHARS]}"
-                    ),
+                    content=target_mem,
                     location=state.get("location"),
-                    importance=6,
+                    importance=tgt_imp,
                     character_name=target_char.name,
                     reason=decision.reason,
                     mood=target_mood or state.get("mood"),
                     related_characters=[character_id],
                     source_type="conversation",
+                    skip_llm_scoring=True,
                 )
                 await session.commit()
         except Exception as e:

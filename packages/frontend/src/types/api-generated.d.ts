@@ -391,6 +391,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/characters/{character_id}/commitments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Character Commitments
+         * @description 查看角色记下的与当前用户的对话约定（进行中与已兑现，严格归属校验）。
+         */
+        get: operations["list_character_commitments_api_v1_characters__character_id__commitments_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/characters/{character_id}/keepsake": {
         parameters: {
             query?: never;
@@ -1637,14 +1657,7 @@ export interface paths {
         };
         /**
          * Get Recent Logs
-         * @description 获取最近的系统日志（从 data/logs/backend.log 读取）
-         *
-         *     Args:
-         *         lines: 返回的日志行数（最大 500）
-         *         level: 日志级别过滤（debug/info/warning/error），不传则返回所有
-         *
-         *     Returns:
-         *         日志条目列表（按时间倒序，每条为 JSON 解析后的 dict）
+         * @description 获取最近的系统日志（从 data/logs/backend.log 尾部读取）。
          */
         get: operations["get_recent_logs_api_v1_admin_logs_get"];
         put?: never;
@@ -1684,7 +1697,7 @@ export interface paths {
         };
         /**
          * Get Detailed Metrics
-         * @description 解析 Prometheus 指标为结构化 JSON（按 sample.name 精确匹配并跳过 _created 序列）。
+         * @description 解析 Prometheus 指标与社会仿真健康度为结构化 JSON。
          */
         get: operations["get_detailed_metrics_api_v1_admin_metrics_detail_get"];
         put?: never;
@@ -1988,6 +2001,35 @@ export interface components {
              */
             content: string;
         };
+        /** CharacterCommitmentOut */
+        CharacterCommitmentOut: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string;
+            /** Description */
+            description?: string | null;
+            /** Status */
+            status: string;
+            /**
+             * Progress
+             * @default 0
+             */
+            progress: number;
+            /** Deadline */
+            deadline?: string | null;
+            /** Created At */
+            created_at?: string | null;
+            /** Updated At */
+            updated_at?: string | null;
+        };
+        /** CharacterCommitmentsListOut */
+        CharacterCommitmentsListOut: {
+            /** Data */
+            data: components["schemas"]["CharacterCommitmentOut"][];
+            /** Total */
+            total: number;
+        };
         /** CharacterDetail */
         CharacterDetail: {
             /** Id */
@@ -2006,6 +2048,8 @@ export interface components {
             } | null;
             /** Backstory */
             backstory?: string | null;
+            /** Avatar Url */
+            avatar_url?: string | null;
             /** Is Active */
             is_active: boolean;
         };
@@ -2029,6 +2073,12 @@ export interface components {
             occupation?: string | null;
             /** Is Active */
             is_active: boolean;
+            /** Avatar Url */
+            avatar_url?: string | null;
+            /** Traits */
+            traits?: {
+                [key: string]: unknown;
+            } | null;
         };
         /** CharacterListOut */
         CharacterListOut: {
@@ -3862,6 +3912,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PersonMemoryEntryConfirmedOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_character_commitments_api_v1_characters__character_id__commitments_get: {
+        parameters: {
+            query?: {
+                /** @description 用户标识（缺省为当前登录用户） */
+                user_id?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                character_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CharacterCommitmentsListOut"];
                 };
             };
             /** @description Validation Error */

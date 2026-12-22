@@ -87,12 +87,13 @@ async def run_worker() -> None:
     LLM_DAILY_BUDGET_USD.set(settings.llm_daily_budget_usd)
 
     if is_primary_shard:
-        try:
-            async with db.session() as session:
-                await session.execute(text("SELECT pre_create_partitions(3);"))
-            logger.info("worker_partitions_pre_created", months_ahead=3)
-        except Exception as exc:
-            logger.warning("worker_partition_pre_create_failed", error=str(exc))
+        if settings.partition_scheduler_enabled:
+            try:
+                async with db.session() as session:
+                    await session.execute(text("SELECT pre_create_partitions(3);"))
+                logger.info("worker_partitions_pre_created", months_ahead=3)
+            except Exception as exc:
+                logger.warning("worker_partition_pre_create_failed", error=str(exc))
         await rehydrate_states(redis)
         await sync_embedding_dim(db.session)
     await check_embedding_dim(db.session)
@@ -151,9 +152,10 @@ async def run_worker() -> None:
             ACTIVE_CHARACTERS.set(len(active_chars))
         except Exception as exc:
             logger.warning("worker_active_characters_metric_failed", error=str(exc))
-        partition_scheduler = PartitionScheduler()
-        await partition_scheduler.start()
-        runtime.set_partition_scheduler(partition_scheduler)
+        if settings.partition_scheduler_enabled:
+            partition_scheduler = PartitionScheduler()
+            await partition_scheduler.start()
+            runtime.set_partition_scheduler(partition_scheduler)
 
         world_engine = WorldEngine(redis)
         await world_engine.start()
@@ -165,7 +167,8 @@ async def run_worker() -> None:
         spawn_background(memory_retention_loop(), name="memory_retention_loop")
         spawn_background(person_memory_compaction_loop(), name="person_memory_compaction_loop")
         spawn_background(reconciliation_loop(), name="reconciliation_loop")
-        spawn_background(hnsw_reindex_loop(), name="hnsw_reindex_loop")
+        if settings.hnsw_reindex_enabled:
+            spawn_background(hnsw_reindex_loop(), name="hnsw_reindex_loop")
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()

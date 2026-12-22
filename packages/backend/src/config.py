@@ -205,14 +205,19 @@ class Settings(BaseSettings):
     plan_create_dedup_overlap: float = 0.6
     plan_create_dedup_window_hours: int = 12
 
+    # 月度分区自动预创建与回收调度器（开发期与中小规模默认关闭，保留配置供大规模部署一键开启）
+    partition_scheduler_enabled: bool = False
+
     # HNSW 索引维护：保留周期大量 DELETE 后索引项不被 VACUUM 回收，
-    # 定期 REINDEX CONCURRENTLY 在线重建；间隔天数 0 关闭
-    hnsw_reindex_enabled: bool = True
+    # 中小规模默认关闭以减少后台运维开销；大规模部署可设为 True 定期在线重建
+    hnsw_reindex_enabled: bool = False
     hnsw_reindex_interval_days: int = 30
 
     # Person Memory 热度上限：高频用户 heat 无界增长会与低频用户
     # 拉开数千倍差距，检索排序失去区分度；交互累加时钳制到该值
     person_memory_heat_cap: int = 500
+    # 会话轮次防抖合并窗口（秒）：>0 时将同一用户短时间连发消息合并为一次事实抽取，0=立即可见不延迟
+    person_memory_debounce_seconds: float = 0.0
 
     # 传闻单源传播上限：同一源记忆在窗口内最多扩散给 N 个听者，
     # 抑制多好友路径对同一事件的放大
@@ -277,10 +282,13 @@ class Settings(BaseSettings):
     # 创意媒体工具（draw_image / generate_video）默认关闭，避免通用 OpenAI/Ollama 部署浪费决策 Token；
     # 配置专用绘图/视频模型或在管理后台显式开启后自动注入决策工具列表
     media_tools_enabled: bool = False
+    # 与决策 Prompt 上下文重叠的只读工具（world.get_world_info / world.list_scenes / self_info.get_relationships）
+    # 默认关闭以节省决策 Token，需要时可一键开启
+    redundant_readonly_tools_enabled: bool = False
     # 事件驱动精确唤醒调度（Redis ZSet 到期队列，减少未到期角色空转读写）
     event_driven_wakeup_enabled: bool = True
-    # 开放互操作 A2A Agent Card 端点开关（默认开启，纯自托管可关闭）
-    a2a_enabled: bool = True
+    # 开放互操作 A2A Agent Card 端点开关（默认关闭，接入外部 Agent 发现时设 True 一键开启）
+    a2a_enabled: bool = False
 
     # 主动分享配置
     share_cooldown_seconds: int = 1800  # 分享冷却时间（秒），同一角色两次分享的最小间隔

@@ -1003,30 +1003,49 @@ async def run_commitment_followup_if_any(
     completed_plans: list[tuple[UUID, str]],
     action_summary: str = "",
 ) -> int:
-    """检查刚完成的计划是否绑定了聊天承诺 user_id；命中则定向回信并消费映射键。"""
+    """检查刚完成的计划是否绑定了聊天承诺 user_id（优先 Redis 快键，未命中回源 PG Plan.source_user_id）。"""
     import json as _json
 
+    from sqlalchemy import select as _select
+
+    from src.db.models import Plan
     from src.runtime import get_redis
 
-    redis = get_redis()
-    if redis is None or not completed_plans:
+    if not completed_plans:
         return 0
+    redis = get_redis()
     sent_count = 0
     for plan_id, fallback_title in completed_plans:
         key = f"plan:commitment_user:{plan_id}"
-        try:
-            raw = await redis.get(key)
-        except Exception:
-            continue
-        if not raw:
-            continue
-        try:
-            text = raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)
-            parsed = _json.loads(text)
-            target_user = str(parsed.get("user_id") or "").strip()
-            title = str(parsed.get("title") or fallback_title or "约定").strip()
-        except Exception:
-            continue
+        target_user = ""
+        title = fallback_title or "约定"
+        if redis is not None:
+            try:
+                raw = await redis.get(key)
+                if raw:
+                    text = raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)
+                    parsed = _json.loads(text)
+                    target_user = str(parsed.get("user_id") or "").strip()
+                    title = str(parsed.get("title") or title).strip()
+            except Exception:
+                pass
+        # Redis 过期或重启丢失时回源 PG 0028 持久化列 Plan.source_user_id
+        if not target_user:
+            try:
+                async with db.session() as session:
+                    row = (
+                        await session.execute(
+                            _select(Plan.source_user_id, Plan.title).where(
+                                Plan.id == plan_id, Plan.character_id == character_id
+                            )
+                        )
+                    ).first()
+                    if row is not None and row[0]:
+                        target_user = str(row[0]).strip()
+                        if row[1]:
+                            title = str(row[1]).strip()
+            except Exception:
+                pass
         if not target_user:
             continue
         res = await send_commitment_followup(
@@ -1037,8 +1056,9 @@ async def run_commitment_followup_if_any(
         )
         if res.get("sent"):
             sent_count += 1
-            try:
-                await redis.delete(key)
-            except Exception:
-                pass
+            if redis is not None:
+                try:
+                    await redis.delete(key)
+                except Exception:
+                    pass
     return sent_count

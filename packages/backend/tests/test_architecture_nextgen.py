@@ -954,9 +954,10 @@ class TestAuditClosureRegressions:
             enabled = await reg_mod.get_enabled_tools()
             assert "media.draw_image" not in enabled
             assert "media.generate_video" not in enabled
-            # 其余未写入 Redis 的工具必须保持默认启用
+            # 其余未写入 Redis 的通用工具保持默认启用，与 Prompt 重叠的低命中只读工具默认关闭
             assert "shop.buy_item" in enabled
-            assert "world.get_world_info" in enabled
+            assert "world.find_character_by_name" in enabled
+            assert "world.get_world_info" not in enabled
         finally:
             reg_mod.invalidate_enabled_cache()
 

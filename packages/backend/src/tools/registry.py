@@ -243,14 +243,35 @@ def invalidate_enabled_cache() -> None:
     _enabled_cache = None
 
 
+# 与决策 Prompt 高度重叠的低命中只读工具（默认不注入决策上下文节省 Token，可通过配置一键恢复）
+_REDUNDANT_READONLY_TOOLS: frozenset[str] = frozenset(
+    {
+        "world.get_world_info",
+        "world.list_scenes",
+        "self_info.get_relationships",
+    }
+)
+
+
+def _default_enabled_tools() -> set[str]:
+    """按配置开关计算默认启用的工具集合（低命中扩展默认关闭，保留配置可随时恢复）。"""
+    all_tools = set(TOOL_REGISTRY.keys())
+    return {
+        t
+        for t in all_tools
+        if (settings.media_tools_enabled or not t.startswith("media."))
+        and (settings.redundant_readonly_tools_enabled or t not in _REDUNDANT_READONLY_TOOLS)
+    }
+
+
 async def get_enabled_tools() -> set[str]:
     """从 Redis 读取已启用的工具全名集合（带 5 秒 TTL 缓存）
 
     Redis hash `tools:enabled` 存储 {tool_full_name: "true"|"false"}。
-    未配置（hash 为空）时默认全部启用。
+    未配置（hash 为空）时按配置开关返回默认启用集合。
 
     Returns:
-        已启用的工具全名集合；Redis 不可用时返回全部工具名。
+        已启用的工具全名集合；Redis 不可用时返回默认启用集合。
     """
     global _enabled_cache
 
@@ -262,8 +283,7 @@ async def get_enabled_tools() -> set[str]:
 
     r = _get_redis()
     all_tools = set(TOOL_REGISTRY.keys())
-    # 默认仅启用通用工具；media.* 依赖专用绘图/视频模型，未配置 media_tools_enabled 时不占决策 Token
-    default_tools = {t for t in all_tools if settings.media_tools_enabled or not t.startswith("media.")}
+    default_tools = _default_enabled_tools()
     if r is None:
         return default_tools
     try:

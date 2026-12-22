@@ -170,9 +170,9 @@ class PerceptionMixin:
                         character_id=str(character_id),
                         error=str(e),
                     )
+            world_event_lines: list[str] = []
             world_events_text = "暂无近期世界动态"
             try:
-                world_event_lines: list[str] = []
                 # 优先展示进行中的 Story Director 微事件与节日（附带目标场景强联动提示）
                 try:
                     if hasattr(self.redis, "hgetall"):
@@ -226,17 +226,8 @@ class PerceptionMixin:
                                 )
                 except Exception:
                     pass
-                # 叠加双时态世界/邻里语义事实账本（仅注入当前有效事实，自动取代过时认知）
-                try:
-                    from src.memory.character_facts import CharacterFactLedger
-
-                    facts_block = await CharacterFactLedger(self.redis).format_for_prompt(character_id, limit=4)
-                    if facts_block:
-                        world_event_lines.extend(facts_block.splitlines())
-                except Exception:
-                    pass
                 if world_event_lines:
-                    world_events_text = "\n".join(world_event_lines[:8])
+                    world_events_text = "\n".join(world_event_lines[:6])
             except Exception as e:
                 await session.rollback()
                 logger.warning(
@@ -355,6 +346,29 @@ class PerceptionMixin:
                         location=current_location,
                         error=str(e),
                     )
+
+            # 叠加 PG 双时态语义事实账本 + SQL-native 2-hop 共同熟人桥梁（复用同短会话）
+            try:
+                from src.memory.fact_ledger_service import CharacterFactService
+
+                focus_names = [str(n["name"]) for n in nearby_characters if n.get("name")]
+                focus_ids = [UUID(str(n["id"])) for n in nearby_characters if n.get("id")]
+                graph_lines = await CharacterFactService(session).build_graph_context(
+                    character_id,
+                    focus_names=focus_names or None,
+                    focus_ids=focus_ids or None,
+                    limit=4,
+                )
+                if graph_lines:
+                    world_event_lines.extend(graph_lines)
+                    world_events_text = "\n".join(world_event_lines[:8])
+            except Exception as e:
+                await session.rollback()
+                logger.debug(
+                    "character_fact_graph_load_failed_continue",
+                    character_id=str(character_id),
+                    error=str(e),
+                )
 
         known_users_text = "（暂无认识的用户）"
         try:

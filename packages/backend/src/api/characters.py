@@ -84,6 +84,8 @@ async def list_characters(limit: int = 20, active_only: bool = False) -> dict[st
                 "age": c.age,
                 "occupation": c.occupation,
                 "is_active": c.is_active,
+                "avatar_url": c.avatar_url,
+                "traits": c.traits,
             }
             for c in characters
         ],

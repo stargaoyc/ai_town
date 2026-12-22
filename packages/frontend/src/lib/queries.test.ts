@@ -38,6 +38,11 @@ describe("queryKeys", () => {
     expect(queryKeys.relations("c1")).toEqual(["relations", "c1"]);
     expect(queryKeys.personMemory("c1", "u1")).toEqual(["personMemory", "c1", "u1"]);
     expect(queryKeys.personMemoriesList("c1", 50)).toEqual(["personMemoriesList", "c1", 50]);
+    expect(queryKeys.characterCommitments("c1", "u1")).toEqual([
+      "characterCommitments",
+      "c1",
+      "u1",
+    ]);
   });
 
   it("日记 key：列表含 params 占位，锚点为两元素前缀", () => {

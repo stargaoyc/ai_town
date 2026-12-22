@@ -26,6 +26,7 @@ from src.memory.diary_service import DiaryService
 from src.memory.person_memory_service import PersonMemoryService
 from src.runtime import get_redis
 from src.schemas.api_out import (
+    CharacterCommitmentsListOut,
     DiariesListOut,
     DiaryGeneratedOut,
     KeepsakeOut,
@@ -227,6 +228,54 @@ async def confirm_person_memory_entry(
     if not confirmed:
         raise HTTPException(status_code=404, detail="Memory entry not found or already invalidated")
     return {"success": True, "entry_id": str(eid), "trust_level": "user_confirmed"}
+
+
+@router.get("/characters/{character_id}/commitments", response_model=CharacterCommitmentsListOut)
+async def list_character_commitments(
+    character_id: str,
+    user: PrincipalWithRole,
+    user_id: str | None = Query(None, description="用户标识（缺省为当前登录用户）"),
+    limit: int = Query(20, ge=1, le=100),
+) -> dict[str, Any]:
+    """查看角色记下的与当前用户的对话约定（进行中与已兑现，严格归属校验）。"""
+    from src.db.models import Plan
+
+    target_user_id = (user_id or user["user_id"]).strip()
+    assert_owner_or_privileged(user, target_user_id)
+
+    try:
+        cid = UUID(character_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid UUID format") from None
+
+    async with db.session() as session:
+        stmt = (
+            select(Plan)
+            .where(
+                Plan.character_id == cid,
+                Plan.source_user_id == target_user_id,
+            )
+            .order_by(Plan.created_at.desc())
+            .limit(limit)
+        )
+        plans = list((await session.execute(stmt)).scalars())
+
+    return {
+        "data": [
+            {
+                "id": str(p.id),
+                "title": p.title,
+                "description": p.description,
+                "status": p.status,
+                "progress": int(p.progress or 0),
+                "deadline": p.deadline.isoformat() if p.deadline else None,
+                "created_at": p.created_at.isoformat() if p.created_at else None,
+                "updated_at": p.updated_at.isoformat() if p.updated_at else None,
+            }
+            for p in plans
+        ],
+        "total": len(plans),
+    }
 
 
 def render_keepsake_markdown(

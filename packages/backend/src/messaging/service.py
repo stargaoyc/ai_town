@@ -504,29 +504,27 @@ class MessageService:
             error=error,
         )
 
-        # 异步更新角色对用户的记忆（不阻塞回复）
+        # 异步更新角色对用户的记忆（支持按配置窗口防抖合并连发短消息，不阻塞回复）
         try:
             from src.db.session import db
-            from src.memory.person_memory_service import PersonMemoryService
+            from src.memory.person_memory_service import (
+                PersonMemoryService,
+                schedule_debounced_person_memory_update,
+            )
 
             pm_service = PersonMemoryService(
                 session_factory=db.session,  # 使用独立的 session factory
                 llm_client=self.llm,
                 prompts=self.prompts,
             )
-            # 异步后台执行记忆抽取（受进程注册表管理）
-            from src.core.background import spawn_background
-
-            spawn_background(
-                pm_service.update_memory(
-                    character_id=character_id,
-                    character_name=character.name,
-                    user_id=user_id,
-                    platform=platform,
-                    user_message=content,
-                    character_reply=reply_text,
-                ),
-                name=f"person_memory_update:{character_id}",
+            schedule_debounced_person_memory_update(
+                service=pm_service,
+                character_id=character_id,
+                character_name=character.name,
+                user_id=user_id,
+                platform=platform,
+                user_message=content,
+                character_reply=reply_text,
             )
         except Exception as e:
             logger.warning("person_memory_spawn_failed", error=str(e))  # 记忆更新失败不影响主流程

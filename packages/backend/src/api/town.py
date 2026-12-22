@@ -539,6 +539,11 @@ async def post_town_bulletin(
                     payload=entry,
                 )
             )
+            active_chars = await CharacterRepository(session).get_active_characters()
+        if active_chars:
+            from src.core.wakeup import trigger_broadcast_wakeup
+
+            await trigger_broadcast_wakeup(redis, [c.id for c in active_chars])
     except Exception:
         pass
 
@@ -646,8 +651,20 @@ async def drop_gift_to_character(
                 mood=new_mood,
                 source_type="action",
                 trust_level=TrustLevel.AGENT_OBSERVED.value,
+                skip_llm_scoring=True,
             )
             memory_recorded = ep is not None
+            try:
+                from src.memory.fact_ledger_service import CharacterFactService
+
+                await CharacterFactService(session).upsert_fact(
+                    cid,
+                    subject=sender_label,
+                    predicate="近期礼物",
+                    content=f"远方朋友 {sender_label} 寄来了{item.name}{note_suffix}",
+                )
+            except Exception:
+                pass
             cache_payload = encode_state_mapping(
                 {
                     "inventory": new_inv,

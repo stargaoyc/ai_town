@@ -1,6 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { motion } from "framer-motion";
-import { useState, useEffect } from "react";
 import {
   Settings as SettingsIcon,
   Cpu,
@@ -12,8 +11,6 @@ import {
   Activity,
   Boxes,
   Sliders,
-  RotateCcw,
-  Save,
 } from "lucide-react";
 import {
   GlassCard,
@@ -23,10 +20,11 @@ import {
   ErrorDisplay,
   EmptyState,
   StatusBadge,
-  ConfirmDialog,
 } from "@/components/ui";
-import { toast } from "@/stores/toast";
+import { RuntimeConfigCard } from "@/components/settings/RuntimeConfigCard";
 import { useAuthStore } from "@/stores/auth";
+import { toast } from "@/stores/toast";
+import { toast } from "@/stores/toast";
 import {
   useAdminStatus,
   useModules,
@@ -35,9 +33,6 @@ import {
   useMcpServersHealth,
   useToggleMcpServer,
   useHealth,
-  useConfig,
-  useUpdateConfig,
-  useResetConfig,
 } from "@/lib/queries";
 
 export const Route = createFileRoute("/settings")({
@@ -79,56 +74,6 @@ function SettingsPage() {
   const { data: mcpToolsData, isLoading: toolsLoading, error: toolsError } = useMcpTools();
   const { data: healthData } = useMcpServersHealth();
   const toggleMcpServer = useToggleMcpServer();
-  const { data: configData } = useConfig();
-  const updateConfig = useUpdateConfig();
-  const resetConfig = useResetConfig();
-
-  const configItems = configData?.data ?? [];
-  const [editValues, setEditValues] = useState<Record<string, unknown>>({});
-  const [hasEdits, setHasEdits] = useState(false);
-  const [pendingResetKey, setPendingResetKey] = useState<string | null>(null);
-
-  // 同步配置项到编辑状态
-  useEffect(() => {
-    if (configItems.length > 0 && !hasEdits) {
-      const vals: Record<string, unknown> = {};
-      configItems.forEach((item) => {
-        vals[item.key] = item.current;
-      });
-      setEditValues(vals);
-    }
-  }, [configItems, hasEdits]);
-
-  const handleSaveConfig = () => {
-    // 只提交有变化的项
-    const updates: Record<string, unknown> = {};
-    configItems.forEach((item) => {
-      if (editValues[item.key] !== item.current) {
-        updates[item.key] = editValues[item.key];
-      }
-    });
-    if (Object.keys(updates).length === 0) return;
-    updateConfig.mutate(updates, {
-      onSuccess: () => {
-        setHasEdits(false);
-        toast.success("配置已保存");
-      },
-      onError: () => {
-        toast.error("配置保存失败");
-      },
-    });
-  };
-
-  const handleResetConfig = (key: string) => {
-    resetConfig.mutate(key, {
-      onSuccess: () => {
-        setHasEdits(false);
-      },
-      onError: () => {
-        toast.error("重置配置失败");
-      },
-    });
-  };
 
   const modules = modulesData?.data ?? [];
   const mcpServers = mcpServersData?.data ?? [];
@@ -524,169 +469,12 @@ function SettingsPage() {
         </motion.div>
       </motion.div>
 
-      {/* 运行时配置编辑器 */}
+      {/* 运行时配置编辑器（独立子组件） */}
       <motion.div variants={container} initial="hidden" animate="show">
         <motion.div variants={item}>
-          <GlassCard hover={false}>
-            <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
-              <h3 className="font-semibold text-sakura-600 flex items-center gap-2 text-lg">
-                <Sliders className="w-5 h-5" />
-                运行时配置
-              </h3>
-              <div className="flex items-center gap-2">
-                {hasEdits && (
-                  <span className="text-xs text-amber-600 flex items-center gap-1">
-                    <Activity className="w-3 h-3" />
-                    有未保存的修改
-                  </span>
-                )}
-                <button
-                  onClick={handleSaveConfig}
-                  disabled={!isAdmin || !hasEdits || updateConfig.isPending}
-                  className={`px-4 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-all ${
-                    isAdmin && hasEdits && !updateConfig.isPending
-                      ? "bg-sakura-100 text-sakura-600 hover:bg-sakura-200 shadow-sm"
-                      : "bg-gray-100 text-gray-400 cursor-not-allowed"
-                  }`}
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  {!isAdmin ? "仅管理员可保存" : updateConfig.isPending ? "保存中..." : "保存配置"}
-                </button>
-              </div>
-            </div>
-            <p className="text-xs text-twilight-400 mb-4">
-              修改后点击保存即可生效，无需重启服务。环境变量值为默认值，Redis 覆盖值为当前运行值。
-            </p>
-            {configItems.length > 0 && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {configItems.map((item) => {
-                  const isOverridden = item.overridden;
-                  const isChanged = editValues[item.key] !== item.current;
-                  return (
-                    <div
-                      key={item.key}
-                      className={`p-3 rounded-xl border transition-all ${
-                        isChanged
-                          ? "bg-amber-50/60 border-amber-200/50"
-                          : "bg-white/40 border-white/30"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between mb-2">
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-medium text-twilight-600">
-                            {item.label}
-                          </span>
-                          {isOverridden && (
-                            <span className="text-xs text-sakura-500 px-1.5 py-0.5 rounded bg-sakura-50">
-                              已覆盖
-                            </span>
-                          )}
-                        </div>
-                        {isAdmin && isOverridden && (
-                          <button
-                            onClick={() => setPendingResetKey(item.key)}
-                            disabled={resetConfig.isPending}
-                            className="text-xs text-twilight-400 hover:text-sakura-500 flex items-center gap-1 transition-colors"
-                            aria-label={`重置 ${item.label} 为默认值`}
-                            title="重置为默认值"
-                          >
-                            <RotateCcw className="w-3 h-3" />
-                            重置
-                          </button>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        {item.type === "bool" ? (
-                          <button
-                            disabled={!isAdmin}
-                            onClick={() => {
-                              if (!isAdmin) return;
-                              setEditValues((prev) => ({
-                                ...prev,
-                                [item.key]: !prev[item.key],
-                              }));
-                              setHasEdits(true);
-                            }}
-                            role="switch"
-                            aria-checked={Boolean(editValues[item.key])}
-                            aria-label={item.label}
-                            className={`relative w-12 h-6 rounded-full transition-colors ${
-                              editValues[item.key] ? "bg-sakura-400" : "bg-gray-300"
-                            } ${!isAdmin ? "opacity-60 cursor-not-allowed" : ""}`}
-                          >
-                            <span
-                              className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
-                                editValues[item.key] ? "translate-x-6" : ""
-                              }`}
-                            />
-                          </button>
-                        ) : item.type === "float" || item.type === "int" ? (
-                          <input
-                            type="number"
-                            disabled={!isAdmin}
-                            step={item.type === "float" ? "0.01" : "1"}
-                            value={String(editValues[item.key] ?? "")}
-                            onChange={(e) => {
-                              if (!isAdmin) return;
-                              const val =
-                                item.type === "float"
-                                  ? parseFloat(e.target.value)
-                                  : parseInt(e.target.value, 10);
-                              setEditValues((prev) => ({
-                                ...prev,
-                                [item.key]: isNaN(val) ? 0 : val,
-                              }));
-                              setHasEdits(true);
-                            }}
-                            className="flex-1 px-3 py-1.5 rounded-lg bg-white/60 border border-sakura-200/40 text-twilight-600 text-sm focus:outline-none focus:ring-2 focus:ring-sakura-400/30 disabled:opacity-60 disabled:cursor-not-allowed"
-                          />
-                        ) : (
-                          <input
-                            type="text"
-                            disabled={!isAdmin}
-                            value={String(editValues[item.key] ?? "")}
-                            onChange={(e) => {
-                              if (!isAdmin) return;
-                              setEditValues((prev) => ({
-                                ...prev,
-                                [item.key]: e.target.value,
-                              }));
-                              setHasEdits(true);
-                            }}
-                            className="flex-1 px-3 py-1.5 rounded-lg bg-white/60 border border-sakura-200/40 text-twilight-600 text-sm focus:outline-none focus:ring-2 focus:ring-sakura-400/30 disabled:opacity-60 disabled:cursor-not-allowed"
-                          />
-                        )}
-                        <span className="text-xs text-twilight-300 font-mono shrink-0">
-                          默认: {String(item.default)}
-                        </span>
-                      </div>
-                      <div className="text-xs text-twilight-300 mt-1 font-mono">{item.key}</div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-            {configItems.length === 0 && <LoadingSpinner text="正在加载配置..." />}
-            {updateConfig.isError && <ErrorDisplay error={updateConfig.error as Error} />}
-          </GlassCard>
+          <RuntimeConfigCard isAdmin={isAdmin} />
         </motion.div>
       </motion.div>
-
-      <ConfirmDialog
-        open={pendingResetKey !== null}
-        title="重置配置项"
-        description={
-          pendingResetKey
-            ? `将「${configItems.find((c) => c.key === pendingResetKey)?.label ?? pendingResetKey}」恢复为环境变量默认值，Redis 覆盖将被移除。`
-            : ""
-        }
-        confirmText="确认重置"
-        onConfirm={() => {
-          if (pendingResetKey !== null) handleResetConfig(pendingResetKey);
-          setPendingResetKey(null);
-        }}
-        onCancel={() => setPendingResetKey(null)}
-      />
     </div>
   );
 }

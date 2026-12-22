@@ -129,6 +129,7 @@ class EpisodeService:
         source_type: str = "action",
         trust_level: str | None = None,
         event_time: datetime | None = None,
+        skip_llm_scoring: bool = False,
     ) -> MemoryEpisode | None:
         """创建记忆片段
 
@@ -176,8 +177,8 @@ class EpisodeService:
 
         final_importance = importance
 
-        # LLM 评分（可选，环境变量控制）
-        if settings.memory_llm_scoring_enabled and character_name:
+        # LLM 评分（可选；调用方在事务外预评分时可传 skip_llm_scoring=True，避免 DB 事务内等待 HTTP RTT）
+        if not skip_llm_scoring and settings.memory_llm_scoring_enabled and character_name:
             final_importance = await self.score_importance_with_llm(
                 character_name=character_name,
                 content=sanitized_content,
@@ -195,6 +196,7 @@ class EpisodeService:
             )
 
         now_utc = datetime.now(UTC)
+        resolved_event_time = event_time or now_utc
         episode = MemoryEpisode(
             character_id=character_id,
             content=sanitized_content,
@@ -202,7 +204,8 @@ class EpisodeService:
             materialized=False,  # 标记为未向量化
             importance=final_importance,
             # 区分事件发生时间（event_time）与入库时间（created_at），避免历史补录扭曲时间轴
-            timestamp=event_time or now_utc,
+            timestamp=resolved_event_time,
+            event_time=resolved_event_time,
             created_at=now_utc,
             action_id=action_id,
             location=location,

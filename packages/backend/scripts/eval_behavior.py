@@ -307,6 +307,60 @@ def eval_emotion_and_asymmetric_relations() -> EvalDimensionResult:
     )
 
 
+def eval_persona_boundaries_and_commitments() -> EvalDimensionResult:
+    """维度 5：人设边界防漂移（dislikes/social_boundaries）、跨角色前缀共享与对话承诺解析。"""
+    from types import SimpleNamespace
+
+    from src.core.character.decision_builder import format_personality_with_growth
+    from src.core.character.social import _personality_text
+
+    details: list[str] = []
+    passed = 0
+    total = 3
+
+    traits = {
+        "personality": ["沉稳", "内敛"],
+        "dislikes": ["浪费", "喧闹"],
+        "social_boundaries": ["工作时不喜欢被打断"],
+    }
+    decision_persona = format_personality_with_growth(traits)
+    social_persona = _personality_text(SimpleNamespace(traits=traits))  # type: ignore[arg-type]
+    if "浪费" in decision_persona and "工作时不喜欢被打断" in decision_persona and "讨厌：浪费、喧闹" in social_persona:
+        passed += 1
+        details.append("PASS: 决策与互聊 Prompt 均忠实注入 dislikes 与社交边界，打破礼貌回音室")
+    else:
+        details.append(f"FAIL: 人设边界注入缺失 ({decision_persona} / {social_persona})")
+
+    prompts = PromptTemplates()
+    sys_dec = prompts.system_templates.get("decision", "")
+    if sys_dec.find("[决策人设]") < sys_dec.find("[角色档案]"):
+        passed += 1
+        details.append("PASS: decision system_template 全镇静态规则置顶，支持跨角色 Prefix Cache 共享")
+    else:
+        details.append("FAIL: decision system_template 未将公共静态规则置于角色档案之前")
+
+    raw_mem = (
+        '{"facts": ["用户喜欢诗集"], "invalidate_ids": [], "preferences": {}, '
+        '"commitments": [{"title": "去书店帮忙找旧诗集", "deadline_hint": "今晚"}]}'
+    )
+    _facts, _prefs, _inv, commitments = PersonMemoryService._parse_memory_response_v3(raw_mem)
+    world_now = datetime(2026, 8, 15, 14, 0, tzinfo=WORLD_TIMEZONE)
+    dl = PersonMemoryService._resolve_commitment_deadline("今晚", world_now)
+    if len(commitments) == 1 and commitments[0]["title"] == "去书店帮忙找旧诗集" and dl == "2026-08-15T23:00:00+08:00":
+        passed += 1
+        details.append("PASS: 对话承诺抽取与口语截止时间解析准确")
+    else:
+        details.append(f"FAIL: 对话承诺解析异常 ({commitments}, {dl})")
+
+    return EvalDimensionResult(
+        dimension="Persona Boundaries & Commitments",
+        passed=passed,
+        total=total,
+        score_pct=round(passed / total * 100.0, 2),
+        details=details,
+    )
+
+
 def run_behavior_eval() -> BehaviorEvalReport:
     """执行全套行为与长程认知评测。"""
     dims = [
@@ -314,6 +368,7 @@ def run_behavior_eval() -> BehaviorEvalReport:
         eval_safety_and_memory_admission(),
         eval_bitemporal_memory_resolution(),
         eval_emotion_and_asymmetric_relations(),
+        eval_persona_boundaries_and_commitments(),
     ]
     total_passed = sum(d.passed for d in dims)
     total_cases = sum(d.total for d in dims)

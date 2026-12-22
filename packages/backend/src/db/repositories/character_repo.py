@@ -175,6 +175,10 @@ class CharacterRepository(BaseRepository[Character]):
                 f"social:conv:char:{cid_str}",
                 f"social:conv:active:{cid_str}",
             )
+            if hasattr(redis, "zrem"):
+                from src.core.wakeup import WAKEUP_SCHEDULE_KEY
+
+                await redis.zrem(WAKEUP_SCHEDULE_KEY, cid_str)
             if old_location:
                 removed = await redis.srem(f"scene:{old_location}:characters", cid_str)
                 if removed:

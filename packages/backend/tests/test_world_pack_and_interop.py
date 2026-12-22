@@ -247,6 +247,7 @@ class TestTTSAdapterAndInterop:
         monkeypatch.setattr(interop_mod, "CharacterRepository", _FakeCharRepo)
         monkeypatch.setattr(db, "session", _fake_session)
         monkeypatch.setattr(settings, "tts_provider", "none")
+        monkeypatch.setattr(settings, "a2a_enabled", True)
 
         town_card = await interop_mod.get_town_agent_card(_make_request("/.well-known/agent.json"))
         assert town_card["schemaVersion"] == "0.2.0"
@@ -319,7 +320,7 @@ class TestBehaviorEvalHarness:
         report = module.run_behavior_eval()
         assert report.all_passed is True
         assert report.overall_score_pct == 100.0
-        assert len(report.dimensions) == 4
+        assert len(report.dimensions) == 5
         md = module.render_markdown(report)
         assert "AI Town 行为一致性与长程认知评测报告" in md
         assert "PASS" in md

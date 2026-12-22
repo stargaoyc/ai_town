@@ -72,14 +72,16 @@ class RelationGraph:
         self._pending_cache_relations: list[Relation] = []
 
     async def flush_cache(self) -> int:
-        """在调用方 PG 事务 commit 成功后统一刷新暂存的 Redis 关系缓存，杜绝回滚脏缓存。"""
+        """在调用方 PG 事务 commit 成功后按边去重并统一刷新暂存的 Redis 关系缓存，杜绝回滚脏缓存。"""
         if not self._pending_cache_relations:
             return 0
-        pending = list(self._pending_cache_relations)
+        deduped: dict[tuple[UUID, UUID], Relation] = {}
+        for rel in self._pending_cache_relations:
+            deduped[(rel.character_id, rel.target_id)] = rel
         self._pending_cache_relations.clear()
-        for rel in pending:
+        for rel in deduped.values():
             await self._cache_relation(rel)
-        return len(pending)
+        return len(deduped)
 
     def _enqueue_or_cache(self, relation: Relation) -> bool:
         """defer_cache=True 时人工暂存；否则若会话支持 post_commit 钩子则自动延后至 PG 提交后刷新。"""
@@ -93,7 +95,7 @@ class RelationGraph:
 
         return register_post_commit(self.session, _write_after_commit)
 
-    async def ensure_relation(self, char_a: UUID, char_b: UUID) -> tuple[Relation, Relation]:
+    async def ensure_relation(self, char_a: UUID, char_b: UUID, *, _cache: bool = True) -> tuple[Relation, Relation]:
         """确保两个角色间存在双向关系记录
 
         如果不存在则创建默认关系（stranger, strength=20）。
@@ -109,11 +111,12 @@ class RelationGraph:
         rel_ab = await self.repo.get_or_create(char_a, char_b)
         rel_ba = await self.repo.get_or_create(char_b, char_a)
 
-        # 缓存到 Redis（defer_cache=True 时延后至主 PG 事务 commit 后统一刷新）
-        if not self._enqueue_or_cache(rel_ab):
-            await self._cache_relation(rel_ab)
-        if not self._enqueue_or_cache(rel_ba):
-            await self._cache_relation(rel_ba)
+        # 缓存到 Redis（update_on_interaction 内部调用时传入 _cache=False，避免先写旧值再写新值）
+        if _cache:
+            if not self._enqueue_or_cache(rel_ab):
+                await self._cache_relation(rel_ab)
+            if not self._enqueue_or_cache(rel_ba):
+                await self._cache_relation(rel_ba)
 
         logger.debug("relation_ensured", char_a=str(char_a), char_b=str(char_b))
         return rel_ab, rel_ba
@@ -145,8 +148,8 @@ class RelationGraph:
         Returns:
             (A→B 快照, B→A 快照)
         """
-        # 确保关系存在
-        rel_ab, rel_ba = await self.ensure_relation(char_a, char_b)
+        # 确保关系存在（暂不写缓存，待下方更新完成后一次性写入最终值）
+        rel_ab, rel_ba = await self.ensure_relation(char_a, char_b, _cache=False)
 
         # 先捕获旧类型：repo 更新与缓存覆写都会改写同一对象属性，
         # 若在更新后才取「旧值」再比较，条件恒为 False，升级日志永远不可达

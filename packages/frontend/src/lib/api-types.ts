@@ -323,3 +323,14 @@ export interface RecommendedCharacterEntry {
   reason: string;
   has_chatted: boolean;
 }
+
+export interface CharacterCommitmentEntry {
+  id: string;
+  title: string;
+  description?: string | null;
+  status: string;
+  progress: number;
+  deadline?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}

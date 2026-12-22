@@ -6,10 +6,8 @@
 所有接口前缀：/api/v1/admin
 """
 
-import asyncio
 import json
 import types
-from collections import defaultdict, deque
 from datetime import datetime
 from typing import Annotated, Any, Literal, get_args, get_origin
 from uuid import UUID
@@ -17,13 +15,15 @@ from uuid import UUID
 import yaml
 from fastapi import APIRouter, Body, Depends, HTTPException, Response
 from fastapi.responses import PlainTextResponse
-from prometheus_client import REGISTRY
-from prometheus_client.exposition import generate_latest
-from prometheus_client.parser import text_string_to_metric_families
 from pydantic import BaseModel
 from sqlalchemy import desc, select, text
 from structlog import get_logger
 
+from src.api.admin_metrics import (
+    collect_emergence_snapshot,
+    parse_prometheus_snapshot,
+    read_recent_log_entries,
+)
 from src.auth.rbac import require_role
 from src.config import Settings, settings
 from src.config_runtime import (
@@ -48,7 +48,6 @@ from src.db.models import Conversation, Message, WorldSnapshot
 from src.db.repositories import CharacterRepository, MemoryRepository
 from src.db.session import db
 from src.modules import CharacterImporter
-from src.observability.logging import _ensure_log_dir
 from src.runtime import (
     get_character_engine,
     get_duration_calculator,
@@ -791,55 +790,10 @@ async def get_recent_logs(
     lines: int = 100,
     level: Literal["debug", "info", "warning", "error"] | None = None,
 ) -> dict[str, Any]:
-    """获取最近的系统日志（从 data/logs/backend.log 读取）
-
-    Args:
-        lines: 返回的日志行数（最大 500）
-        level: 日志级别过滤（debug/info/warning/error），不传则返回所有
-
-    Returns:
-        日志条目列表（按时间倒序，每条为 JSON 解析后的 dict）
-    """
+    """获取最近的系统日志（从 data/logs/backend.log 尾部读取）。"""
     lines = min(max(lines, 1), 500)
-
     try:
-        log_dir = _ensure_log_dir()
-        log_file = log_dir / "backend.log"
-        if not log_file.exists():
-            return {"data": [], "total": 0, "source": str(log_file)}
-
-        def _read_tail_lines(path: str, max_lines: int) -> list[str]:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                return list(deque(f, maxlen=max_lines))
-
-        # 指定级别过滤时扩大尾部扫描窗口，避免最新行全为 info 导致过滤后空集
-        scan_window = min(lines * 10, 5000) if level else lines
-        recent_lines = await asyncio.to_thread(_read_tail_lines, str(log_file), scan_window)
-
-        logs = []
-        for line in reversed(recent_lines):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                entry = json.loads(line)
-                if level:
-                    entry_level = str(entry.get("level", "")).lower()
-                    if entry_level != level.lower():
-                        continue
-                logs.append(entry)
-            except json.JSONDecodeError:
-                if level and level.lower() != "info":
-                    continue
-                logs.append({"event": line, "level": "info", "timestamp": ""})
-            if len(logs) >= lines:
-                break
-
-        return {
-            "data": logs,
-            "total": len(logs),
-            "source": str(log_file),
-        }
+        return await read_recent_log_entries(lines, level)
     except Exception as e:
         logger.error("recent_logs_failed", error=str(e), exc_info=True)
         raise HTTPException(500, "Internal server error") from e
@@ -855,205 +809,29 @@ async def metrics_prometheus(user: AdminOrOperator) -> Response:
 
 @router.get("/metrics-detail", response_model=MetricsDetailOut)
 async def get_detailed_metrics(user: AdminOrOperator) -> dict[str, Any]:
-    """解析 Prometheus 指标为结构化 JSON（按 sample.name 精确匹配并跳过 _created 序列）。"""
+    """解析 Prometheus 指标与社会仿真健康度为结构化 JSON。"""
     try:
-        raw_text = generate_latest(REGISTRY).decode("utf-8")
-        families = list(text_string_to_metric_families(raw_text))
-
-        result: dict[str, Any] = {
-            "world": {},
-            "characters": {},
-            "actions": {},
-            "llm": {},
-            "messages": {},
-            "database": {},
-            "system": {},
-            "http": {},
-        }
-
-        for family in families:
-            for sample in family.samples:
-                sname = sample.name
-                # Counter 的 _created 样本是起始时间戳，跳过避免覆盖计数/费用值
-                if sname.endswith("_created"):
-                    continue
-                labels = sample.labels or {}
-                value = sample.value
-
-                # 世界引擎
-                if sname == "ai_town_world_tick_total":
-                    result["world"]["tick_total"] = int(value)
-                elif sname == "ai_town_world_tick_errors_total":
-                    result["world"]["errors_total"] = int(value)
-                elif sname == "ai_town_world_tick_id":
-                    result["world"]["current_tick_id"] = int(value)
-                elif sname == "ai_town_world_tick_duration_seconds_sum":
-                    result["world"]["duration_sum"] = value
-                elif sname == "ai_town_world_tick_duration_seconds_count":
-                    result["world"]["duration_count"] = int(value)
-
-                # 角色引擎与双系统决策
-                elif sname == "ai_town_character_tick_total":
-                    char_id = labels.get("character_id", "unknown")
-                    result["characters"].setdefault("by_character", defaultdict(int))
-                    result["characters"]["by_character"][char_id] += int(value)
-                elif sname == "ai_town_character_tick_errors_total":
-                    char_id = labels.get("character_id", "unknown")
-                    result["characters"].setdefault("errors_by_character", defaultdict(int))
-                    result["characters"]["errors_by_character"][char_id] += int(value)
-                elif sname == "ai_town_decision_path_total":
-                    path = labels.get("path", "unknown")
-                    result["characters"].setdefault("decision_paths", {})
-                    result["characters"]["decision_paths"][path] = result["characters"]["decision_paths"].get(
-                        path, 0
-                    ) + int(value)
-
-                # Action
-                elif sname == "ai_town_action_execution_total":
-                    action_id = labels.get("action_id", "unknown")
-                    status = labels.get("status", "unknown")
-                    result["actions"].setdefault("by_action", {})
-                    result["actions"]["by_action"].setdefault(action_id, {"success": 0, "failed": 0})
-                    result["actions"]["by_action"][action_id][status] = result["actions"]["by_action"][action_id].get(
-                        status, 0
-                    ) + int(value)
-
-                # LLM、Prompt Cache 与分能力熔断
-                elif sname == "ai_town_llm_call_total":
-                    model = labels.get("model", "unknown")
-                    status = labels.get("status", "unknown")
-                    result["llm"].setdefault("calls", {})
-                    result["llm"]["calls"].setdefault(model, {"success": 0, "failed": 0})
-                    result["llm"]["calls"][model][status] = result["llm"]["calls"][model].get(status, 0) + int(value)
-                elif sname == "ai_town_llm_tokens_total":
-                    model = labels.get("model", "unknown")
-                    token_type = labels.get("type", "unknown")
-                    result["llm"].setdefault("tokens", {})
-                    result["llm"]["tokens"].setdefault(model, {"prompt": 0, "completion": 0})
-                    result["llm"]["tokens"][model][token_type] = result["llm"]["tokens"][model].get(
-                        token_type, 0
-                    ) + int(value)
-                elif sname in ("ai_town_llm_cost_total_usd_total", "ai_town_llm_cost_total_usd"):
-                    result["llm"]["cost_total_usd"] = float(value)
-                elif sname == "ai_town_llm_prompt_cache_tokens_total":
-                    kind = labels.get("kind", "unknown")
-                    result["llm"].setdefault("prompt_cache", {"cached": 0, "uncached": 0})
-                    result["llm"]["prompt_cache"][kind] = result["llm"]["prompt_cache"].get(kind, 0) + int(value)
-                elif sname == "ai_town_circuit_breaker_state":
-                    cap = labels.get("capability", "chat")
-                    result["llm"].setdefault("circuit_breakers", {})
-                    result["llm"]["circuit_breakers"][cap] = int(value)
-
-                # 消息
-                elif sname == "ai_town_message_processed_total":
-                    platform = labels.get("platform", "unknown")
-                    status = labels.get("status", "unknown")
-                    result["messages"].setdefault("by_platform", {})
-                    result["messages"]["by_platform"].setdefault(platform, {"success": 0, "failed": 0})
-                    result["messages"]["by_platform"][platform][status] = result["messages"]["by_platform"][
-                        platform
-                    ].get(status, 0) + int(value)
-
-                # 系统
-                elif sname == "ai_town_active_characters":
-                    result["system"]["active_characters"] = int(value)
-                elif sname == "ai_town_redis_connected":
-                    result["system"]["redis_connected"] = int(value)
-
-                # HTTP
-                elif sname == "ai_town_http_request_total":
-                    path = labels.get("path", "/")
-                    status = labels.get("status", "unknown")
-                    result["http"].setdefault("requests", {})
-                    result["http"]["requests"].setdefault(path, {"total": 0, "by_status": {}})
-                    result["http"]["requests"][path]["total"] += int(value)
-                    result["http"]["requests"][path]["by_status"][status] = result["http"]["requests"][path][
-                        "by_status"
-                    ].get(status, 0) + int(value)
-
-        # 转换 defaultdict 为普通 dict
-        if "by_character" in result["characters"]:
-            result["characters"]["by_character"] = dict(result["characters"]["by_character"])
-        if "errors_by_character" in result["characters"]:
-            result["characters"]["errors_by_character"] = dict(result["characters"]["errors_by_character"])
-
-        # 计算汇总
-        result["characters"]["tick_total"] = sum(result["characters"].get("by_character", {}).values())
-        result["llm"]["tokens_total"] = sum(sum(t.values()) for t in result["llm"].get("tokens", {}).values())
-        result["llm"]["calls_total"] = sum(sum(c.values()) for c in result["llm"].get("calls", {}).values())
+        result = parse_prometheus_snapshot()
 
         # Redis 兜底：Prometheus Counter 重启后归零，从 Redis 读取真实 tick_id
-        # 避免 monitoring 页面重启后显示 #0
         redis = get_redis()
         if redis:
             try:
                 redis_tick_id = await redis.hget("world:state", "tick_id")
                 if redis_tick_id:
                     redis_tick_int = int(redis_tick_id)
-                    # 如果 Prometheus gauge 为 0 但 Redis 有值，用 Redis 值
                     if not result["world"].get("current_tick_id") or result["world"]["current_tick_id"] == 0:
                         result["world"]["current_tick_id"] = redis_tick_int
-                    # tick_total 也用 Redis tick_id 作为下限（至少跑了这么多 Tick）
                     if not result["world"].get("tick_total") or result["world"]["tick_total"] == 0:
                         result["world"]["tick_total"] = redis_tick_int
             except Exception:
                 pass
 
-        # 社会仿真健康度指标（Emergence Telemetry：动作香农熵 / 关系分化度 / 场景人群基尼系数 / 承诺履约率）
         try:
-            from src.db.models import Plan, Relation
-            from src.modules.town.loader import SceneLoader
-            from src.observability.emergence import (
-                compute_action_entropy,
-                compute_commitment_fulfillment_rate,
-                compute_relation_dispersion,
-                compute_scene_gini,
+            result["emergence"] = await collect_emergence_snapshot(
+                result["actions"].get("by_action", {}),
+                redis,
             )
-
-            action_totals = {
-                aid: int(counts.get("success", 0)) + int(counts.get("failed", 0))
-                for aid, counts in result["actions"].get("by_action", {}).items()
-            }
-            act_entropy = compute_action_entropy(action_totals)
-
-            scene_counts: dict[str, int] = {}
-            if redis:
-                raw_vis = await redis.hgetall(SceneLoader.VISITORS_KEY)
-                scene_counts = {
-                    (k.decode("utf-8") if isinstance(k, bytes) else str(k)): int(v)
-                    for k, v in (raw_vis or {}).items()
-                    if str(v).lstrip("-").isdigit()
-                }
-            scene_gini = compute_scene_gini(scene_counts)
-
-            async with db.session() as em_session:
-                rel_rows = (await em_session.execute(select(Relation.strength, Relation.relationship_type))).all()
-                strengths = [int(r[0]) for r in rel_rows]
-                tiers = [str(r[1]) for r in rel_rows]
-                rel_disp = compute_relation_dispersion(strengths, tiers)
-
-                commitment_rows = (
-                    await em_session.execute(select(Plan.status).where(Plan.reason.like("与远方朋友%聊天时的约定")))
-                ).all()
-                total_commitments = len(commitment_rows)
-                completed_commitments = sum(1 for (st,) in commitment_rows if st == "completed")
-                fulfillment_rate = compute_commitment_fulfillment_rate(total_commitments, completed_commitments)
-
-            result["emergence"] = {
-                "action_shannon_entropy": act_entropy.shannon_entropy,
-                "action_normalized_entropy": act_entropy.normalized_entropy,
-                "dominant_action": act_entropy.dominant_action,
-                "dominant_action_share": act_entropy.dominant_share,
-                "scene_crowd_gini": scene_gini,
-                "relation_mean_strength": rel_disp.mean_strength,
-                "relation_std_strength": rel_disp.std_strength,
-                "relation_tier_entropy": rel_disp.tier_entropy,
-                "relation_best_friend_ratio": rel_disp.best_friend_ratio,
-                "relation_total_edges": rel_disp.total_edges,
-                "commitments_total": total_commitments,
-                "commitments_completed": completed_commitments,
-                "commitment_fulfillment_rate": fulfillment_rate,
-            }
         except Exception as em_exc:
             logger.debug("emergence_metrics_compute_failed", error=str(em_exc))
 

@@ -65,7 +65,6 @@ from src.db.repositories import (
     CharacterRepository,
     MemoryRepository,
     PlanRepository,
-    ReflectionRepository,
 )
 from src.db.session import db
 from src.llm import LLMClient, PromptTemplates
@@ -1107,36 +1106,49 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin):
             return
 
         memory_content = self._build_memory_content(character.name, state, decision)
+        nearby = context.get("nearby_characters") or []
+        related_ids = [UUID(n["id"]) for n in nearby if n.get("id")]
 
-        # 写入记忆（需要 db session）
+        # 若启用 LLM 重要度评分，先在数据库事务外完成评分，绝不持数据库连接等待 HTTP RTT
+        scored_importance = importance
+        if settings.memory_llm_scoring_enabled and character.name:
+            scorer = EpisodeService(self.llm, MemoryRepository(None), prompts=self.prompts)  # type: ignore[arg-type]
+            scored_importance = await scorer.score_importance_with_llm(
+                character_name=character.name,
+                content=memory_content,
+                action_id=decision.action,
+                reason=decision.reason,
+                mood=state.get("mood"),
+                location=state.get("location"),
+                fallback_importance=importance,
+            )
+
+        # 阶段一（短会话）：仅写入 MemoryEpisode 后立即提交并释放数据库连接
         async with db.session() as session:
             mem_repo = MemoryRepository(session)
-            ref_repo = ReflectionRepository(session)
-
-            # 创建服务实例（reflection 带 redis 供重大事件冷却， F1）
             episode_service = EpisodeService(self.llm, mem_repo, prompts=self.prompts)
-            reflection_service = ReflectionService(self.llm, mem_repo, ref_repo, prompts=self.prompts, redis=self.redis)
-
-            # 群体动力学·共同经历：同场景在场者写入 related_characters，
-            # 激活预留字段供「共同经历查询/传闻溯源」使用
-            nearby = context.get("nearby_characters") or []
-            related_ids = [UUID(n["id"]) for n in nearby if n.get("id")]
-
             await episode_service.create_episode(
                 character_id,
                 memory_content,
                 action_id=decision.action,
                 location=state.get("location"),
-                importance=importance,
+                importance=scored_importance,
                 character_name=character.name,
                 reason=decision.reason,
                 mood=state.get("mood"),
                 related_characters=related_ids,
+                skip_llm_scoring=True,
             )
 
-            # 检查反思（数量阈值 + 重大事件即时触发， F1）
-            await reflection_service.check_and_reflect_if_major(character_id, importance)
-            await reflection_service.check_and_reflect(character_id)
+        # 阶段二（短会话读 → 事务外 LLM/Embed → 短会话写）：解耦反思与记忆写入事务
+        await ReflectionService.run_reflection_short_txn(
+            session_factory=db.session,
+            llm=self.llm,
+            character_id=character_id,
+            major_importance=scored_importance,
+            prompts=self.prompts,
+            redis=self.redis,
+        )
 
         logger.debug(
             "memory_created",

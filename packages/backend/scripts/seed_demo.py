@@ -112,6 +112,7 @@ async def seed_initial_lore(
             for rel_name in (item.get("related") or [])
             if (rel_char := characters_by_name.get(str(rel_name))) is not None and rel_char.id != owner.id
         ]
+        event_ts = now_utc - timedelta(hours=hours_ago)
         session.add(
             MemoryEpisode(
                 character_id=owner.id,
@@ -119,7 +120,8 @@ async def seed_initial_lore(
                 embedding=None,
                 materialized=False,
                 importance=max(1, min(10, int(item.get("importance", 6)))),
-                timestamp=now_utc - timedelta(hours=hours_ago),
+                timestamp=event_ts,
+                event_time=event_ts,
                 created_at=now_utc,
                 action_id="seed_lore",
                 location=str(item.get("location") or "plaza"),

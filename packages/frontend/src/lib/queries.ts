@@ -51,6 +51,8 @@ export const queryKeys = {
     ["personMemoriesList", characterId, limit] as const,
   personMemoryEntries: (characterId: string, userId?: string) =>
     ["personMemoryEntries", characterId, userId] as const,
+  characterCommitments: (characterId: string, userId?: string) =>
+    ["characterCommitments", characterId, userId] as const,
 
   // ===== 会话与消息统计 =====
   conversations: ["conversations"] as const,
@@ -572,6 +574,14 @@ export function usePersonMemoryEntries(characterId: string, userId?: string, ena
   return useQuery({
     queryKey: queryKeys.personMemoryEntries(characterId, userId),
     queryFn: () => api.getPersonMemoryEntries(characterId, userId),
+    enabled: !!characterId && enabled,
+  });
+}
+
+export function useCharacterCommitments(characterId: string, userId?: string, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.characterCommitments(characterId, userId),
+    queryFn: () => api.getCharacterCommitments(characterId, userId),
     enabled: !!characterId && enabled,
   });
 }

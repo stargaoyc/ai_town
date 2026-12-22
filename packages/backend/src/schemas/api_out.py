@@ -18,170 +18,8 @@ class FlexibleOut(BaseModel):
     model_config = {"extra": "allow"}
 
 
-# ===== 角色（characters.py）=====
-
-
-class CharacterListItemOut(BaseModel):
-    id: str
-    name: str
-    age: int | None = None
-    occupation: str | None = None
-    is_active: bool
-
-
-class CharacterListOut(BaseModel):
-    data: list[CharacterListItemOut]
-    total: int
-
-
-class CharacterStateOut(BaseModel):
-    location: str | None = None
-    stamina: int | None = None
-    satiety: int | None = None
-    mood: str | None = None
-    money: int | None = None
-    phone_battery: int | None = None
-    social_energy: int | None = None
-    current_action: dict[str, Any] | None = None
-    version: int | None = None
-
-
-class CharacterDetail(BaseModel):
-    id: str
-    name: str
-    age: int | None = None
-    occupation: str | None = None
-    personality: list[Any] | None = None
-    traits: dict[str, Any] | None = None
-    backstory: str | None = None
-    is_active: bool
-
-
-class CharacterDetailOut(BaseModel):
-    character: CharacterDetail
-    state: CharacterStateOut
-
-
-class ReflectionEntryOut(BaseModel):
-    id: str
-    content: str
-    created_at: str
-
-
-class ReflectionsListOut(BaseModel):
-    data: list[ReflectionEntryOut]
-    total: int
-
-
-class PlanEntryOut(BaseModel):
-    id: str
-    type: str
-    title: str
-    description: str | None = None
-    status: str
-    priority: int
-    progress: int
-    deadline: str | None = None
-    created_at: str
-    updated_at: str | None = None
-
-
-class PlansListOut(BaseModel):
-    data: list[PlanEntryOut]
-    total: int
-
-
-class ActionRecordOut(BaseModel):
-    id: str
-    action_id: str
-    action_name: str
-    params: dict[str, Any] | None = None
-    reason: str | None = None
-    result: Any | None = None
-    duration_minutes: int
-    location: str | None = None
-    related_characters: list[Any] | None = None
-    timestamp: str
-
-
-class ActionsListOut(BaseModel):
-    data: list[ActionRecordOut]
-    total: int
-
-
-class RelationEntryOut(BaseModel):
-    target_id: str
-    target_name: str | None = None
-    relation_type: str | None = None
-    trust: int | None = None
-    intimacy: int | None = None
-    strength: int | None = None
-    last_interaction_at: str | None = None
-    notes: str | None = None
-
-
-class RelationsListOut(BaseModel):
-    data: list[RelationEntryOut]
-    total: int
-
-
-class NearbyCharacterEntryOut(BaseModel):
-    id: str
-    name: str
-    personality: str | None = None
-    mood: str | None = None
-    current_action_name: str | None = None
-    relationship_type: str | None = None
-    strength: int | None = None
-    location: str | None = None
-
-
-class NearbyListOut(BaseModel):
-    data: list[NearbyCharacterEntryOut]
-    total: int
-    location: str | None = None
-
-
-class StateHistoryEntryOut(BaseModel):
-    stamina: int
-    satiety: int
-    mood: str
-    money: int
-    phone_battery: int
-    social_energy: int
-    location: str
-    updated_at: str
-
-
-class StateHistoryListOut(BaseModel):
-    data: list[StateHistoryEntryOut]
-    total: int
-
-
-# ===== 世界（world.py）=====
-
-
-class WorldStateOut(BaseModel):
-    tick_id: int
-    world_time: str
-    weather: str
-    temperature: int | None = None
-    active_characters: int
-
-
-class WorldEventEntryOut(BaseModel):
-    id: str
-    tick_id: int
-    event_type: str
-    event_key: str | None = None
-    payload: dict[str, Any] | None = None
-    created_at: str | None = None
-
-
-class WorldEventsRangeOut(BaseModel):
-    data: list[WorldEventEntryOut]
-    total: int
-
+# 角色域（characters.py）与世界域（world.py / system.py）响应模型分别由
+# src/schemas/characters.py 与 src/schemas/world.py 承载，避免双份重复定义导致 OpenAPI 漂移。
 
 # ===== 记忆（memory.py）=====
 
@@ -781,4 +619,20 @@ class RecommendedCharacterOut(BaseModel):
 
 class RecommendedCharactersOut(BaseModel):
     data: list[RecommendedCharacterOut]
+    total: int
+
+
+class CharacterCommitmentOut(BaseModel):
+    id: str
+    title: str
+    description: str | None = None
+    status: str
+    progress: int = 0
+    deadline: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class CharacterCommitmentsListOut(BaseModel):
+    data: list[CharacterCommitmentOut]
     total: int

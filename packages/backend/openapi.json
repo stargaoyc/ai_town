@@ -946,6 +946,79 @@
         }
       }
     },
+    "/api/v1/characters/{character_id}/commitments": {
+      "get": {
+        "tags": [
+          "memory-extension"
+        ],
+        "summary": "List Character Commitments",
+        "description": "查看角色记下的与当前用户的对话约定（进行中与已兑现，严格归属校验）。",
+        "operationId": "list_character_commitments_api_v1_characters__character_id__commitments_get",
+        "parameters": [
+          {
+            "name": "character_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Character Id"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "用户标识（缺省为当前登录用户）",
+              "title": "User Id"
+            },
+            "description": "用户标识（缺省为当前登录用户）"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CharacterCommitmentsListOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/characters/{character_id}/keepsake": {
       "get": {
         "tags": [
@@ -3382,7 +3455,7 @@
           "admin"
         ],
         "summary": "Get Recent Logs",
-        "description": "获取最近的系统日志（从 data/logs/backend.log 读取）\n\nArgs:\n    lines: 返回的日志行数（最大 500）\n    level: 日志级别过滤（debug/info/warning/error），不传则返回所有\n\nReturns:\n    日志条目列表（按时间倒序，每条为 JSON 解析后的 dict）",
+        "description": "获取最近的系统日志（从 data/logs/backend.log 尾部读取）。",
         "operationId": "get_recent_logs_api_v1_admin_logs_get",
         "parameters": [
           {
@@ -3470,7 +3543,7 @@
           "admin"
         ],
         "summary": "Get Detailed Metrics",
-        "description": "解析 Prometheus 指标为结构化 JSON（按 sample.name 精确匹配并跳过 _created 序列）。",
+        "description": "解析 Prometheus 指标与社会仿真健康度为结构化 JSON。",
         "operationId": "get_detailed_metrics_api_v1_admin_metrics_detail_get",
         "responses": {
           "200": {
@@ -4165,6 +4238,99 @@
         ],
         "title": "Body_send_message_stream_api_v1_messages_send_stream_post"
       },
+      "CharacterCommitmentOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "progress": {
+            "type": "integer",
+            "title": "Progress",
+            "default": 0
+          },
+          "deadline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "status"
+        ],
+        "title": "CharacterCommitmentOut"
+      },
+      "CharacterCommitmentsListOut": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/CharacterCommitmentOut"
+            },
+            "type": "array",
+            "title": "Data"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "total"
+        ],
+        "title": "CharacterCommitmentsListOut"
+      },
       "CharacterDetail": {
         "properties": {
           "id": {
@@ -4234,6 +4400,17 @@
             ],
             "title": "Backstory"
           },
+          "avatar_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar Url"
+          },
           "is_active": {
             "type": "boolean",
             "title": "Is Active"
@@ -4298,6 +4475,29 @@
           "is_active": {
             "type": "boolean",
             "title": "Is Active"
+          },
+          "avatar_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar Url"
+          },
+          "traits": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Traits"
           }
         },
         "type": "object",

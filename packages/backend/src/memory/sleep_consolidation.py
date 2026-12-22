@@ -211,6 +211,18 @@ class SleepConsolidationService:
                         delta_ba=0,
                         notes_ab=partner_note,
                     )
+                    if top_partner_name:
+                        try:
+                            from src.memory.fact_ledger_service import CharacterFactService
+
+                            await CharacterFactService(session).upsert_fact(
+                                character_id,
+                                subject=top_partner_name,
+                                predicate="关系印象",
+                                content=partner_note,
+                            )
+                        except Exception as fact_exc:
+                            logger.debug("sleep_fact_upsert_skipped", error=str(fact_exc))
         except Exception:
             await self._release_daily_slot(character_id, world_date)
             raise

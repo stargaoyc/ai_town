@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { BookHeart, Brain, CheckCircle2, Eraser, Sparkles, X } from "lucide-react";
+import { BookHeart, Brain, CalendarCheck2, CheckCircle2, Eraser, Sparkles, X } from "lucide-react";
 import { EmptyState, GlassCard, LoadingSpinner } from "@/components/ui";
 import { api } from "@/lib/api";
 import {
+  useCharacterCommitments,
   useConfirmPersonMemoryEntry,
   useForgetPersonMemoryEntry,
   usePersonMemory,
@@ -26,6 +27,7 @@ interface UserMemoryDrawerProps {
 export function UserMemoryDrawer({ open, characterId, userId, onClose }: UserMemoryDrawerProps) {
   const { data: profileData } = usePersonMemory(characterId, userId);
   const { data: entriesData, isLoading } = usePersonMemoryEntries(characterId, userId, open);
+  const { data: commitmentsData } = useCharacterCommitments(characterId, userId, open);
   const forgetMutation = useForgetPersonMemoryEntry();
   const confirmMutation = useConfirmPersonMemoryEntry();
   const [exporting, setExporting] = useState(false);
@@ -33,6 +35,7 @@ export function UserMemoryDrawer({ open, characterId, userId, onClose }: UserMem
   if (!open) return null;
 
   const entries = entriesData?.data ?? [];
+  const commitments = commitmentsData?.data ?? [];
   const profileContent = profileData?.data?.content?.trim() ?? "";
 
   const handleForget = (entryId: string) => {
@@ -113,6 +116,44 @@ export function UserMemoryDrawer({ open, characterId, userId, onClose }: UserMem
             长期印象主档
           </div>
           <p className="leading-relaxed">{profileContent}</p>
+        </div>
+      )}
+
+      {commitments.length > 0 && (
+        <div className="rounded-xl bg-sky-soft-50/70 border border-sky-soft-200/60 px-3 py-2 text-xs space-y-1.5">
+          <div className="font-medium text-sky-soft-700 flex items-center justify-between">
+            <span className="inline-flex items-center gap-1">
+              <CalendarCheck2 className="w-3.5 h-3.5" />
+              我们的约定
+            </span>
+            <span className="text-[10px] text-twilight-400">{commitments.length} 条</span>
+          </div>
+          <div className="space-y-1 max-h-28 overflow-y-auto pr-1">
+            {commitments.map((c) => {
+              const done = c.status === "completed";
+              return (
+                <div
+                  key={c.id}
+                  className="flex items-center justify-between gap-2 rounded-lg bg-white/75 px-2.5 py-1.5 border border-white/70"
+                >
+                  <span
+                    className={`truncate ${done ? "line-through text-twilight-400" : "text-twilight-600 font-medium"}`}
+                  >
+                    {c.title}
+                  </span>
+                  <span
+                    className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] border ${
+                      done
+                        ? "bg-emerald-50 text-emerald-600 border-emerald-200/70"
+                        : "bg-amber-50 text-amber-700 border-amber-200/70"
+                    }`}
+                  >
+                    {done ? "已兑现" : `进行中 ${c.progress}%`}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 

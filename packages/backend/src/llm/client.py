@@ -11,14 +11,11 @@ import json
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
-from contextvars import ContextVar
-from dataclasses import dataclass
-from functools import lru_cache
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 import httpx
 from openai import AsyncOpenAI
-from pydantic import BaseModel, create_model
+from pydantic import BaseModel
 from structlog import get_logger
 
 from src.config import settings
@@ -30,131 +27,52 @@ from src.cost_control import (
     get_circuit_breaker,
 )
 from src.llm.fallback import ModelSource, ModelSourcePool, invoke_with_fallback
+from src.llm.pricing import (
+    EMPTY_USAGE as EMPTY_USAGE,
+)
+from src.llm.pricing import (
+    LLMUsage as LLMUsage,
+)
+from src.llm.pricing import (
+    _cost_reserved as _cost_reserved,
+)
+from src.llm.pricing import (
+    _cost_scope_character as _cost_scope_character,
+)
+from src.llm.pricing import (
+    _cost_scope_user as _cost_scope_user,
+)
+from src.llm.pricing import (
+    _current_cost_scope as _current_cost_scope,
+)
+from src.llm.pricing import (
+    _extract_openai_usage as _extract_openai_usage,
+)
+from src.llm.pricing import (
+    _parse_model_prices as _parse_model_prices,
+)
+from src.llm.pricing import (
+    _strip_json_fences as _strip_json_fences,
+)
+from src.llm.pricing import (
+    bind_cost_scope as bind_cost_scope,
+)
+from src.llm.pricing import (
+    build_mock_embedding,
+    build_mock_structured_payload,
+)
+from src.llm.pricing import (
+    clear_cost_scope as clear_cost_scope,
+)
+from src.llm.pricing import (
+    estimate_cost as estimate_cost,
+)
+from src.llm.pricing import (
+    get_model_price as get_model_price,
+)
 from src.observability.tracing import set_genai_span_attributes, trace_span
 
 logger = get_logger(__name__)
-
-# 预算归属与在途预留上下文（跨 await 传播，任务间隔离）
-_cost_scope_character: ContextVar[str | None] = ContextVar("cost_scope_character", default=None)
-_cost_scope_user: ContextVar[str | None] = ContextVar("cost_scope_user", default=None)
-# (预留金额, 绑定 UTC 日期键)，确保跨零点结算/释放回写同一日期键
-_cost_reserved: ContextVar[tuple[float, str | None]] = ContextVar("cost_reserved", default=(0.0, None))
-
-
-def bind_cost_scope(*, character_id: str | None = None, user_id: str | None = None) -> None:
-    """绑定预算归属：用户触发的对话优先计入用户配额，后台路径计入角色配额。"""
-    _cost_scope_character.set(character_id)
-    _cost_scope_user.set(user_id)
-
-
-def clear_cost_scope() -> None:
-    """解除当前任务的预算归属绑定。"""
-    _cost_scope_character.set(None)
-    _cost_scope_user.set(None)
-    _cost_reserved.set((0.0, None))
-
-
-def _current_cost_scope() -> tuple[str | None, str | None]:
-    """返回当前调用的分域归属 ``(scope, identifier)``；无归属时为 (None, None)"""
-    user_id = _cost_scope_user.get()
-    if user_id:
-        return "user", user_id
-    character_id = _cost_scope_character.get()
-    if character_id:
-        return "char", character_id
-    return None, None
-
-
-# 全库唯一的费用计算入口（见 estimate_cost / get_model_price），
-# 禁止调用方各自硬编码单价。
-# 单价来源：settings.llm_model_prices 按模型覆盖 → settings.llm_price_*_per_mtoken 全局回退。
-# 默认全局单价为 agnes-2.0-flash 价格（$0.5/M input, $1.5/M output）
-
-
-@lru_cache(maxsize=16)
-def _parse_model_prices(raw: str) -> dict[str, dict[str, float]]:
-    """解析按模型单价表（USD / 1M tokens）；非法 JSON 或结构不符的条目跳过"""
-    if not raw:
-        return {}
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
-        logger.warning("llm_model_prices_parse_failed", hint='应为 {"model": {"input": x, "output": y}}')
-        return {}
-    if not isinstance(data, dict):
-        logger.warning("llm_model_prices_parse_failed", hint="顶层必须是对象")
-        return {}
-    prices: dict[str, dict[str, float]] = {}
-    for model, entry in data.items():
-        if not isinstance(entry, dict) or "input" not in entry or "output" not in entry:
-            continue
-        try:
-            prices[model] = {"input": float(entry["input"]), "output": float(entry["output"])}
-        except (TypeError, ValueError):
-            continue
-    return prices
-
-
-def get_model_price(model: str | None) -> tuple[float, float]:
-    """返回模型的 (input, output) 单价（USD / token）
-
-    优先查按模型单价表，未命中回退全局默认单价。
-    """
-    if model:
-        entry = _parse_model_prices(settings.llm_model_prices).get(model)
-        if entry:
-            return entry["input"] / 1_000_000, entry["output"] / 1_000_000
-    return (
-        settings.llm_price_input_per_mtoken / 1_000_000,
-        settings.llm_price_output_per_mtoken / 1_000_000,
-    )
-
-
-def estimate_cost(prompt_tokens: int, completion_tokens: int, model: str | None = None) -> float:
-    """按统一单价表计算单次调用费用（USD）"""
-    input_price, output_price = get_model_price(model)
-    return prompt_tokens * input_price + completion_tokens * output_price
-
-
-@dataclass(frozen=True)
-class LLMUsage:
-    """单次 LLM 调用的真实用量（来自 response_metadata，非估算）
-
-    预算扣减、消息持久化、指标上报一律使用本结构，杜绝估算值双轨。
-    """
-
-    prompt_tokens: int
-    completion_tokens: int
-    total_tokens: int
-    cost: float
-
-
-EMPTY_USAGE = LLMUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0, cost=0.0)
-
-
-def _strip_json_fences(raw: str) -> str:
-    """去除可能包裹 JSON 的 Markdown 代码块围栏。"""
-    text = raw.strip()
-    if text.startswith("```"):
-        lines = text.splitlines()
-        if lines and lines[0].startswith("```"):
-            lines = lines[1:]
-        if lines and lines[-1].strip().startswith("```"):
-            lines = lines[:-1]
-        text = "\n".join(lines).strip()
-    return text
-
-
-def _extract_openai_usage(response: Any, model: str) -> tuple[int, int, int, int, float]:
-    """从 OpenAI ChatCompletion 响应提取 (prompt, completion, total, cached, cost)。"""
-    usage = getattr(response, "usage", None)
-    prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0) if usage is not None else 0
-    completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0) if usage is not None else 0
-    total_tokens = int(getattr(usage, "total_tokens", 0) or (prompt_tokens + completion_tokens)) if usage else 0
-    details = getattr(usage, "prompt_tokens_details", None) if usage is not None else None
-    cached_tokens = int(getattr(details, "cached_tokens", 0) or 0) if details is not None else 0
-    cost = estimate_cost(prompt_tokens, completion_tokens, model=model)
-    return prompt_tokens, completion_tokens, total_tokens, cached_tokens, cost
 
 
 class LLMClient:
@@ -229,56 +147,12 @@ class LLMClient:
     @staticmethod
     def _mock_embedding(text: str) -> list[float]:
         """生成确定性归一化模拟向量，供 LLM_MOCK_ENABLED=true 离线演示使用。"""
-        import hashlib
-        import math
-
-        dim = max(1, settings.embedding_dim)
-        seed = hashlib.blake2b(text.encode("utf-8"), digest_size=32).digest()
-        raw = [((seed[i % len(seed)] / 255.0) * 2.0 - 1.0) for i in range(dim)]
-        norm = math.sqrt(sum(v * v for v in raw)) or 1.0
-        return [v / norm for v in raw]
+        return build_mock_embedding(text)
 
     @staticmethod
     def _mock_structured_payload(schema: dict[str, Any]) -> dict[str, Any]:
         """按 JSON Schema 构造最小合法模拟输出，覆盖决策/反思/计划/群聊判定场景。"""
-        props = schema.get("properties", {})
-        if "action" in props and "reason" in props:
-            return {
-                "action": "wait",
-                "reason": "今天小镇很安静，先观察一下周围",
-                "params": {},
-                "duration": 10,
-                "proactiveShareIntent": False,
-                "planChanges": [],
-                "createPlanChanges": [],
-            }
-        if "should_reply" in props:
-            return {"should_reply": False, "reason": "mock_skip"}
-        if "reflections" in props:
-            return {"reflections": []}
-        if "metas" in props:
-            return {"metas": []}
-        if "plans" in props:
-            return {"plans": [{"title": "去咖啡店坐一会儿", "description": "放松并观察小镇日常", "reason": "保持节奏"}]}
-        if "title" in props and "content" in props and "mood" in props:
-            return {"title": "平静的一天", "content": "今天在小镇里度过了轻松的时光。", "mood": "calm"}
-        if "delta_a" in props or "delta_b" in props:
-            return {
-                "delta_a": 2,
-                "delta_b": 2,
-                "reason": "轻松愉快的交流",
-                "note_a": "聊得很投机",
-                "note_b": "相处起来很轻松",
-            }
-        if "delta" in props:
-            return {"delta": 2, "reason": "轻松愉快的交流"}
-        out: dict[str, Any] = {}
-        for key, spec in props.items():
-            t = spec.get("type", "string")
-            out[key] = {"string": "mock", "integer": 0, "number": 0.0, "boolean": False, "array": [], "object": {}}.get(
-                t, "mock"
-            )
-        return out
+        return build_mock_structured_payload(schema)
 
     @trace_span("llm.embed")
     async def embed(self, text: str) -> list[float]:
@@ -407,6 +281,8 @@ class LLMClient:
         image_url: str | None = None,
     ) -> list[float]:
         """生成多模态嵌入向量（文本 + 可选图像）。"""
+        if settings.llm_mock_enabled:
+            return self._mock_embedding(f"{text}|{image_url or ''}")
         await self._check_cost_control(capability="embed")
         start_perf = time.perf_counter()
         try:
@@ -1180,43 +1056,15 @@ class LLMClient:
                 scope, identifier = _current_cost_scope()
                 await budget_mgr.release(reserved, scope=scope, identifier=identifier, date_str=date_str)
 
-    # === 递归 JSON Schema -> Pydantic 模型构建 ===
+    # === 递归 JSON Schema -> Pydantic 模型构建（委托 schema_utils）===
 
     def _schema_to_pydantic(self, schema: dict[str, Any], model_name: str = "DynamicModel") -> type[BaseModel]:
         """递归将 JSON Schema（含嵌套 object / array.items / enum）构建为 Pydantic 模型。"""
-        properties = schema.get("properties", {})
-        required = set(schema.get("required", []))
+        from src.llm.schema_utils import schema_to_pydantic
 
-        fields: dict[str, Any] = {}
-        for field_name, field_schema in properties.items():
-            sub_name = f"{model_name}_{field_name.title()}"
-            field_type = self._resolve_field_type(field_schema, sub_name)
-            if field_name in required:
-                fields[field_name] = (field_type, ...)
-            else:
-                fields[field_name] = (field_type | None, None)
-
-        return create_model(model_name, **fields)
+        return schema_to_pydantic(schema, model_name=model_name)
 
     def _resolve_field_type(self, field_schema: dict[str, Any], sub_name: str) -> Any:
-        enum_values = field_schema.get("enum")
-        if isinstance(enum_values, list) and enum_values:
-            return Literal.__getitem__(tuple(enum_values))
+        from src.llm.schema_utils import resolve_schema_field_type
 
-        json_type = field_schema.get("type", "string")
-        if json_type == "object":
-            if field_schema.get("properties"):
-                return self._schema_to_pydantic(field_schema, model_name=sub_name)
-            return dict[str, Any]
-        if json_type == "array":
-            item_schema = field_schema.get("items")
-            if isinstance(item_schema, dict):
-                item_type = self._resolve_field_type(item_schema, f"{sub_name}Item")
-                return list[item_type]  # type: ignore[valid-type]
-            return list[Any]
-        return {
-            "string": str,
-            "integer": int,
-            "number": float,
-            "boolean": bool,
-        }.get(json_type, str)
+        return resolve_schema_field_type(field_schema, sub_name)

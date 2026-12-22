@@ -15,6 +15,8 @@ class CharacterItem(BaseModel):
     age: int | None = None
     occupation: str | None = None
     is_active: bool
+    avatar_url: str | None = None
+    traits: dict[str, Any] | None = None
 
 
 class CharacterListOut(BaseModel):
@@ -42,6 +44,7 @@ class CharacterDetail(BaseModel):
     personality: list[str] | None = None
     traits: dict[str, Any] | None = None
     backstory: str | None = None
+    avatar_url: str | None = None
     is_active: bool
 
 

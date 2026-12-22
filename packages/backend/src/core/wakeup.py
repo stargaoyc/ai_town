@@ -77,33 +77,52 @@ async def filter_due_characters(
     *,
     now_ts: float | None = None,
 ) -> list[UUID]:
-    """筛选当前已到唤醒时刻（或尚未登记进 ZSet）的活跃角色。
+    """筛选当前已到唤醒时刻（或尚未登记进 ZSet）的活跃角色，并自动清理已失效成员。
 
-    任何 Redis 读取异常或未启用事件唤醒时均安全回退为返回全部角色（零漏唤醒）。
+    单次 `ZRANGE WITHSCORES`（或降级到 `zrangebyscore + zrange` 兼容测试替身）完成筛选，
+    避免每轮全量扫描未到期角色，同时自动回收已删除/停用角色的僵尸成员。
     """
     if not character_ids:
         return []
     if redis is None or not settings.event_driven_wakeup_enabled:
         return list(character_ids)
-    if not hasattr(redis, "zrangebyscore") or not hasattr(redis, "zscore"):
+    if not hasattr(redis, "zrange"):
         return list(character_ids)
 
     now = time.time() if now_ts is None else now_ts
+    active_str_set = {str(cid) for cid in character_ids}
     try:
-        raw_due = await redis.zrangebyscore(WAKEUP_SCHEDULE_KEY, "-inf", now)
-        due_ids = {m.decode("utf-8") if isinstance(m, bytes | bytearray) else str(m) for m in (raw_due or ())}
-        raw_all = await redis.zrange(WAKEUP_SCHEDULE_KEY, 0, -1) if hasattr(redis, "zrange") else ()
-        scheduled_ids = {m.decode("utf-8") if isinstance(m, bytes | bytearray) else str(m) for m in (raw_all or ())}
+        entries = await redis.zrange(WAKEUP_SCHEDULE_KEY, 0, -1, withscores=True)
+        scheduled_scores: dict[str, float] = {}
+        stale_members: list[str] = []
+        for raw_member, score in entries or []:
+            cid_str = raw_member.decode("utf-8") if isinstance(raw_member, bytes | bytearray) else str(raw_member)
+            if cid_str not in active_str_set:
+                stale_members.append(cid_str)
+                continue
+            scheduled_scores[cid_str] = float(score)
+        if stale_members and hasattr(redis, "zrem"):
+            try:
+                await redis.zrem(WAKEUP_SCHEDULE_KEY, *stale_members)
+            except Exception:
+                pass
+        return [cid for cid in character_ids if (wake_at := scheduled_scores.get(str(cid))) is None or wake_at <= now]
+    except TypeError:
+        # 兼容不支持 withscores 参数的轻量测试替身
+        if not hasattr(redis, "zrangebyscore"):
+            return list(character_ids)
+        try:
+            raw_due = await redis.zrangebyscore(WAKEUP_SCHEDULE_KEY, "-inf", now)
+            due_ids = {m.decode("utf-8") if isinstance(m, bytes | bytearray) else str(m) for m in (raw_due or ())}
+            raw_all = await redis.zrange(WAKEUP_SCHEDULE_KEY, 0, -1)
+            scheduled_ids = {m.decode("utf-8") if isinstance(m, bytes | bytearray) else str(m) for m in (raw_all or ())}
+            return [cid for cid in character_ids if str(cid) in due_ids or str(cid) not in scheduled_ids]
+        except Exception as exc:
+            logger.debug("wakeup_filter_fallback_all", error=str(exc))
+            return list(character_ids)
     except Exception as exc:
         logger.debug("wakeup_filter_fallback_all", error=str(exc))
         return list(character_ids)
-
-    selected: list[UUID] = []
-    for cid in character_ids:
-        cid_str = str(cid)
-        if cid_str in due_ids or cid_str not in scheduled_ids:
-            selected.append(cid)
-    return selected
 
 
 def compute_clock_multiplier_from_world(world_state: dict[str, Any] | None) -> float | None:
