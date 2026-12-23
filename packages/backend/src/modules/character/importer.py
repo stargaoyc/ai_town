@@ -67,9 +67,7 @@ class CharacterImporter:
         card = CharacterCard.model_validate(data)
         logger.info("character_card_validated", name=card.name)
 
-        # 2. 写入 characters 表
-        # ⚠️ personality 列已在 0002_optimize 迁移中删除
-        # 角色卡的 personality 字段合并到 traits.personality 中
+        # 2. 写入 characters 表（角色卡的 personality 统一归入 traits.personality）
         traits = dict(card.traits)
         if card.personality:
             traits["personality"] = card.personality

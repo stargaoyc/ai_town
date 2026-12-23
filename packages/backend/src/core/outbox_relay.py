@@ -93,14 +93,14 @@ class OutboxRelay:
                     "created_at": ev.created_at.isoformat() if ev.created_at else datetime.now(UTC).isoformat(),
                 }
                 serialized = json.dumps(envelope, ensure_ascii=False)
-                stream_fields = {
+                stream_fields: dict[Any, Any] = {
                     "event_type": ev.event_type,
                     "aggregate_id": ev.aggregate_id,
                     "data": serialized,
                 }
                 channel = f"{OUTBOX_PUBSUB_PREFIX}{ev.event_type}"
                 if pipe is not None:
-                    pipe.xadd(OUTBOX_STREAM, stream_fields, maxlen=_STREAM_MAXLEN, approximate=True)  # type: ignore[arg-type]
+                    pipe.xadd(OUTBOX_STREAM, stream_fields, maxlen=_STREAM_MAXLEN, approximate=True)
                     pipe.publish(channel, serialized)
                 else:
                     await self.redis.xadd(OUTBOX_STREAM, stream_fields, maxlen=_STREAM_MAXLEN, approximate=True)

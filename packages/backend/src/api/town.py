@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 from uuid import UUID, uuid4
@@ -11,9 +10,15 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from src.api.town_helpers import (
+    build_replay_frames as build_replay_frames,
+)
+from src.api.town_helpers import (
+    select_recommended_characters,
+)
 from src.auth import get_current_user
 from src.core.character.emotion import mood_to_vector, vector_to_mood
-from src.core.clock import WORLD_TIMEZONE, parse_world_time, world_hour
+from src.core.clock import parse_world_time, world_hour
 from src.core.idle_monitor import record_human_activity
 from src.core.locks import (
     SHORT_CRITICAL_SECTION_TTL,
@@ -337,94 +342,6 @@ async def get_scene_detail(scene_id: str) -> dict[str, Any]:
         "crowdedness": crowdedness,
         "characters_present": present_chars,
     }
-
-
-def build_replay_frames(
-    *,
-    characters: Sequence[Any],
-    history_rows: Sequence[Any],
-    world_events: Sequence[Any],
-    bucket_minutes: int = 15,
-    max_frames: int = 96,
-    fallback_weather: str = "sunny",
-) -> list[dict[str, Any]]:
-    """将角色状态历史按时间桶聚合为连续回放帧（前向填充缺失桶位，确保角色轨迹连贯）。"""
-    char_meta: dict[str, tuple[str, str | None]] = {
-        str(c.id): (str(c.name), getattr(c, "occupation", None)) for c in characters
-    }
-    bucket_seconds = max(60, bucket_minutes * 60)
-
-    def _bucket_dt(dt: datetime) -> datetime:
-        aware = dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
-        ts = int(aware.timestamp())
-        floored = ts - (ts % bucket_seconds)
-        return datetime.fromtimestamp(floored, tz=WORLD_TIMEZONE)
-
-    # 按时间桶归档每个角色在桶内的最新快照
-    by_bucket: dict[datetime, dict[str, dict[str, Any]]] = {}
-    for row in history_rows:
-        cid = str(row.character_id)
-        if cid not in char_meta:
-            continue
-        ts = getattr(row, "recorded_at", None)
-        if ts is None:
-            continue
-        bdt = _bucket_dt(ts)
-        name, occupation = char_meta[cid]
-        by_bucket.setdefault(bdt, {})[cid] = {
-            "id": cid,
-            "name": name,
-            "occupation": occupation,
-            "location": str(row.location or "home"),
-            "mood": row.mood,
-            "stamina": int(row.stamina),
-            "satiety": int(row.satiety),
-            "action_id": row.action_id,
-        }
-
-    # 按时间桶聚合天气变化与节日/场景显著事件
-    weather_by_bucket: dict[datetime, str] = {}
-    events_by_bucket: dict[datetime, list[str]] = {}
-    for ev in world_events:
-        ev_ts = getattr(ev, "created_at", None)
-        if ev_ts is None:
-            continue
-        bdt = _bucket_dt(ev_ts)
-        ev_type = str(getattr(ev, "event_type", "") or "")
-        payload = getattr(ev, "payload", None)
-        if ev_type == "weather" and isinstance(payload, dict) and payload.get("weather"):
-            weather_by_bucket[bdt] = str(payload["weather"])
-        elif ev_type == "event" and isinstance(payload, list):
-            for item in payload:
-                if isinstance(item, dict) and item.get("name"):
-                    events_by_bucket.setdefault(bdt, []).append(f"节日：{item['name']}")
-
-    all_buckets = sorted(set(by_bucket) | set(weather_by_bucket) | set(events_by_bucket))
-    if not all_buckets:
-        return []
-
-    # 先沿全量时间桶前向填充角色位置与天气，最后再截断 max_frames，
-    # 避免早先入睡/静置的角色因未在末尾桶位产出新快照而从回放画布消失
-    carried_chars: dict[str, dict[str, Any]] = {}
-    current_weather = fallback_weather
-    frames: list[dict[str, Any]] = []
-    for bdt in all_buckets:
-        if bdt in weather_by_bucket:
-            current_weather = weather_by_bucket[bdt]
-        if bdt in by_bucket:
-            carried_chars.update(by_bucket[bdt])
-        if not carried_chars:
-            continue
-        frames.append(
-            {
-                "timestamp": bdt.isoformat(),
-                "label": bdt.strftime("%m-%d %H:%M"),
-                "weather": current_weather,
-                "events": list(dict.fromkeys(events_by_bucket.get(bdt, [])))[:4],
-                "characters": sorted(carried_chars.values(), key=lambda c: c["name"]),
-            }
-        )
-    return frames[-max_frames:] if len(frames) > max_frames else frames
 
 
 @router.get("/replay", response_model=TownReplayOut)
@@ -987,48 +904,12 @@ async def get_recommended_characters(
             except Exception:
                 pass
 
-    # 按「熟人引荐 + 尚未聊过优先 + 职业/外向内向均衡 + 当前活跃场景」打分挑选互补组合
-    scored: list[tuple[int, str, Character, CharacterState]] = []
-    for char, st in rows:
-        traits = char.traits if isinstance(char.traits, dict) else {}
-        mbti = str(traits.get("mbti") or "")
-        score = 0
-        if char.id not in chatted_ids:
-            score += 40
-        if char.id in referred_by_map:
-            score += 25
-        if st.location and st.location != "home":
-            score += 15
-        if st.mood in ("happy", "excited", "calm"):
-            score += 10
-        scored.append((score, mbti[:1] or "X", char, st))
-    scored.sort(key=lambda t: (-t[0], t[2].name))
-
-    picked: list[tuple[Character, CharacterState]] = []
-    used_occupations: set[str] = set()
-    used_mbti_e_i: dict[str, int] = {"E": 0, "I": 0}
-    for _score, ei, char, st in scored:
-        if len(picked) >= limit:
-            break
-        occ = str(char.occupation or "")
-        if occ and occ in used_occupations and len(scored) > limit:
-            continue
-        if ei in ("E", "I") and used_mbti_e_i[ei] >= max(2, (limit + 1) // 2) and len(scored) > limit:
-            continue
-        picked.append((char, st))
-        if occ:
-            used_occupations.add(occ)
-        if ei in ("E", "I"):
-            used_mbti_e_i[ei] += 1
-
-    # 数量不足时回填
-    picked_ids = {c.id for c, _s in picked}
-    for _score, _ei, char, st in scored:
-        if len(picked) >= limit:
-            break
-        if char.id not in picked_ids:
-            picked.append((char, st))
-            picked_ids.add(char.id)
+    picked = select_recommended_characters(
+        rows,
+        chatted_ids=chatted_ids,
+        referred_by_map=referred_by_map,
+        limit=limit,
+    )
 
     items: list[dict[str, Any]] = []
     for char, st in picked:

@@ -109,6 +109,12 @@ export function UserMemoryDrawer({ open, characterId, userId, onClose }: UserMem
         </div>
       </div>
 
+      <div className="rounded-xl bg-white/65 border border-sakura-100/80 px-3 py-1.5 text-[11px] text-twilight-500 leading-relaxed">
+        🔒 <strong className="text-twilight-600">隐私与世界观边界：</strong>
+        小镇日常由所有访客共享，但 TA
+        记住的关于你的私人事实、偏好与对话约定完全按账号专属隔离，你可以随时确认、遗忘或导出珍藏。
+      </div>
+
       {profileContent && (
         <div className="rounded-xl bg-sakura-50/70 border border-sakura-200/50 px-3 py-2 text-xs text-twilight-600">
           <div className="font-medium text-sakura-600 flex items-center gap-1 mb-1">

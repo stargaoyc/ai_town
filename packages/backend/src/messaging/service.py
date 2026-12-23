@@ -19,19 +19,16 @@ person_memory_entries），不写入 memory_episodes——角色间经历与
 
 from __future__ import annotations
 
-import json
 import re
 import time
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from structlog import get_logger
 
-from src.core.clock import world_time_from_state as _parse_world_time_from_state
-from src.db.models import Character, CharacterState, Conversation, Message
+from src.db.models import Character, Message
 from src.db.repositories import (
     CharacterRepository,
     ConversationRepository,
@@ -40,6 +37,22 @@ from src.db.repositories import (
 )
 from src.llm import LLMClient, PromptTemplates
 from src.llm.client import bind_cost_scope, clear_cost_scope
+from src.messaging.context_loader import (
+    _COGNITION_EMPTY_TEXT as _COGNITION_EMPTY_TEXT,
+)
+from src.messaging.context_loader import (
+    _COGNITION_ITEM_MAX_CHARS as _COGNITION_ITEM_MAX_CHARS,
+)
+from src.messaging.context_loader import (
+    COMPRESSED_HISTORY_LIMIT as COMPRESSED_HISTORY_LIMIT,
+)
+from src.messaging.context_loader import (
+    CONTEXT_COMPRESS_THRESHOLD as CONTEXT_COMPRESS_THRESHOLD,
+)
+from src.messaging.context_loader import (
+    DEFAULT_HISTORY_LIMIT as DEFAULT_HISTORY_LIMIT,
+)
+from src.messaging.context_loader import ChatContextMixin
 from src.messaging.reply_utils import (
     _GREETING_MATCHERS as _GREETING_MATCHERS,
 )
@@ -97,23 +110,11 @@ logger = get_logger(__name__)
 # Prompt 防护实例（无状态，可复用）
 _prompt_guard = PromptGuard()
 
-
-# 上下文管理常量
-DEFAULT_HISTORY_LIMIT = 20  # 默认拉取最近 20 条消息构造 history
-CONTEXT_COMPRESS_THRESHOLD = 50  # 会话累计消息超过 50 条时触发压缩
-COMPRESSED_HISTORY_LIMIT = 10  # 压缩后保留最近 10 条原文
-
-# 认知注入（反思/日报）单条截断上限：浓缩长文的尾部对对话增益递减，
-# 截断以守住用户对话的 token 预算（与 tick 决策注入同型护栏，规格更紧）
-_COGNITION_ITEM_MAX_CHARS = 300
-# 认知未开启/无数据/加载失败时统一占位：模板键恒存在，render_system 才能渲染
-_COGNITION_EMPTY_TEXT = "暂无"
-
 # 匹配 [CQ:xxx,...] 码（OneBot 图片/表情/at 等）
 _CQ_CODE_PATTERN = re.compile(r"\[CQ:[^\]]+\]")
 
 
-class MessageService:
+class MessageService(ChatContextMixin):
     """消息服务 - 用户与角色对话的核心业务层
 
     使用方式：
@@ -229,6 +230,10 @@ class MessageService:
             if character_data is None:
                 return False, "character_not_found"
 
+            # 读取角色档案后立即结束只读事务，避免持数据库连接等待 LLM 判定 RTT
+            if self.session is not None and hasattr(self.session, "commit"):
+                await self.session.commit()
+
             personality = (character_data.traits or {}).get("personality", [])
             if isinstance(personality, list):
                 personality_text = "、".join(personality)
@@ -243,17 +248,18 @@ class MessageService:
                 message=text,
             )
 
-            result = await self.llm.structured_output(
-                judge_prompt,
-                schema={
-                    "type": "object",
-                    "properties": {
-                        "should_reply": {"type": "boolean"},
-                        "reason": {"type": "string"},
-                    },
-                    "required": ["should_reply", "reason"],
+            judge_schema = {
+                "type": "object",
+                "properties": {
+                    "should_reply": {"type": "boolean"},
+                    "reason": {"type": "string"},
                 },
-            )
+                "required": ["should_reply", "reason"],
+            }
+            try:
+                result = await self.llm.structured_output(judge_prompt, schema=judge_schema, model="utility")
+            except TypeError:
+                result = await self.llm.structured_output(judge_prompt, schema=judge_schema)
 
             should = bool(result.get("should_reply", False))
             reason = result.get("reason", "llm_judgment")
@@ -382,7 +388,7 @@ class MessageService:
         )
 
         # 2. 写入用户消息
-        await self.message_repo.add(
+        user_msg = await self.message_repo.add(
             conversation_id=conversation.id,
             sender="user",
             content=content,
@@ -420,14 +426,24 @@ class MessageService:
         # 4. 构造 LLM 上下文（返回 chat.yaml 模板参数字典）
         history = await self.message_repo.list_recent(
             conversation_id=conversation.id,
-            limit=DEFAULT_HISTORY_LIMIT,
+            limit=DEFAULT_HISTORY_LIMIT + 1,
         )
         # 在进入多会话上下文读取与长耗时 LLM 流式生成前先提交用户消息并归还数据库连接，
         # 避免高并发下持外层连接再开嵌套 db.session() 触发连接池自死锁或长时间 idle-in-transaction
         await self.session.commit()
 
-        # 排除刚写入的用户消息（避免在 history 中重复）
-        # list_recent 返回最近 N 条含刚写入的，需确保末尾为用户消息
+        # 排除刚写入的当前用户消息，避免在 [对话历史] 与 [用户消息] 中重复注入浪费 Token
+        user_msg_id = getattr(user_msg, "id", None)
+        if user_msg_id is not None:
+            history = [m for m in history if getattr(m, "id", None) != user_msg_id]
+        elif (
+            history
+            and getattr(history[-1], "sender", None) == "user"
+            and getattr(history[-1], "content", None) == content
+        ):
+            history = history[:-1]
+        history = history[-DEFAULT_HISTORY_LIMIT:]
+
         context = await self._build_context(
             conversation=conversation,
             character=character,
@@ -463,7 +479,14 @@ class MessageService:
             clear_cost_scope()
             clear_chat_context()
 
-        # 6. 写入角色回复
+        # 6. 写入角色回复（提取至多 3 条高相关「回忆线索」供前端气泡微标签展示，提升记忆可感知性）
+        memory_cues = self._extract_memory_cues(context, reply_text) if not error else []
+        extra_data: dict[str, Any] | None = None
+        if error:
+            extra_data = {"error": error}
+        elif memory_cues:
+            extra_data = {"memory_cues": memory_cues}
+
         # 生成失败（error 非 None）时 reply_text 为兜底文案，不能以「character」
         # 身份落库：否则会作为角色自己的话混入后续 prompt 的 history，污染人设。
         # history 组装只保留 user/character 两种 sender，system 消息天然被排除
@@ -474,7 +497,7 @@ class MessageService:
             content=reply_text,
             tokens=tokens,
             cost=cost,
-            extra_data={"error": error} if error else None,
+            extra_data=extra_data,
         )
         # 回复落库后立即提交，再执行可能触发 LLM 摘要的上下文压缩，避免持事务等待压缩 HTTP RTT
         await self.session.commit()
@@ -536,395 +559,47 @@ class MessageService:
             "tokens": tokens,
             "cost": cost,
             "error": error,
+            "memory_cues": memory_cues,
         }
 
-    async def _build_context(
-        self,
-        conversation: Conversation,
-        character: Character,
-        state: CharacterState,
-        history: list[Message],
-        group_context: list[dict[str, str]] | None = None,
-        user_message: str | None = None,
-    ) -> dict[str, Any]:
-        """构造 LLM 上下文字段（供 chat.yaml 模板渲染使用）
+    @staticmethod
+    def _extract_memory_cues(context: dict[str, Any], reply_text: str, *, max_cues: int = 2) -> list[str]:
+        """从本轮对话上下文提炼极轻量「回忆线索」（仅保留与回复有语义/关键词交集的高价值记忆）。"""
+        if not context or not reply_text:
+            return []
+        reply_clean = reply_text.strip().lower()
+        reply_grams = {reply_clean[i : i + 2] for i in range(len(reply_clean) - 1)} if len(reply_clean) > 1 else set()
+        candidates: list[tuple[float, str]] = []
 
-        返回包含所有 chat 模板占位符的字典：
-        name, personality, backstory, world_time, weather,
-        location, energy, mood, context_summary, group_context,
-        person_memory, reflections, diary
+        def _collect_lines(raw_text: Any, prefix: str) -> None:
+            if not isinstance(raw_text, str):
+                return
+            for line in raw_text.splitlines():
+                cleaned = line.strip().lstrip("-• ").strip()
+                if not cleaned or cleaned.startswith("（") or cleaned in ("暂无", "（暂无近期经历）"):
+                    continue
+                if len(cleaned) < 4:
+                    continue
+                # 剔除待确认后缀与标签，保留自然语言主体
+                cleaned = cleaned.replace("（近期情绪推测，待确认）", "").strip()
+                lower = cleaned.lower()
+                grams = {lower[i : i + 2] for i in range(len(lower) - 1)} if len(lower) > 1 else set()
+                overlap = len(grams & reply_grams) / max(len(grams), 1) if grams and reply_grams else 0.0
+                if overlap >= 0.08:
+                    candidates.append((overlap, f"{prefix}{cleaned[:42]}"))
 
-        Args:
-            conversation: 会话对象
-            character: 角色档案
-            state: 角色实时状态
-            history: 最近消息列表
-            group_context: 群聊近期消息（仅 QQ 群聊传入）
-
-        Returns:
-            模板参数字典
-        """
-        from src.core.character.decision_builder import format_personality_with_growth
-
-        personality_text = format_personality_with_growth(getattr(character, "traits", None), sep="、")
-
-        # 优先使用已压缩的 context 摘要
-        context_summary = ""
-        if conversation.context:
-            context_summary = conversation.context.get("summary", "")
-
-        # 优先叠加 Redis 实时状态缓存（按字段独立容错，避免单字段脏值阻断其余字段）
-        live_location = state.location or "未知"
-        live_stamina = state.stamina
-        live_mood = state.mood or "calm"
-        live_valence: float | None = (
-            float(state.mood_valence) if getattr(state, "mood_valence", None) is not None else None
-        )
-        live_arousal: float | None = (
-            float(state.mood_arousal) if getattr(state, "mood_arousal", None) is not None else None
-        )
-        if self.redis:
-            from src.core.state_codec import decode_state_value
-
-            try:
-                cached_char = await self.redis.hgetall(f"char:{character.id}:state")
-            except Exception:
-                cached_char = {}
-            if cached_char:
-                raw_loc = cached_char.get("location")
-                if raw_loc is not None:
-                    decoded_loc = decode_state_value("location", raw_loc)
-                    if isinstance(decoded_loc, str) and decoded_loc.strip():
-                        live_location = decoded_loc
-                raw_stamina = cached_char.get("stamina")
-                if raw_stamina is not None:
-                    stamina_text = (
-                        raw_stamina.decode("utf-8") if isinstance(raw_stamina, bytes | bytearray) else str(raw_stamina)
-                    ).strip()
-                    if stamina_text:
-                        try:
-                            live_stamina = int(float(stamina_text))
-                        except (ValueError, TypeError):
-                            logger.warning("state_decode_numeric_failed", key="stamina", raw=stamina_text[:200])
-                raw_mood = cached_char.get("mood")
-                if raw_mood is not None:
-                    decoded_mood = decode_state_value("mood", raw_mood)
-                    if isinstance(decoded_mood, str) and decoded_mood.strip():
-                        live_mood = decoded_mood
-                raw_val = cached_char.get("mood_valence")
-                if raw_val is not None:
-                    val_text = (
-                        raw_val.decode("utf-8") if isinstance(raw_val, bytes | bytearray) else str(raw_val)
-                    ).strip()
-                    if val_text:
-                        try:
-                            live_valence = float(val_text)
-                        except (ValueError, TypeError):
-                            logger.warning("state_decode_float_failed", key="mood_valence", raw=val_text[:200])
-                raw_aro = cached_char.get("mood_arousal")
-                if raw_aro is not None:
-                    aro_text = (
-                        raw_aro.decode("utf-8") if isinstance(raw_aro, bytes | bytearray) else str(raw_aro)
-                    ).strip()
-                    if aro_text:
-                        try:
-                            live_arousal = float(aro_text)
-                        except (ValueError, TypeError):
-                            logger.warning("state_decode_float_failed", key="mood_arousal", raw=aro_text[:200])
-
-        mood_prompt_value = live_mood
-        if live_valence is not None and live_arousal is not None:
-            from src.config import settings as _cfg
-            from src.core.character.emotion import describe_emotion
-
-            if _cfg.continuous_emotion_enabled:
-                mood_prompt_value = f"{live_mood}（{describe_emotion(live_valence, live_arousal)}）"
-
-        # 读取世界状态（虚拟时间/天气；同轮复用于 _load_recent_context，避免二次读 Redis）
-        world_time = "未知"
-        weather = "sunny"
-        world_state_map: dict[str, Any] = {}
-        if self.redis:
-            try:
-                world_state = await self.redis.hgetall("world:state")
-                if world_state:
-                    world_state_map = {
-                        str(k): v.decode() if isinstance(v, bytes) else v for k, v in world_state.items()
-                    }
-                    world_time_raw = str(world_state_map.get("world_time", ""))
-                    try:
-                        parsed = json.loads(world_time_raw)
-                        world_time = parsed if isinstance(parsed, str) else world_time_raw
-                    except (json.JSONDecodeError, TypeError):
-                        world_time = world_time_raw
-                    weather = str(world_state_map.get("weather", "sunny"))
-            except Exception:
-                pass
-
-        # 角色对该用户的长期认知回流对话上下文
-        person_memory_text = "（初次与该用户交流）"
-        try:
-            from src.db.session import db
-            from src.memory.person_memory_service import PersonMemoryService
-
-            pm_service = PersonMemoryService(session_factory=db.session)
-            person_memory_text = await pm_service.get_relevant_context(
-                character.id, conversation.user_id, query_hint=user_message
-            )
-        except Exception as e:
-            logger.warning("person_memory_context_load_failed", error=str(e))
-
-        from src.config import settings
-
-        if settings.chat_inject_cognition:
-            reflections_text, diary_text = await self._load_cognition_texts(character.id)
-        else:
-            reflections_text, diary_text = _COGNITION_EMPTY_TEXT, _COGNITION_EMPTY_TEXT
-
-        (
-            recent_experiences_text,
-            recent_gossip_text,
-            world_events_text,
-            current_plans_text,
-        ) = await self._load_recent_context(
-            character.id,
-            character_name=character.name,
-            location=live_location,
-            mood=live_mood,
-            user_message=user_message,
-            world_state=world_state_map or None,
-        )
-
-        if group_context:
-            group_lines = [
-                f"- {item.get('sender', '群友')}：{item.get('text', '')[:100]}"
-                for item in group_context
-                if isinstance(item, dict)
-            ]
-            group_context_text = "\n".join(group_lines) if group_lines else _COGNITION_EMPTY_TEXT
-        else:
-            group_context_text = "（非群聊场景）"
-
-        return {
-            "name": character.name,
-            "personality": personality_text,
-            "backstory": character.backstory or "（无）",
-            "world_time": world_time,
-            "weather": weather,
-            "location": live_location,
-            "energy": live_stamina,
-            "mood": mood_prompt_value,
-            "context_summary": context_summary or "（新对话，暂无摘要）",
-            "group_context": group_context_text,
-            "person_memory": person_memory_text,
-            "reflections": reflections_text,
-            "diary": diary_text,
-            "recent_experiences": recent_experiences_text,
-            "recent_gossip": recent_gossip_text,
-            "world_events": world_events_text,
-            "current_plans": current_plans_text,
-        }
-
-    async def _load_cognition_texts(self, character_id: UUID) -> tuple[str, str]:
-        """加载角色近期认知（top-3 反思 + 最新日报）供对话注入
-
-        失败隔离：任一来源失败仅记录 warning 并降级为「暂无」，
-        不阻断对话主流程（与 tick 决策注入的分块降级模式一致）。
-
-        Args:
-            character_id: 角色 ID
-
-        Returns:
-            (reflections_text, diary_text)，无数据/失败时为「暂无」
-        """
-        reflections_text = _COGNITION_EMPTY_TEXT
-        diary_text = _COGNITION_EMPTY_TEXT
-
-        try:
-            from src.db.repositories import DiaryRepository, ReflectionRepository
-            from src.db.session import db
-
-            async with db.session() as session:
-                try:
-                    refs = await ReflectionRepository(session).get_by_character(character_id, limit=3)
-                    if refs:
-                        reflections_text = "\n".join(f"- {r.content[:_COGNITION_ITEM_MAX_CHARS]}" for r in refs)
-                except Exception as e:
-                    await session.rollback()
-                    logger.warning(
-                        "chat_reflections_load_failed_continue",
-                        character_id=str(character_id),
-                        error=str(e),
-                    )
-
-                try:
-                    latest_diary = await DiaryRepository(session).get_latest(character_id, period="day")
-                    if latest_diary and latest_diary.content:
-                        diary_text = latest_diary.content[:_COGNITION_ITEM_MAX_CHARS]
-                except Exception as e:
-                    await session.rollback()
-                    logger.warning(
-                        "chat_diary_load_failed_continue",
-                        character_id=str(character_id),
-                        error=str(e),
-                    )
-        except Exception as e:
-            logger.warning(
-                "chat_cognition_session_failed_continue",
-                character_id=str(character_id),
-                error=str(e),
-            )
-
-        return reflections_text, diary_text
-
-    async def _load_recent_context(
-        self,
-        character_id: UUID,
-        *,
-        character_name: str,
-        location: str,
-        mood: str,
-        user_message: str | None,
-        world_state: dict[str, Any] | None = None,
-    ) -> tuple[str, str, str, str]:
-        """加载角色近期经历上下文（对齐 Tick 决策感知）
-
-        返回 (recent_experiences, recent_gossip, world_events, current_plans)
-        ——四段文本已渲染为模板可直接嵌入的字符串。任一来源失败仅降级为占位，
-        不阻断对话主流程（与 _load_cognition_texts 同型护栏）。
-        """
-        experiences_text = "（暂无近期经历）"
-        gossip_text = _COGNITION_EMPTY_TEXT
-        world_events_text = _COGNITION_EMPTY_TEXT
-        plans_text = _COGNITION_EMPTY_TEXT
-
-        from src.db.repositories import PlanRepository, WorldEventRepository
-        from src.db.session import db
-
-        # 1. 先在 DB 会话外完成 Embedding HTTP 调用，避免持数据库连接等待上游 RTT
-        query_hint = (user_message or "").strip()[:80]
-        query = f"{character_name}最近在{location}的经历，{mood}，{query_hint}，相关往事与最近发生的事"
-        query_vec: list[float] | None = None
-        try:
-            query_vec = await self.llm.embed(query)
-        except Exception as e:
-            logger.warning(
-                "chat_recent_memory_semantic_failed_continue",
-                character_id=str(character_id),
-                error=str(e),
-            )
-
-        world: dict[str, Any] = world_state if world_state is not None else await self._read_world_state()
-
-        # 2. 单短会话完成近期经历、传闻、世界动态与当前计划查询，失败按块独立降级
-        try:
-            async with db.session() as session:
-                try:
-                    mem_repo = MemoryRepository(session)
-                    memories: list[Any] = []
-                    if query_vec is not None:
-                        try:
-                            memories = await mem_repo.search_hybrid(
-                                character_id=character_id,
-                                query_vec=query_vec,
-                                top_k=12,
-                                query_text=query,
-                            )
-                        except Exception as e:
-                            await session.rollback()
-                            logger.warning(
-                                "chat_recent_memory_semantic_failed_continue",
-                                character_id=str(character_id),
-                                error=str(e),
-                            )
-                    if not memories:
-                        episodes = await mem_repo.recent(character_id, limit=12)
-                        memories = [
-                            {
-                                "content": e.content,
-                                "importance": e.importance,
-                                "timestamp": e.timestamp,
-                            }
-                            for e in episodes
-                        ]
-
-                    if memories:
-                        lines = []
-                        for mem in memories[:12]:
-                            content = str(mem.get("content", ""))
-                            if not content:
-                                continue
-                            lines.append(f"- {content[:_COGNITION_ITEM_MAX_CHARS]}")
-                        if lines:
-                            experiences_text = "\n".join(lines)
-                except Exception as e:
-                    await session.rollback()
-                    logger.warning(
-                        "chat_recent_context_load_failed_continue",
-                        character_id=str(character_id),
-                        error=str(e),
-                    )
-
-                try:
-                    gossips = await MemoryRepository(session).fetch_recent_gossip(character_id, hours=24, limit=2)
-                    if gossips:
-                        # 与 perception.py 一致，用 <hearsay> 隔离低可信二手传闻边界
-                        gossip_text = "\n".join(f"- <hearsay>{g}</hearsay>" for g in gossips)
-                except Exception as e:
-                    await session.rollback()
-                    logger.warning(
-                        "chat_gossip_load_failed_continue",
-                        character_id=str(character_id),
-                        error=str(e),
-                    )
-
-                try:
-                    current_tick = int(str(world.get("tick_id", "0")) or 0)
-                    if current_tick > 0:
-                        notable = await WorldEventRepository(session).get_recent_notable(current_tick)
-                        if notable:
-                            world_events_text = "\n".join(f"- {e.event_type}: {str(e.payload)[:120]}" for e in notable)
-                except Exception as e:
-                    await session.rollback()
-                    logger.warning(
-                        "chat_world_events_load_failed_continue",
-                        character_id=str(character_id),
-                        error=str(e),
-                    )
-
-                try:
-                    world_now = _parse_world_time_from_state(world)
-                    plans = await PlanRepository(session).get_active_plans(character_id, world_time=world_now)
-                    if plans:
-                        plans_text = "\n".join(f"- {p.title}" for p in plans[:5])
-                except Exception as e:
-                    await session.rollback()
-                    logger.warning(
-                        "chat_plans_load_failed_continue",
-                        character_id=str(character_id),
-                        error=str(e),
-                    )
-        except Exception as e:
-            logger.warning(
-                "chat_recent_context_load_failed_continue",
-                character_id=str(character_id),
-                error=str(e),
-            )
-
-        return experiences_text, gossip_text, world_events_text, plans_text
-
-    async def _read_world_state(self) -> dict[str, Any]:
-        """读取 Redis 世界状态（失败返回空 dict，不阻断）"""
-        if not self.redis:
-            return {}
-        try:
-            raw = await self.redis.hgetall("world:state")
-            if not raw:
-                return {}
-            return {str(k): v.decode() if isinstance(v, bytes) else v for k, v in raw.items()}
-        except Exception as e:
-            logger.warning("chat_world_state_read_failed_continue", error=str(e))
-            return {}
+        _collect_lines(context.get("person_memory"), "记得关于你：")
+        _collect_lines(context.get("recent_experiences"), "想起小镇经历：")
+        candidates.sort(key=lambda pair: pair[0], reverse=True)
+        seen: set[str] = set()
+        cues: list[str] = []
+        for _score, cue in candidates:
+            if cue not in seen:
+                seen.add(cue)
+                cues.append(cue)
+            if len(cues) >= max_cues:
+                break
+        return cues
 
     async def _generate_reply(
         self,
@@ -988,90 +663,3 @@ class MessageService:
     def _extract_chat_response(raw: str) -> str:
         """从 LLM 输出中提取回复文本（委托 reply_utils.extract_chat_response）。"""
         return extract_chat_response(raw)
-
-    async def _maybe_compress_context(
-        self,
-        conversation: Conversation,
-        character: Character,
-    ) -> None:
-        """按增量阈值压缩会话上下文。
-
-        仅统计自上次 compressed_at 以来新增的消息条数，达到 CONTEXT_COMPRESS_THRESHOLD 才触发摘要，
-        避免会话超过 50 条后每条消息重复全量压缩。
-        """
-        existing_context = dict(conversation.context or {})
-        last_compressed_at: datetime | None = None
-        raw_compressed_at = existing_context.get("compressed_at")
-        if isinstance(raw_compressed_at, str) and raw_compressed_at:
-            try:
-                last_compressed_at = datetime.fromisoformat(raw_compressed_at)
-            except ValueError:
-                last_compressed_at = None
-
-        all_recent = await self.message_repo.list_by_conversation(
-            conversation_id=conversation.id,
-            limit=CONTEXT_COMPRESS_THRESHOLD + 1,
-            order_desc=True,
-        )
-        if not all_recent:
-            return
-
-        if last_compressed_at is not None:
-            uncompressed = [m for m in all_recent if m.created_at and m.created_at > last_compressed_at]
-        else:
-            uncompressed = list(all_recent)
-
-        if len(uncompressed) <= CONTEXT_COMPRESS_THRESHOLD:
-            await self.conversation_repo.touch_last_message(conversation.id)
-            return
-
-        to_compress = uncompressed[COMPRESSED_HISTORY_LIMIT:]
-        if not to_compress:
-            await self.conversation_repo.touch_last_message(conversation.id)
-            return
-
-        # 压缩前先提交只读查询事务释放连接，避免在 DB 事务中等待 LLM 摘要 RTT
-        await self.session.commit()
-
-        prior_summary = str(existing_context.get("summary") or "").strip()
-        lines = [
-            f"{'用户' if m.sender == 'user' else character.name}: {m.content}"
-            for m in reversed(to_compress)
-            if m.sender in ("user", "character")
-        ]
-        if prior_summary:
-            lines.insert(0, f"[已有历史摘要] {prior_summary}")
-        history_text = "\n".join(lines)
-
-        try:
-            compress_prompt = self.prompts.render(
-                "context_compress",
-                character_name=character.name,
-                history_text=history_text,
-            )
-            try:
-                summary = await self.llm.chat(compress_prompt, model="utility")
-            except TypeError:
-                summary = await self.llm.chat(compress_prompt)
-
-            existing_context["summary"] = summary
-            existing_context["compressed_at"] = datetime.now(UTC).isoformat()
-            existing_context["compressed_count"] = len(to_compress)
-
-            await self.conversation_repo.update_context(
-                conversation_id=conversation.id,
-                context=existing_context,
-            )
-            logger.info(
-                "context_compressed",
-                conversation_id=str(conversation.id),
-                compressed_count=len(to_compress),
-                summary_length=len(summary),
-            )
-        except Exception as e:
-            logger.warning(
-                "context_compress_failed",
-                conversation_id=str(conversation.id),
-                error=str(e),
-            )
-            await self.conversation_repo.touch_last_message(conversation.id)

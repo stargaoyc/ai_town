@@ -13,10 +13,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections import OrderedDict
 from contextlib import suppress
 from datetime import datetime
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from redis.asyncio import Redis
 from structlog import get_logger
@@ -24,7 +25,7 @@ from structlog import get_logger
 from src.config import settings
 from src.config_runtime import load_runtime_config
 from src.core.character.actor import owns_character_shard
-from src.core.outbox_relay import OUTBOX_PUBSUB_PREFIX
+from src.core.outbox_relay import OUTBOX_PUBSUB_PREFIX, OUTBOX_STREAM
 from src.core.world.evolutions.time_evolution import TIME_KEY, compute_day_phase, compute_season
 from src.db.repositories import CharacterRepository
 from src.db.session import db
@@ -41,10 +42,35 @@ logger = get_logger(__name__)
 CHANNEL_SHARE_CREATED = f"{OUTBOX_PUBSUB_PREFIX}share.created"
 CHANNEL_CONFIG_UPDATED = f"{OUTBOX_PUBSUB_PREFIX}config.updated"
 CHANNEL_ADMIN_COMMAND = f"{OUTBOX_PUBSUB_PREFIX}admin.command"
+_EVENT_DEDUP_MAX = 2048
+_STREAM_MAXLEN = 50_000
+
+
+async def publish_admin_command(redis: Any, payload: dict[str, Any]) -> str:
+    """持久化并广播跨进程管理指令：同时写入 Redis Stream（断线续传）与 Pub/Sub（低延迟）。"""
+    event_id = str(payload.get("id") or uuid4().hex)
+    envelope = {
+        "id": event_id,
+        "event_type": "admin.command",
+        "payload": {**payload, "origin": payload.get("origin") or RUNTIME_INSTANCE_ID},
+    }
+    serialized = json.dumps(envelope, ensure_ascii=False)
+    if hasattr(redis, "xadd"):
+        try:
+            stream_fields: dict[Any, Any] = {
+                "event_type": "admin.command",
+                "aggregate_id": str(payload.get("character_id") or payload.get("command") or "admin"),
+                "data": serialized,
+            }
+            await redis.xadd(OUTBOX_STREAM, stream_fields, maxlen=_STREAM_MAXLEN, approximate=True)
+        except Exception as exc:
+            logger.debug("admin_command_stream_xadd_failed", error=str(exc))
+    await redis.publish(CHANNEL_ADMIN_COMMAND, serialized)
+    return event_id
 
 
 class DomainEventSubscriber:
-    """监听 Redis Pub/Sub 跨进程领域事件并分派至本地连接、配置或 Worker 控制平面。"""
+    """监听 Redis Pub/Sub + Stream Consumer Group 跨进程领域事件并分派至本地连接、配置或 Worker 控制平面。"""
 
     def __init__(
         self,
@@ -52,12 +78,21 @@ class DomainEventSubscriber:
         *,
         handle_shares: bool = True,
         handle_admin_commands: bool = False,
+        consumer_group: str | None = None,
     ) -> None:
         self.redis = redis
         self.handle_shares = handle_shares
         self.handle_admin_commands = handle_admin_commands
+        self.consumer_group = consumer_group or (
+            f"aitown:cg:worker:shard:{settings.simulation_shard_index}"
+            if handle_admin_commands
+            else f"aitown:cg:gateway:{RUNTIME_INSTANCE_ID}"
+        )
+        self.consumer_name = f"{RUNTIME_INSTANCE_ID}"
         self._running = False
         self._pubsub: Any = None
+        self._stream_group_ready = False
+        self._seen_event_ids: OrderedDict[str, None] = OrderedDict()
 
     @property
     def channels(self) -> tuple[str, ...]:
@@ -68,8 +103,76 @@ class DomainEventSubscriber:
             ch.append(CHANNEL_ADMIN_COMMAND)
         return tuple(ch)
 
-    async def run(self) -> None:
-        self._running = True
+    def _mark_seen(self, event_id: str | None) -> bool:
+        """基于有界 LRU 集合去重（Pub/Sub 与 Stream 双通道送达时保证至多执行一次）。"""
+        if not event_id:
+            return False
+        if event_id in self._seen_event_ids:
+            self._seen_event_ids.move_to_end(event_id)
+            return True
+        self._seen_event_ids[event_id] = None
+        while len(self._seen_event_ids) > _EVENT_DEDUP_MAX:
+            self._seen_event_ids.popitem(last=False)
+        return False
+
+    async def _ensure_stream_group(self) -> bool:
+        """幂等创建 Redis Stream Consumer Group（mkstream=True，起始位置 '$' 仅消费建组后事件）。"""
+        if self._stream_group_ready:
+            return True
+        if not hasattr(self.redis, "xgroup_create"):
+            return False
+        try:
+            await self.redis.xgroup_create(OUTBOX_STREAM, self.consumer_group, id="$", mkstream=True)
+            self._stream_group_ready = True
+            return True
+        except Exception as exc:
+            if "BUSYGROUP" in str(exc):
+                self._stream_group_ready = True
+                return True
+            logger.debug("domain_event_stream_group_init_failed", group=self.consumer_group, error=str(exc))
+            return False
+
+    async def consume_stream_once(self, *, count: int = 20, block_ms: int = 1000) -> int:
+        """从 Redis Stream Consumer Group 拉取并确认一批持久事件，支持 Worker 重启断点续传。"""
+        if not (self.handle_shares or self.handle_admin_commands):
+            return 0
+        if not hasattr(self.redis, "xreadgroup") or not await self._ensure_stream_group():
+            return 0
+
+        entries = await self.redis.xreadgroup(
+            groupname=self.consumer_group,
+            consumername=self.consumer_name,
+            streams={OUTBOX_STREAM: ">"},
+            count=count,
+            block=block_ms,
+        )
+        if not entries:
+            return 0
+
+        processed = 0
+        ack_ids: list[str] = []
+        for _stream_name, messages in entries:
+            for msg_id, fields in messages:
+                msg_id_str = msg_id.decode("utf-8") if isinstance(msg_id, bytes) else str(msg_id)
+                decoded_fields = {
+                    (k.decode("utf-8") if isinstance(k, bytes) else str(k)): (
+                        v.decode("utf-8") if isinstance(v, bytes) else str(v)
+                    )
+                    for k, v in (fields or {}).items()
+                }
+                event_type = decoded_fields.get("event_type", "")
+                raw_data = decoded_fields.get("data", "")
+                if event_type and raw_data:
+                    channel = f"{OUTBOX_PUBSUB_PREFIX}{event_type}"
+                    await self.handle_message(channel, raw_data)
+                    processed += 1
+                ack_ids.append(msg_id_str)
+
+        if ack_ids and hasattr(self.redis, "xack"):
+            await self.redis.xack(OUTBOX_STREAM, self.consumer_group, *ack_ids)
+        return processed
+
+    async def _run_pubsub_loop(self) -> None:
         while self._running:
             pubsub = self.redis.pubsub()
             self._pubsub = pubsub
@@ -101,6 +204,33 @@ class DomainEventSubscriber:
                     await pubsub.close()
                 self._pubsub = None
 
+    async def _run_stream_loop(self) -> None:
+        while self._running:
+            try:
+                processed = await self.consume_stream_once(count=20, block_ms=1000)
+                if processed == 0:
+                    await asyncio.sleep(0.2)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("domain_event_stream_error", group=self.consumer_group, error=str(exc))
+                self._stream_group_ready = False
+                await asyncio.sleep(2.0)
+
+    async def run(self) -> None:
+        self._running = True
+        tasks = [asyncio.create_task(self._run_pubsub_loop(), name="domain_event_pubsub")]
+        if (self.handle_shares or self.handle_admin_commands) and hasattr(self.redis, "xreadgroup"):
+            tasks.append(asyncio.create_task(self._run_stream_loop(), name="domain_event_stream"))
+        try:
+            await asyncio.gather(*tasks)
+        except asyncio.CancelledError:
+            for t in tasks:
+                t.cancel()
+            with suppress(Exception):
+                await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+
     async def stop(self) -> None:
         self._running = False
         if self._pubsub is not None:
@@ -122,6 +252,10 @@ class DomainEventSubscriber:
         raw_payload = envelope.get("payload")
         payload: dict[str, Any] = raw_payload if isinstance(raw_payload, dict) else envelope
         if payload.get("origin") == RUNTIME_INSTANCE_ID:
+            return False
+
+        event_id = str(envelope.get("id") or payload.get("id") or "")
+        if event_id and self._mark_seen(event_id):
             return False
 
         if channel == CHANNEL_CONFIG_UPDATED:

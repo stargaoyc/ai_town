@@ -34,6 +34,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any
 
 import structlog
@@ -374,37 +375,25 @@ def _score_entry(entry: KBEntry, tokens: list[str]) -> float:
     return score
 
 
-def _query_kb_internal(
-    query: str,
+@lru_cache(maxsize=256)
+def _query_kb_cached(
+    normalized_query: str,
     category: str | None,
     limit: int,
-) -> list[dict[str, Any]]:
-    """执行知识库检索的内部实现
-
-    Args:
-        query: 查询字符串
-        category: 可选类别过滤
-        limit: 返回结果上限
-
-    Returns:
-        匹配的知识条目列表（已按分数降序排序，并附加 score 字段）
-    """
-    # 按空格分词（兼容中英文混排，连续空格视为单分隔符）
-    tokens = [t for t in query.split() if t]
+) -> tuple[dict[str, Any], ...]:
+    """静态设定库只读检索 LRU 缓存，避免高频重复关键词查询重复扫描。"""
+    tokens = [t for t in normalized_query.split() if t]
 
     scored: list[tuple[float, KBEntry]] = []
     for entry in DEFAULT_KB:
-        # 类别过滤
         if category and entry.category != category:
             continue
         score = _score_entry(entry, tokens)
         if score > 0:
             scored.append((score, entry))
 
-    # 按分数降序排列
     scored.sort(key=lambda x: x[0], reverse=True)
 
-    # 取 top N
     results: list[dict[str, Any]] = []
     for score, entry in scored[:limit]:
         results.append(
@@ -413,12 +402,22 @@ def _query_kb_internal(
                 "category": entry.category,
                 "title": entry.title,
                 "content": entry.content,
-                "keywords": list(entry.keywords),
+                "keywords": tuple(entry.keywords),
                 "score": score,
             }
         )
+    return tuple(results)
 
-    return results
+
+def _query_kb_internal(
+    query: str,
+    category: str | None,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """执行知识库检索的内部实现（命中进程内确定性 LRU 缓存并返回浅拷贝防篡改）。"""
+    normalized = " ".join(query.strip().lower().split())
+    cached = _query_kb_cached(normalized, category, limit)
+    return [{**item, "keywords": list(item["keywords"])} for item in cached]
 
 
 # ============================================================

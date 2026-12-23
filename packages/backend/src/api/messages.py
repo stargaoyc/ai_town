@@ -131,6 +131,7 @@ async def send_message(
             "tokens": result["tokens"],
             "cost": result["cost"],
             "error": result["error"],
+            "memory_cues": result.get("memory_cues") or None,
         }
     }
 
@@ -196,6 +197,7 @@ async def send_message_stream(
                     "tokens": result["tokens"],
                     "cost": result["cost"],
                     "error": result["error"],
+                    "memory_cues": result.get("memory_cues") or None,
                 },
                 ensure_ascii=False,
             )
@@ -299,6 +301,11 @@ async def get_message_history(
                 "cost": float(m.cost) if m.cost else None,
                 "created_at": m.created_at.isoformat(),
                 "share_type": (m.extra_data or {}).get("share_type") if isinstance(m.extra_data, dict) else None,
+                "memory_cues": (
+                    m.extra_data.get("memory_cues")
+                    if isinstance(m.extra_data, dict) and isinstance(m.extra_data.get("memory_cues"), list)
+                    else None
+                ),
             }
             for m in messages
         ],

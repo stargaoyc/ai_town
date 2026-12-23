@@ -25,8 +25,7 @@ class ActionRecord(Base):
 
     分区策略：
     - 按月分区（action_records_YYYY_MM）
-    - DEFAULT 分区已于 0002_optimize 迁移删除（写入全走月度分区，
-      pre_create_partitions 保证分区先行存在）
+    - 写入全走月度分区，由建库预创建与按需启用的 pre_create_partitions 保障分区先行存在
     """
 
     __tablename__ = "action_records"

@@ -22,9 +22,21 @@ from src.memory.admission import TrustLevel, admit_memory_text
 
 logger = get_logger(__name__)
 
+# 可信分级优先级（防止低可信谣言/二手听闻覆写高可信自观察或系统权威事实）
+_TRUST_RANK: dict[str, int] = {
+    TrustLevel.SYSTEM_VERIFIED.value: 4,
+    TrustLevel.USER_CONFIRMED.value: 3,
+    TrustLevel.AGENT_OBSERVED.value: 2,
+    TrustLevel.USER_CLAIMED.value: 1,
+    TrustLevel.USER_TENTATIVE.value: 1,
+    TrustLevel.GOSSIP_HEARSAY.value: 0,
+}
+
+PROCEDURAL_HABIT_PREDICATE = "生活习惯"
+
 
 class CharacterFactService:
-    """角色双时态语义事实与轻量关系图上下文服务。"""
+    """角色双时态语义事实、程序性习惯与轻量关系图上下文服务。"""
 
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -37,9 +49,10 @@ class CharacterFactService:
         predicate: str,
         content: str,
         trust_level: str = TrustLevel.AGENT_OBSERVED.value,
+        source_character_id: UUID | None = None,
         valid_from: datetime | None = None,
     ) -> CharacterFact | None:
-        """写入一条新语义事实，并自动使同 (subject, predicate) 的旧有效事实失效。"""
+        """写入一条新语义/习惯事实；同 (subject, predicate) 仅允许同级或更高可信来源取代旧事实。"""
         clean_subject = " ".join((subject or "").split()).strip()[:80]
         clean_pred = " ".join((predicate or "").split()).strip()[:60]
         if not clean_subject or not clean_pred:
@@ -51,7 +64,7 @@ class CharacterFactService:
 
         now = valid_from or datetime.now(UTC)
 
-        # 检查是否与当前最新有效事实完全一致（幂等去重）
+        # 检查当前最新有效事实：幂等去重 + 可信优先级防低可信覆写高可信
         existing_stmt = (
             select(CharacterFact)
             .where(
@@ -63,8 +76,22 @@ class CharacterFactService:
             .order_by(CharacterFact.valid_from.desc())
         )
         active_rows = list((await self.session.execute(existing_stmt)).scalars())
-        if active_rows and active_rows[0].content == cleaned_content:
-            return active_rows[0]
+        if active_rows:
+            current = active_rows[0]
+            if current.content == cleaned_content:
+                return current
+            existing_rank = _TRUST_RANK.get(str(current.trust_level), 1)
+            incoming_rank = _TRUST_RANK.get(str(trust_level), 1)
+            if incoming_rank < existing_rank:
+                logger.info(
+                    "character_fact_lower_trust_rejected",
+                    character_id=str(character_id),
+                    subject=clean_subject,
+                    predicate=clean_pred,
+                    existing_trust=current.trust_level,
+                    incoming_trust=trust_level,
+                )
+                return current
 
         new_fact = CharacterFact(
             character_id=character_id,
@@ -72,6 +99,7 @@ class CharacterFactService:
             predicate=clean_pred,
             content=cleaned_content,
             trust_level=trust_level,
+            source_character_id=source_character_id,
             valid_from=now,
         )
         self.session.add(new_fact)
@@ -125,7 +153,7 @@ class CharacterFactService:
         focus_ids: list[UUID] | None = None,
         limit: int = 6,
     ) -> list[str]:
-        """SQL-native 轻量 GraphRAG：融合双时态有效事实 + 1-2 跳共同熟人桥梁。"""
+        """SQL-native 轻量 GraphRAG：融合双时态有效事实、归属标注、程序性习惯与 2-hop 共同熟人桥梁。"""
         lines: list[str] = []
 
         # 1. 优先命中当前在场对象/关注主语的有效事实，不足再用近期全局有效事实补齐
@@ -134,10 +162,33 @@ class CharacterFactService:
             seen_ids = {f.id for f in facts}
             more = await self.list_active_facts(character_id, limit=limit)
             facts.extend(f for f in more if f.id not in seen_ids)
-        for fact in facts[: max(limit - 2, 2)]:
+
+        selected_facts = facts[: max(limit - 2, 2)]
+        source_ids = {
+            f.source_character_id
+            for f in selected_facts
+            if getattr(f, "source_character_id", None) is not None and f.source_character_id != character_id
+        }
+        source_name_map: dict[Any, str] = {}
+        if source_ids:
+            try:
+                src_rows = (
+                    await self.session.execute(select(Character.id, Character.name).where(Character.id.in_(source_ids)))
+                ).all()
+                source_name_map = {r[0]: str(r[1]) for r in src_rows}
+            except Exception:
+                source_name_map = {}
+
+        for fact in selected_facts:
+            if fact.predicate == PROCEDURAL_HABIT_PREDICATE:
+                lines.append(f"- [习得习惯] {fact.content}")
+                continue
             tag = "<hearsay>" if fact.trust_level == TrustLevel.GOSSIP_HEARSAY.value else ""
             end_tag = "</hearsay>" if tag else ""
-            lines.append(f"- [已知事实·{fact.subject}] {tag}{fact.content}{end_tag}")
+            src_id = getattr(fact, "source_character_id", None)
+            src_name = source_name_map.get(src_id) if src_id is not None else None
+            attr_suffix = f"（来源：{src_name}）" if src_name else ""
+            lines.append(f"- [已知事实·{fact.subject}] {tag}{fact.content}{end_tag}{attr_suffix}")
 
         # 2. 2-hop 共同熟人桥梁（仅在同场景有陌生/浅交邻里时发现“朋友的朋友”线索）
         if focus_ids:

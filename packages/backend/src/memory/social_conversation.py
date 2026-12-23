@@ -201,12 +201,31 @@ class SocialConversationService:
         redis = get_redis()
         if redis is None:
             return
-        await redis.hset(SocialConversation.key(conv.id), mapping=conv.to_redis())  # type: ignore[arg-type]
-        await redis.expire(SocialConversation.key(conv.id), _CONV_TTL)
-
         pkey = _pair_key(conv.char_a, conv.char_b)
         idx_a = _char_index_key(conv.char_a)
         idx_b = _char_index_key(conv.char_b)
+        conv_key = SocialConversation.key(conv.id)
+        mapping = conv.to_redis()
+
+        if hasattr(redis, "pipeline"):
+            pipe = redis.pipeline(transaction=False)
+            pipe.hset(conv_key, mapping=mapping)  # type: ignore[arg-type]
+            pipe.expire(conv_key, _CONV_TTL)
+            if conv.status == "ended":
+                pipe.delete(pkey)
+                pipe.srem(idx_a, conv.id)
+                pipe.srem(idx_b, conv.id)
+            else:
+                pipe.set(pkey, conv.id, ex=_CONV_TTL)
+                pipe.sadd(idx_a, conv.id)
+                pipe.expire(idx_a, _CONV_TTL)
+                pipe.sadd(idx_b, conv.id)
+                pipe.expire(idx_b, _CONV_TTL)
+            await pipe.execute()
+            return
+
+        await redis.hset(conv_key, mapping=mapping)  # type: ignore[arg-type]
+        await redis.expire(conv_key, _CONV_TTL)
         if conv.status == "ended":
             await redis.delete(pkey)
             await redis.srem(idx_a, conv.id)

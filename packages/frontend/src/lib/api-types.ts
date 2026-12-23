@@ -39,7 +39,9 @@ export interface Memory {
   source_type: string;
 }
 
-export type Message = components["schemas"]["MessageOut"];
+export type Message = components["schemas"]["MessageOut"] & {
+  memory_cues?: string[] | null;
+};
 
 export type Conversation = components["schemas"]["ConversationOut"];
 

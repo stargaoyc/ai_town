@@ -4,8 +4,6 @@
 - world_events: 差分事件（高频，仅状态变化时写入）
 - world_snapshots: 完整状态快照（低频，每 1000 Tick 存一次）
 - 冷启动：加载最新快照 → 回放之后的增量事件 → 恢复状态
-
-⚠️ world_snapshots 在 0001_init 中创建，v2 曾误删，v3 已恢复保留。
 """
 
 from datetime import datetime

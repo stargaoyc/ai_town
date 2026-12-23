@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import time
 from collections import OrderedDict
@@ -155,15 +156,60 @@ class LLMClient(MediaGenerationMixin):
         """按 JSON Schema 构造最小合法模拟输出，覆盖决策/反思/计划/群聊判定场景。"""
         return build_mock_structured_payload(schema)
 
+    @staticmethod
+    def _redis_embed_key(text: str) -> str:
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:24]
+        return f"llm:embed:{settings.model_embedding}:{settings.embedding_dim}:{digest}"
+
+    async def _read_redis_embed_cache(self, text: str) -> list[float] | None:
+        from src.runtime import get_redis
+
+        redis = get_redis()
+        if redis is None or not hasattr(redis, "get"):
+            return None
+        try:
+            raw = await redis.get(self._redis_embed_key(text))
+            if not raw:
+                return None
+            raw_str = raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)
+            parsed = json.loads(raw_str)
+            if isinstance(parsed, list) and parsed:
+                return self._fit_dim([float(v) for v in parsed])
+        except Exception:
+            return None
+        return None
+
+    async def _write_redis_embed_cache(self, text: str, embedding: list[float]) -> None:
+        from src.runtime import get_redis
+
+        redis = get_redis()
+        if redis is None or not hasattr(redis, "set"):
+            return
+        try:
+            await redis.set(
+                self._redis_embed_key(text),
+                json.dumps(embedding, separators=(",", ":")),
+                ex=86400,
+            )
+        except Exception:
+            pass
+
     @trace_span("llm.embed")
     async def embed(self, text: str) -> list[float]:
-        """生成文本嵌入向量（带进程内 LRU 缓存、多源降级与 embed 独立熔断）。"""
+        """生成文本嵌入向量（进程内 LRU + 跨副本 Redis 共享缓存 + embed 独立熔断）。"""
         if settings.llm_mock_enabled:
             return self._mock_embedding(text)
         cached = self._embed_cache.get(text)
         if cached is not None:
             self._embed_cache.move_to_end(text)
             return cached
+        shared_cached = await self._read_redis_embed_cache(text)
+        if shared_cached is not None:
+            self._embed_cache[text] = shared_cached
+            self._embed_cache.move_to_end(text)
+            while len(self._embed_cache) > self._embed_cache_max:
+                self._embed_cache.popitem(last=False)
+            return shared_cached
         await self._check_cost_control(capability="embed")
         start_perf = time.perf_counter()
         try:
@@ -194,6 +240,7 @@ class LLMClient(MediaGenerationMixin):
             self._embed_cache.move_to_end(text)
             while len(self._embed_cache) > self._embed_cache_max:
                 self._embed_cache.popitem(last=False)
+            await self._write_redis_embed_cache(text, embedding)
             logger.debug("embedding_created", dim=len(embedding), model=used_model)
             return embedding
         except asyncio.CancelledError:

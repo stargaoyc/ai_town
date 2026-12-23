@@ -253,46 +253,6 @@ export function TownMapCanvas({
                   }
                 />
 
-                {visibleChars.map((ch, cIdx) => {
-                  const spread = (cIdx - (visibleChars.length - 1) / 2) * 28;
-                  const isCharSelected = selectedCharId === ch.id;
-                  const moodIcon = ch.mood ? MOOD_EMOJI[ch.mood] : undefined;
-                  return (
-                    <g
-                      key={ch.id}
-                      transform={`translate(${spread}, 46)`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSelectCharacter(scene.id, ch.id);
-                      }}
-                    >
-                      <title>
-                        {ch.name}
-                        {ch.current_action_name ? ` · ${ch.current_action_name}` : ""}
-                      </title>
-                      <circle
-                        r={isCharSelected ? 15 : 12.5}
-                        fill={avatarColor(ch.id)}
-                        stroke={isCharSelected ? "#fde047" : "#ffffff"}
-                        strokeWidth={isCharSelected ? 3 : 2}
-                      />
-                      <text
-                        textAnchor="middle"
-                        dominantBaseline="central"
-                        fontSize="11"
-                        fontWeight="700"
-                        fill="#ffffff"
-                      >
-                        {ch.name.slice(0, 1)}
-                      </text>
-                      {moodIcon && (
-                        <text x="10" y="-10" fontSize="10" textAnchor="middle">
-                          {moodIcon}
-                        </text>
-                      )}
-                    </g>
-                  );
-                })}
                 {extraCount > 0 && (
                   <g transform={`translate(${(visibleChars.length / 2) * 28 + 10}, 46)`}>
                     <circle r="11" fill="#475569" stroke="#ffffff" strokeWidth="1.5" />
@@ -309,6 +269,65 @@ export function TownMapCanvas({
                 )}
               </g>
             );
+          })}
+
+          {/* 全局平滑移动角色层：以 character.id 为稳定 key，场景切换时沿画布平滑滑行而非瞬移 */}
+          {scenes.flatMap((scene, idx) => {
+            const pos = SCENE_LAYOUT[scene.id] ?? {
+              x: 120 + (idx % 4) * 230,
+              y: 120 + Math.floor(idx / 4) * 180,
+              emoji: "📍",
+              accent: "#ff7a94",
+            };
+            const isDimmed = matchedSceneIds !== null && !matchedSceneIds.has(scene.id);
+            const visibleChars = scene.characters.slice(0, 6);
+            return visibleChars.map((ch, cIdx) => {
+              const spread = (cIdx - (visibleChars.length - 1) / 2) * 28;
+              const cx = pos.x + spread;
+              const cy = pos.y + 46;
+              const isCharSelected = selectedCharId === ch.id;
+              const moodIcon = ch.mood ? MOOD_EMOJI[ch.mood] : undefined;
+              return (
+                <g
+                  key={ch.id}
+                  opacity={isDimmed ? 0.3 : 1}
+                  className="cursor-pointer"
+                  style={{
+                    transform: `translate(${cx}px, ${cy}px)`,
+                    transition: "transform 0.8s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.3s ease",
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectCharacter(scene.id, ch.id);
+                  }}
+                >
+                  <title>
+                    {ch.name}
+                    {ch.current_action_name ? ` · ${ch.current_action_name}` : ""}
+                  </title>
+                  <circle
+                    r={isCharSelected ? 15 : 12.5}
+                    fill={avatarColor(ch.id)}
+                    stroke={isCharSelected ? "#fde047" : "#ffffff"}
+                    strokeWidth={isCharSelected ? 3 : 2}
+                  />
+                  <text
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fontSize="11"
+                    fontWeight="700"
+                    fill="#ffffff"
+                  >
+                    {ch.name.slice(0, 1)}
+                  </text>
+                  {moodIcon && (
+                    <text x="10" y="-10" fontSize="10" textAnchor="middle">
+                      {moodIcon}
+                    </text>
+                  )}
+                </g>
+              );
+            });
           })}
         </svg>
       </div>

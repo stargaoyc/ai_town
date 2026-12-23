@@ -1828,3 +1828,815 @@ class TestConsolidatedMigrationsAndShortTxn:
         by_key = dict(hsets)
         assert by_key["world:state"]["tick_id"] == "420"
         assert by_key["world:state:time"]["tick_id"] == "420"
+
+    async def test_world_engine_snapshot_unwraps_dict_weather_and_pipelines_load(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.core.world.engine as world_mod
+
+        pipe_executed = 0
+
+        class _WorldPipe:
+            def __init__(self) -> None:
+                self.keys: list[str] = []
+
+            def hgetall(self, key: str) -> None:
+                self.keys.append(key)
+
+            async def execute(self) -> list[dict[str, str]]:
+                nonlocal pipe_executed
+                pipe_executed += 1
+                return [{"world_time": "2026-12-22T10:00:00+08:00"}, {"weather": "rainy"}, {}, {}, {}]
+
+        class _PipeRedis:
+            def pipeline(self, transaction: bool = False) -> _WorldPipe:
+                del transaction
+                return _WorldPipe()
+
+        saved_snapshots: list[Any] = []
+
+        class _FakeSnapRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def add(self, snap: Any) -> Any:
+                saved_snapshots.append(snap)
+                return snap
+
+        @asynccontextmanager
+        async def _fake_session() -> Any:
+            yield object()
+
+        monkeypatch.setattr(world_mod.db, "session", _fake_session)
+        monkeypatch.setattr(world_mod, "WorldSnapshotRepository", _FakeSnapRepo)
+
+        engine = world_mod.WorldEngine(cast(Redis, _PipeRedis()))
+        engine.tick_id = 1000
+        loaded = await engine._load_world_state()
+        assert pipe_executed == 1
+        assert loaded["weather"] == {"weather": "rainy"}
+
+        # 当 WeatherEvolution 失败使 world_state["weather"] 保持为原始 dict 时，快照须安全解包而非写入整段 repr
+        await engine._save_world_snapshot(loaded)
+        assert len(saved_snapshots) == 1
+        assert saved_snapshots[0].weather == "rainy"
+
+    async def test_group_reply_commits_read_before_llm_and_uses_utility_model(self) -> None:
+        from src.messaging.service import MessageService
+
+        events: list[str] = []
+        used_models: list[str] = []
+
+        class _SpySession:
+            async def commit(self) -> None:
+                events.append("commit")
+
+        class _SpyLLM:
+            async def structured_output(
+                self, prompt: str, schema: dict[str, Any], model: str = "chat"
+            ) -> dict[str, Any]:
+                del prompt, schema
+                events.append("llm")
+                used_models.append(model)
+                return {"should_reply": True, "reason": "relevant"}
+
+        svc = MessageService(
+            session=cast(Any, _SpySession()),
+            llm=cast(Any, _SpyLLM()),
+            prompts=cast(Any, SimpleNamespace(render=lambda *_a, **_k: "judge_prompt")),
+        )
+        svc.character_repo = cast(
+            Any,
+            SimpleNamespace(
+                get_by_id=lambda _cid: _async_val(SimpleNamespace(traits={"personality": ["友善"]}, backstory="背景"))
+            ),
+        )
+        should, reason = await svc.should_reply_in_group(_CHAR_ID, "小雪", "今天图书馆有新书展览", "qq_1")
+        assert should is True
+        assert reason == "llm:relevant"
+        assert used_models == ["utility"]
+        assert events == ["commit", "llm"]
+
+    def test_chat_prompt_puts_shared_rules_before_character_profile(self) -> None:
+        prompts = PromptTemplates()
+        sys_chat = prompts.system_templates.get("chat", "")
+        assert sys_chat.find("[安全底线]") < sys_chat.find("[角色档案]")
+        assert sys_chat.find("[严格约束]") < sys_chat.find("[角色档案]")
+        assert "你是 {name}" not in sys_chat
+
+
+class TestDeepAuditRound3Regressions:
+    async def test_middleware_validate_api_key_async_respects_redis_revocation(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.auth.middleware as mw_mod
+        from src.auth.api_keys import APIKeyManager
+
+        class _SharedRedis:
+            def __init__(self) -> None:
+                self.hashes: dict[str, dict[str, str]] = {}
+
+            async def hset(self, key: str, field: str, value: str) -> int:
+                self.hashes.setdefault(key, {})[field] = value
+                return 1
+
+            async def hget(self, key: str, field: str) -> str | None:
+                return self.hashes.get(key, {}).get(field)
+
+            async def hdel(self, key: str, field: str) -> int:
+                return 1 if self.hashes.get(key, {}).pop(field, None) is not None else 0
+
+        shared_redis = _SharedRedis()
+        mgr_a = APIKeyManager()
+        mgr_b = APIKeyManager()
+        monkeypatch.setattr(mw_mod, "api_key_manager", mgr_a)
+        monkeypatch.setattr("src.runtime.get_redis", lambda: shared_redis)
+
+        key = await mgr_a.generate_key_async("bot-1", role="operator", redis=shared_redis)
+        assert await mw_mod._validate_api_key_async(key) is not None
+
+        # 副本 B 撤销后，副本 A 经中间件异步校验必须拒绝（不得命中过期本地内存缓存）
+        assert await mgr_b.revoke_key_async(key, redis=shared_redis) is True
+        assert await mw_mod._validate_api_key_async(key) is None
+
+    async def test_handle_user_message_excludes_current_turn_from_history(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.messaging.service import MessageService
+
+        prev_id = UUID("01964000-0000-7000-8000-000000000901")
+        curr_id = UUID("01964000-0000-7000-8000-000000000902")
+        captured_history: list[Any] = []
+
+        class _FakeSession:
+            async def commit(self) -> None:
+                pass
+
+        svc = MessageService(
+            session=cast(Any, _FakeSession()),
+            llm=cast(Any, object()),
+            prompts=PromptTemplates(),
+            redis=None,
+        )
+        conv = SimpleNamespace(id=UUID("01964000-0000-7000-8000-000000000900"), user_id="resident", context=None)
+        char = SimpleNamespace(id=_CHAR_ID, name="小艾", traits={"personality": ["温柔"]}, backstory="咖啡店员")
+        state = SimpleNamespace(location="cafe", stamina=80, mood="calm")
+        prev_msg = SimpleNamespace(id=prev_id, sender="character", content="欢迎光临")
+        curr_msg = SimpleNamespace(id=curr_id, sender="user", content="今天有抹茶吗？")
+
+        svc.conversation_repo = cast(
+            Any,
+            SimpleNamespace(
+                get_or_create=lambda **_k: _async_val(conv),
+                touch_last_message=lambda *_a, **_k: _async_val(None),
+            ),
+        )
+        added_calls = 0
+
+        async def _fake_add(**kwargs: Any) -> Any:
+            nonlocal added_calls
+            added_calls += 1
+            if added_calls == 1:
+                return curr_msg
+            return SimpleNamespace(id=UUID("01964000-0000-7000-8000-000000000903"), **kwargs)
+
+        svc.message_repo = cast(
+            Any,
+            SimpleNamespace(
+                add=_fake_add,
+                list_recent=lambda **_k: _async_val([prev_msg, curr_msg]),
+                list_by_conversation=lambda **_k: _async_val([]),
+            ),
+        )
+        svc.character_repo = cast(Any, SimpleNamespace(get_character_with_state=lambda _cid: _async_val((char, state))))
+
+        async def _fake_build_context(**kwargs: Any) -> dict[str, Any]:
+            del kwargs
+            return {}
+
+        async def _fake_generate_reply(**kwargs: Any) -> tuple[str, int, float, str | None]:
+            captured_history.extend(kwargs["history"])
+            return "有的，刚出炉！", 10, 0.0, None
+
+        monkeypatch.setattr(svc, "_build_context", _fake_build_context)
+        monkeypatch.setattr(svc, "_generate_reply", _fake_generate_reply)
+        monkeypatch.setattr(
+            "src.memory.person_memory_service.schedule_debounced_person_memory_update",
+            lambda **_k: None,
+        )
+
+        res = await svc.handle_user_message(_CHAR_ID, "resident", "web", "今天有抹茶吗？")
+        assert res["content"] == "有的，刚出炉！"
+        assert [m.id for m in captured_history] == [prev_id]
+
+    async def test_world_snapshot_unwraps_dict_weather_safely(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import src.core.world.engine as we_mod
+
+        saved_snapshots: list[Any] = []
+
+        class _FakeSnapRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def add(self, snap: Any) -> Any:
+                saved_snapshots.append(snap)
+                return snap
+
+        @asynccontextmanager
+        async def _fake_session() -> Any:
+            yield object()
+
+        monkeypatch.setattr(we_mod, "WorldSnapshotRepository", _FakeSnapRepo)
+        monkeypatch.setattr(we_mod.db, "session", _fake_session)
+
+        engine = we_mod.WorldEngine(cast(Redis, object()))
+        engine.tick_id = 1000
+        await engine._save_world_snapshot(
+            {
+                "world_time": "2026-12-22T12:00:00+08:00",
+                "weather": {"weather": '"rainy"', "temperature": "18"},
+            }
+        )
+        assert len(saved_snapshots) == 1
+        assert saved_snapshots[0].weather == "rainy"
+
+    async def test_list_tool_servers_marks_partially_enabled_namespace_enabled(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.api.tools import list_tool_servers
+        from src.tools.registry import invalidate_enabled_cache
+
+        invalidate_enabled_cache()
+        monkeypatch.setattr(settings, "redundant_readonly_tools_enabled", False, raising=False)
+        monkeypatch.setattr(settings, "media_tools_enabled", False, raising=False)
+        monkeypatch.setattr("src.tools.registry._get_redis", lambda: None)
+
+        res = await list_tool_servers()
+        by_name = {item["name"]: item for item in res["data"]}
+        assert by_name["world"]["enabled"] is True
+        assert by_name["self_info"]["enabled"] is True
+        assert by_name["media"]["enabled"] is False
+        invalidate_enabled_cache()
+
+    async def test_budget_settle_avoids_extra_hgetall_rtt(self) -> None:
+        from src.cost_control.budget_manager import BudgetManager
+
+        class _SpyBudgetRedis:
+            def __init__(self) -> None:
+                self.hgetall_calls = 0
+
+            async def eval(self, *args: Any) -> list[Any]:
+                del args
+                return [0, 0.035]
+
+            async def hgetall(self, key: str) -> dict[str, str]:
+                del key
+                self.hgetall_calls += 1
+                return {}
+
+        redis = _SpyBudgetRedis()
+        mgr = BudgetManager(cast(Redis, redis), daily_budget_usd=10.0)
+        res = await mgr.settle(0.02, 0.015, 300)
+        assert res["cost"] == pytest.approx(0.035)
+        assert redis.hgetall_calls == 0
+
+
+class TestBatch4ArchitectureAndMemoryUpgrades:
+    async def test_unread_notifications_o1_scard_and_sync(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import src.api.notifications as notif_api
+        import src.runtime as rt_mod
+
+        class _SetHashRedis:
+            def __init__(self) -> None:
+                self.hashes: dict[str, dict[str, str]] = {}
+                self.zsets: dict[str, dict[str, float]] = {}
+                self.sets: dict[str, set[str]] = {}
+                self.kv: dict[str, str] = {}
+                self.hmget_calls = 0
+
+            def pipeline(self, transaction: bool = False) -> Any:
+                del transaction
+                ops: list[tuple[str, tuple[Any, ...]]] = []
+                parent = self
+
+                class _P:
+                    def hset(self, *a: Any) -> None:
+                        ops.append(("hset", a))
+
+                    def zadd(self, *a: Any) -> None:
+                        ops.append(("zadd", a))
+
+                    def sadd(self, *a: Any) -> None:
+                        ops.append(("sadd", a))
+
+                    def set(self, *a: Any) -> None:
+                        ops.append(("set", a))
+
+                    def exists(self, *a: Any) -> None:
+                        ops.append(("exists", a))
+
+                    def scard(self, *a: Any) -> None:
+                        ops.append(("scard", a))
+
+                    def delete(self, *a: Any) -> None:
+                        ops.append(("delete", a))
+
+                    async def execute(self) -> list[Any]:
+                        out: list[Any] = []
+                        for name, args in ops:
+                            if name == "hset":
+                                parent.hashes.setdefault(args[0], {})[args[1]] = args[2]
+                                out.append(1)
+                            elif name == "zadd":
+                                parent.zsets.setdefault(args[0], {}).update(args[1])
+                                out.append(1)
+                            elif name == "sadd":
+                                parent.sets.setdefault(args[0], set()).update(args[1:])
+                                out.append(len(args) - 1)
+                            elif name == "set":
+                                parent.kv[args[0]] = args[1]
+                                out.append(True)
+                            elif name == "exists":
+                                out.append(1 if args[0] in parent.kv else 0)
+                            elif name == "scard":
+                                out.append(len(parent.sets.get(args[0], set())))
+                            elif name == "delete":
+                                for k in args:
+                                    parent.sets.pop(k, None)
+                                out.append(1)
+                        return out
+
+                return _P()
+
+            async def zcard(self, key: str) -> int:
+                return len(self.zsets.get(key, {}))
+
+            async def exists(self, key: str) -> int:
+                return 1 if key in self.kv else 0
+
+            async def scard(self, key: str) -> int:
+                return len(self.sets.get(key, set()))
+
+            async def hget(self, key: str, field: str) -> str | None:
+                return self.hashes.get(key, {}).get(field)
+
+            async def hset(self, key: str, field: str, value: str) -> int:
+                self.hashes.setdefault(key, {})[field] = value
+                return 1
+
+            async def srem(self, key: str, *members: str) -> int:
+                s = self.sets.get(key, set())
+                before = len(s)
+                s.difference_update(members)
+                return before - len(s)
+
+            async def hmget(self, key: str, fields: list[str]) -> list[str | None]:
+                del key, fields
+                self.hmget_calls += 1
+                return []
+
+        redis = _SetHashRedis()
+        monkeypatch.setattr(rt_mod, "get_redis", lambda: redis)
+        monkeypatch.setattr(notif_api, "get_redis", lambda: redis)
+
+        n1 = await rt_mod.create_notification("alice", "share", "t1", "c1")
+        await rt_mod.create_notification("alice", "share", "t2", "c2")
+
+        assert await rt_mod.count_unread_notifications(redis, "alice") == 2
+        assert redis.hmget_calls == 0
+
+        await notif_api.mark_notification_read(n1["id"], {"user_id": "alice"})
+        assert await rt_mod.count_unread_notifications(redis, "alice") == 1
+
+    async def test_domain_event_stream_consumer_group_and_dedup(self) -> None:
+        import json
+
+        from src.messaging.event_subscriber import (
+            CHANNEL_ADMIN_COMMAND,
+            DomainEventSubscriber,
+            publish_admin_command,
+        )
+
+        stream_entries: list[tuple[str, dict[str, str]]] = []
+        acked: list[str] = []
+        handled_commands: list[dict[str, Any]] = []
+
+        class _StreamRedis:
+            async def xadd(self, stream: str, fields: dict[str, Any], **kwargs: Any) -> str:
+                del stream, kwargs
+                msg_id = f"1-{len(stream_entries) + 1}"
+                stream_entries.append((msg_id, dict(fields)))
+                return msg_id
+
+            async def publish(self, channel: str, data: str) -> int:
+                del channel, data
+                return 1
+
+            async def xgroup_create(self, *args: Any, **kwargs: Any) -> bool:
+                del args, kwargs
+                return True
+
+            async def xreadgroup(self, **kwargs: Any) -> list[Any]:
+                del kwargs
+                if not stream_entries:
+                    return []
+                batch = list(stream_entries)
+                stream_entries.clear()
+                return [("aitown:domain_events", batch)]
+
+            async def xack(self, stream: str, group: str, *ids: str) -> int:
+                del stream, group
+                acked.extend(ids)
+                return len(ids)
+
+        redis = _StreamRedis()
+        ev_id = await publish_admin_command(redis, {"command": "world.tick", "origin": "remote-api"})
+        assert len(stream_entries) == 1
+
+        sub = DomainEventSubscriber(cast(Redis, redis), handle_shares=False, handle_admin_commands=True)
+
+        async def _fake_admin(payload: dict[str, Any]) -> bool:
+            handled_commands.append(payload)
+            return True
+
+        sub._handle_admin_command = _fake_admin  # type: ignore[method-assign]
+        processed = await sub.consume_stream_once()
+        assert processed == 1
+        assert acked == ["1-1"]
+        assert len(handled_commands) == 1
+
+        dup_raw = json.dumps({"id": ev_id, "payload": {"command": "world.tick", "origin": "remote-api"}})
+        assert await sub.handle_message(CHANNEL_ADMIN_COMMAND, dup_raw) is False
+        assert len(handled_commands) == 1
+
+    async def test_character_fact_trust_precedence_and_procedural_habits(self) -> None:
+        from src.db.models import CharacterFact
+        from src.memory.admission import TrustLevel
+        from src.memory.fact_ledger_service import PROCEDURAL_HABIT_PREDICATE, CharacterFactService
+
+        rows: list[CharacterFact] = []
+        src_char_id = UUID("01964000-0000-7000-8000-000000000950")
+
+        class _FakeSession:
+            def add(self, obj: Any) -> None:
+                if getattr(obj, "id", None) is None:
+                    obj.id = UUID(int=len(rows) + 1)
+                rows.append(obj)
+
+            async def flush(self) -> None:
+                pass
+
+            async def execute(self, stmt: Any) -> Any:
+                sql = str(stmt)
+                if "FROM characters" in sql:
+                    return SimpleNamespace(all=lambda: [(src_char_id, "林汐")])
+                if sql.startswith("UPDATE"):
+                    return SimpleNamespace(rowcount=1)
+                active = [r for r in rows if r.invalidated_at is None]
+                return SimpleNamespace(scalars=lambda: list(reversed(active)), all=lambda: [])
+
+        svc = CharacterFactService(cast(Any, _FakeSession()))
+        observed = await svc.upsert_fact(
+            _CHAR_ID,
+            subject="咖啡店",
+            predicate="营业状态",
+            content="咖啡店今日正常营业",
+            trust_level=TrustLevel.AGENT_OBSERVED.value,
+            source_character_id=src_char_id,
+        )
+        assert observed is not None
+
+        hearsay = await svc.upsert_fact(
+            _CHAR_ID,
+            subject="咖啡店",
+            predicate="营业状态",
+            content="听说咖啡店倒闭了",
+            trust_level=TrustLevel.GOSSIP_HEARSAY.value,
+        )
+        assert hearsay is observed
+        assert len(rows) == 1
+
+        habit = await svc.upsert_fact(
+            _CHAR_ID,
+            subject="小艾·2026-12-22",
+            predicate=PROCEDURAL_HABIT_PREDICATE,
+            content="雨天傍晚咖啡店最安静，适合约林汐画画",
+        )
+        assert habit is not None
+
+        lines = await svc.build_graph_context(_CHAR_ID, limit=6)
+        assert any("[习得习惯]" in ln and "雨天傍晚咖啡店" in ln for ln in lines)
+        assert any("来源：林汐" in ln for ln in lines)
+
+    async def test_llm_embed_uses_cross_replica_redis_cache(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import json
+
+        kv: dict[str, str] = {}
+
+        class _CacheRedis:
+            async def get(self, key: str) -> str | None:
+                return kv.get(key)
+
+            async def set(self, key: str, value: str, ex: int | None = None) -> bool:
+                del ex
+                kv[key] = value
+                return True
+
+        monkeypatch.setattr(settings, "llm_mock_enabled", False, raising=False)
+        monkeypatch.setattr("src.runtime.get_redis", lambda: _CacheRedis())
+
+        client = LLMClient()
+        try:
+            key = client._redis_embed_key("樱花小镇咖啡店")
+            kv[key] = json.dumps([0.25, 0.75])
+            vec = await client.embed("樱花小镇咖啡店")
+            assert vec == [0.25, 0.75]
+        finally:
+            await client.close()
+
+    def test_message_service_extract_memory_cues_filters_relevant_only(self) -> None:
+        from src.messaging.service import MessageService
+
+        context = {
+            "person_memory": "- 用户最喜欢喝冰乌龙茶\n- 用户周末常去爬山",
+            "recent_experiences": "- 下午在咖啡店刚烤好一批抹茶巴斯克蛋糕",
+        }
+        cues = MessageService._extract_memory_cues(
+            context,
+            "你最爱的冰乌龙茶我留了一杯，今天咖啡店还新出炉了抹茶巴斯克蛋糕呢！",
+        )
+        assert len(cues) == 2
+        assert any("冰乌龙茶" in c for c in cues)
+        assert any("抹茶巴斯克" in c for c in cues)
+
+
+class TestArchitectureEvolutionBatch4:
+    async def test_count_unread_notifications_uses_o1_scard_and_backfills_cold_data(self) -> None:
+        import json
+
+        from src.runtime import (
+            count_unread_notifications,
+            notification_index_key,
+            notification_items_key,
+            notification_unread_key,
+            notification_unread_ready_key,
+        )
+
+        user_id = "resident"
+        unread_set: set[str] = set()
+        ready_kv: dict[str, str] = {}
+        zrevrange_calls = 0
+        scard_calls = 0
+
+        items = {
+            "n1": json.dumps({"id": "n1", "read": False, "title": "未读1"}),
+            "n2": json.dumps({"id": "n2", "read": True, "title": "已读"}),
+            "n3": json.dumps({"id": "n3", "read": False, "title": "未读2"}),
+        }
+
+        class _Pipe:
+            def __init__(self) -> None:
+                self._ops: list[tuple[str, tuple[Any, ...]]] = []
+
+            def exists(self, key: str) -> None:
+                self._ops.append(("exists", (key,)))
+
+            def scard(self, key: str) -> None:
+                self._ops.append(("scard", (key,)))
+
+            def delete(self, key: str) -> None:
+                self._ops.append(("delete", (key,)))
+
+            def sadd(self, key: str, *vals: str) -> None:
+                self._ops.append(("sadd", (key, *vals)))
+
+            def set(self, key: str, val: str) -> None:
+                self._ops.append(("set", (key, val)))
+
+            async def execute(self) -> list[Any]:
+                nonlocal scard_calls
+                out: list[Any] = []
+                for op, args in self._ops:
+                    if op == "exists":
+                        out.append(1 if args[0] in ready_kv else 0)
+                    elif op == "scard":
+                        scard_calls += 1
+                        out.append(len(unread_set))
+                    elif op == "delete":
+                        unread_set.clear()
+                        out.append(1)
+                    elif op == "sadd":
+                        unread_set.update(args[1:])
+                        out.append(len(args) - 1)
+                    elif op == "set":
+                        ready_kv[args[0]] = args[1]
+                        out.append(True)
+                return out
+
+        class _NotifRedis:
+            def pipeline(self, transaction: bool = False) -> _Pipe:
+                del transaction
+                return _Pipe()
+
+            async def exists(self, key: str) -> int:
+                return 1 if key in ready_kv else 0
+
+            async def scard(self, key: str) -> int:
+                del key
+                return len(unread_set)
+
+            async def sadd(self, key: str, *vals: str) -> int:
+                del key
+                unread_set.update(vals)
+                return len(vals)
+
+            async def set(self, key: str, val: str) -> bool:
+                ready_kv[key] = val
+                return True
+
+            async def zrevrange(self, key: str, start: int, end: int) -> list[str]:
+                nonlocal zrevrange_calls
+                assert key == notification_index_key(user_id)
+                zrevrange_calls += 1
+                return ["n3", "n2", "n1"][start : end + 1]
+
+            async def hmget(self, key: str, fields: list[str]) -> list[str | None]:
+                assert key == notification_items_key(user_id)
+                return [items.get(f) for f in fields]
+
+        redis = _NotifRedis()
+        # 首次遇到历史冷数据：回填未读 Set 并返回 2
+        assert await count_unread_notifications(redis, user_id) == 2
+        assert zrevrange_calls == 1
+        assert unread_set == {"n1", "n3"}
+        assert notification_unread_ready_key(user_id) in ready_kv
+        assert notification_unread_key(user_id) == "notifications:unread:resident"
+
+        # 后续查询直接走 O(1) SCARD，不再扫描通知列表
+        assert await count_unread_notifications(redis, user_id) == 2
+        assert zrevrange_calls == 1
+        assert scard_calls >= 2
+
+    async def test_domain_event_subscriber_stream_consumer_group_and_dedup(self) -> None:
+        import json
+
+        from src.core.outbox_relay import OUTBOX_STREAM
+        from src.messaging.event_subscriber import CHANNEL_SHARE_CREATED, DomainEventSubscriber
+
+        acked: list[str] = []
+        delivered: list[dict[str, Any]] = []
+        envelope = {
+            "id": "evt-stream-001",
+            "event_type": "share.created",
+            "payload": {
+                "character_id": str(_CHAR_ID),
+                "character_name": "小艾",
+                "content": "咖啡店新品出炉啦",
+                "user_ids": ["resident"],
+                "origin": "remote-worker",
+            },
+        }
+        serialized = json.dumps(envelope, ensure_ascii=False)
+
+        class _StreamRedis:
+            async def xgroup_create(self, stream: str, group: str, id: str = "$", mkstream: bool = True) -> bool:
+                del stream, group, id, mkstream
+                return True
+
+            async def xreadgroup(self, **kwargs: Any) -> list[Any]:
+                del kwargs
+                return [(OUTBOX_STREAM, [("1-0", {"event_type": "share.created", "data": serialized})])]
+
+            async def xack(self, stream: str, group: str, *ids: str) -> int:
+                del stream, group
+                acked.extend(ids)
+                return len(ids)
+
+        sub = DomainEventSubscriber(cast(Redis, _StreamRedis()), handle_shares=True)
+
+        async def _spy_deliver(payload: dict[str, Any]) -> None:
+            delivered.append(payload)
+
+        sub._deliver_remote_share = _spy_deliver  # type: ignore[method-assign]
+
+        count = await sub.consume_stream_once()
+        assert count == 1
+        assert acked == ["1-0"]
+        assert len(delivered) == 1
+
+        # 同一 event_id 再经 Pub/Sub 到达时必须幂等去重，不重复推送
+        dup_consumed = await sub.handle_message(CHANNEL_SHARE_CREATED, serialized)
+        assert dup_consumed is False
+        assert len(delivered) == 1
+
+    async def test_character_fact_trust_guard_attribution_and_procedural_habit(self) -> None:
+        from src.db.models import CharacterFact
+        from src.memory.admission import TrustLevel
+        from src.memory.fact_ledger_service import PROCEDURAL_HABIT_PREDICATE, CharacterFactService
+
+        source_char_id = UUID("01964000-0000-7000-8000-000000000951")
+        stored: list[CharacterFact] = []
+
+        class _FakeFactSession:
+            def add(self, obj: Any) -> None:
+                if getattr(obj, "id", None) is None:
+                    obj.id = UUID(int=len(stored) + 1)
+                stored.append(obj)
+
+            async def flush(self) -> None:
+                pass
+
+            async def execute(self, stmt: Any) -> Any:
+                sql = str(stmt)
+                if "FROM characters" in sql:
+                    return SimpleNamespace(all=lambda: [(source_char_id, "林汐")])
+                if "FROM relations" in sql:
+                    return SimpleNamespace(all=lambda: [])
+                if sql.startswith("UPDATE"):
+                    return SimpleNamespace(rowcount=1)
+                active = [r for r in stored if r.invalidated_at is None]
+                # 按 subject/predicate 过滤已有事实（模拟 upsert_fact 冲突查重）
+                if "character_facts.predicate" in sql:
+                    compiled = stmt.compile()
+                    params = compiled.params
+                    subj = next((v for k, v in params.items() if "subject" in k), None)
+                    pred = next((v for k, v in params.items() if "predicate" in k), None)
+                    matched = [r for r in active if r.subject == subj and r.predicate == pred]
+                    return SimpleNamespace(scalars=lambda: list(reversed(matched)), all=lambda: [])
+                return SimpleNamespace(scalars=lambda: list(reversed(active)), all=lambda: [])
+
+        svc = CharacterFactService(cast(Any, _FakeFactSession()))
+        # 1. 高可信亲眼所见事实写入
+        observed = await svc.upsert_fact(
+            _CHAR_ID,
+            subject="咖啡店",
+            predicate="营业状态",
+            content="咖啡店今天照常营业",
+            trust_level=TrustLevel.AGENT_OBSERVED.value,
+            source_character_id=source_char_id,
+        )
+        assert observed is not None
+        # 2. 低可信谣言不得覆写高可信事实
+        rumor_res = await svc.upsert_fact(
+            _CHAR_ID,
+            subject="咖啡店",
+            predicate="营业状态",
+            content="听说咖啡店倒闭了",
+            trust_level=TrustLevel.GOSSIP_HEARSAY.value,
+        )
+        assert rumor_res is observed
+        assert observed.invalidated_at is None
+        # 3. 写入程序性生活习惯并验证图上下文渲染
+        await svc.upsert_fact(
+            _CHAR_ID,
+            subject="小艾·2026-12-22",
+            predicate=PROCEDURAL_HABIT_PREDICATE,
+            content="雨天傍晚咖啡店靠窗位置安静适合看书",
+        )
+        lines = await svc.build_graph_context(_CHAR_ID, limit=6)
+        assert any("[习得习惯]" in ln and "雨天傍晚" in ln for ln in lines)
+        assert any("（来源：林汐）" in ln for ln in lines)
+
+    async def test_llm_embed_uses_cross_replica_redis_cache(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import json
+
+        kv: dict[str, str] = {}
+
+        class _EmbedCacheRedis:
+            async def get(self, key: str) -> str | None:
+                return kv.get(key)
+
+            async def set(self, key: str, value: str, ex: int | None = None) -> bool:
+                del ex
+                kv[key] = value
+                return True
+
+        monkeypatch.setattr(settings, "llm_mock_enabled", False, raising=False)
+        monkeypatch.setattr("src.runtime.get_redis", lambda: _EmbedCacheRedis())
+
+        client_a = LLMClient()
+        client_b = LLMClient()
+        try:
+            vec = [0.25] * settings.embedding_dim
+            kv[client_a._redis_embed_cache_key("樱花小镇午后")] = json.dumps(vec)
+            # 副本 B 进程内缓存为空，应直接命中 Redis 共享缓存，不触发上游 API
+            got = await client_b.embed("樱花小镇午后")
+            assert len(got) == settings.embedding_dim
+            assert got[0] == pytest.approx(0.25)
+        finally:
+            await client_a.close()
+            await client_b.close()
+
+    def test_extract_memory_cues_filters_relevant_person_and_town_memories(self) -> None:
+        from src.messaging.service import MessageService
+
+        context = {
+            "person_memory": "- 用户非常喜欢喝冰乌龙茶\n- 用户周末常去爬山",
+            "recent_experiences": "- 下午在咖啡店试了新款抹茶巴斯克蛋糕\n- 早上整理了房间",
+        }
+        cues = MessageService._extract_memory_cues(
+            context, "我记得你喜欢冰乌龙茶，今天店里还有刚出炉的抹茶巴斯克蛋糕哦！"
+        )
+        assert len(cues) == 2
+        assert any("乌龙茶" in c for c in cues)
+        assert any("抹茶巴斯克" in c for c in cues)

@@ -18,6 +18,7 @@ from src import runtime
 from src.db.models import (
     Character,
     CharacterDiary,
+    CharacterFact,
     MemoryEpisode,
     Message,
     OutboxEvent,
@@ -100,6 +101,7 @@ async def run_cognition_retention_cycle(session_factory: Any | None = None) -> d
         "archive_episodes": 0,
         "plans": 0,
         "outbox_events": 0,
+        "character_facts": 0,
     }
 
     async with factory() as session:
@@ -181,6 +183,21 @@ async def run_cognition_retention_cycle(session_factory: Any | None = None) -> d
                     OutboxEvent,
                     OutboxEvent.published_at.is_not(None),
                     OutboxEvent.published_at < outbox_cutoff,
+                    batch_size=batch_size,
+                ),
+                batch_size,
+            )
+
+        # 清理已被新事实取代（invalidated_at 非空）且超期的历史语义事实行，防止账本无限膨胀
+        days = _settings.person_memory_entry_retention_days
+        if days > 0:
+            facts_cutoff = now - timedelta(days=days)
+            deleted["character_facts"] = await _delete_in_batches(
+                session,
+                lambda: _pk_batched_delete(
+                    CharacterFact,
+                    CharacterFact.invalidated_at.is_not(None),
+                    CharacterFact.invalidated_at < facts_cutoff,
                     batch_size=batch_size,
                 ),
                 batch_size,
@@ -316,6 +333,7 @@ async def run_memory_retention_cycle(
                 content=f"[归档] {month}：{digest}",
                 importance=3,
                 timestamp=last_ts,
+                event_time=last_ts,
                 source_type="archive",
                 materialized=False,
             )

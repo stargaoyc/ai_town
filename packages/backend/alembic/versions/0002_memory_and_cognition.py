@@ -200,6 +200,7 @@ def upgrade() -> None:
             predicate VARCHAR(60) NOT NULL,
             content TEXT NOT NULL,
             trust_level VARCHAR(24) NOT NULL DEFAULT 'agent_observed',
+            source_character_id UUID REFERENCES characters(id) ON DELETE SET NULL,
             valid_from TIMESTAMPTZ NOT NULL DEFAULT now(),
             invalidated_at TIMESTAMPTZ,
             superseded_by UUID,

@@ -1367,6 +1367,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Runtime Config
+         * @description 获取运行时配置（环境变量默认值 + Redis 覆盖值）。
+         */
+        get: operations["get_runtime_config_api_v1_admin_config_get"];
+        /**
+         * Update Runtime Config
+         * @description 更新运行时配置（写入 Redis 覆盖值，无需重启）。
+         */
+        put: operations["update_runtime_config_api_v1_admin_config_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/config/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Reset Config Item
+         * @description 重置单个配置项为默认值（删除 Redis 覆盖）。
+         */
+        delete: operations["reset_config_item_api_v1_admin_config__key__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/tick": {
         parameters: {
             query?: never;
@@ -1703,68 +1747,6 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/admin/config": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Runtime Config
-         * @description 获取运行时配置（环境变量默认值 + Redis 覆盖值）
-         *
-         *     Returns:
-         *         各配置项的当前值、默认值、类型和说明
-         */
-        get: operations["get_runtime_config_api_v1_admin_config_get"];
-        /**
-         * Update Runtime Config
-         * @description 更新运行时配置（写入 Redis 覆盖值，无需重启）
-         *
-         *     通过 Pydantic 校验后写入 Redis，立即生效。
-         *     无效值或越界值会被拒绝并返回 400。
-         *
-         *     Args:
-         *         updates: {key: value} 配置更新字典
-         *
-         *     Returns:
-         *         更新结果
-         */
-        put: operations["update_runtime_config_api_v1_admin_config_put"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/admin/config/{key}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        /**
-         * Reset Config Item
-         * @description 重置单个配置项为默认值（删除 Redis 覆盖）
-         *
-         *     Args:
-         *         key: 配置项键名
-         *
-         *     Raises:
-         *         400: 未知配置项
-         */
-        delete: operations["reset_config_item_api_v1_admin_config__key__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2379,10 +2361,10 @@ export interface components {
             is_open: boolean;
             /** Crowdedness */
             crowdedness: number;
-            /** Recent Story */
-            recent_story?: string | null;
             /** Characters */
             characters: components["schemas"]["MapCharacterOut"][];
+            /** Recent Story */
+            recent_story?: string | null;
         };
         /** MapWorldSummaryOut */
         MapWorldSummaryOut: {
@@ -2447,6 +2429,8 @@ export interface components {
             created_at: string;
             /** Share Type */
             share_type?: string | null;
+            /** Memory Cues */
+            memory_cues?: string[] | null;
         };
         /** MessageStatsOut */
         MessageStatsOut: {
@@ -2898,6 +2882,8 @@ export interface components {
             cost?: number | null;
             /** Error */
             error?: string | null;
+            /** Memory Cues */
+            memory_cues?: string[] | null;
         };
         /** SendMessageOut */
         SendMessageOut: {
@@ -5176,6 +5162,92 @@ export interface operations {
             };
         };
     };
+    get_runtime_config_api_v1_admin_config_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FlexibleOut"];
+                };
+            };
+        };
+    };
+    update_runtime_config_api_v1_admin_config_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FlexibleOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reset_config_item_api_v1_admin_config__key__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FlexibleOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     force_tick_api_v1_admin_tick_post: {
         parameters: {
             query?: {
@@ -5575,92 +5647,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MetricsDetailOut"];
-                };
-            };
-        };
-    };
-    get_runtime_config_api_v1_admin_config_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["FlexibleOut"];
-                };
-            };
-        };
-    };
-    update_runtime_config_api_v1_admin_config_put: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["FlexibleOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    reset_config_item_api_v1_admin_config__key__delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                key: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["FlexibleOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

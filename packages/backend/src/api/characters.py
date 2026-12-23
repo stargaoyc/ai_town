@@ -702,6 +702,11 @@ async def get_character_messages(
                     if isinstance((extra := getattr(m, "extra_data", None)), dict) and "share_type" in extra
                     else None
                 ),
+                "memory_cues": (
+                    extra["memory_cues"]
+                    if isinstance(extra, dict) and isinstance(extra.get("memory_cues"), list)
+                    else None
+                ),
             }
             for m in all_messages
         ],

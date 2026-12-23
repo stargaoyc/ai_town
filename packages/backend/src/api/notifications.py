@@ -21,6 +21,8 @@ from src.runtime import (
     notification_index_key,
     notification_items_key,
     notification_key,
+    notification_unread_key,
+    notification_unread_ready_key,
 )
 from src.schemas.api_out import (
     NotificationCreatedOut,
@@ -117,6 +119,8 @@ async def mark_notification_read(
         raise HTTPException(404, f"Notification {notif_id} corrupted") from exc
     notif["read"] = True
     await redis.hset(items_key, notif_id, json.dumps(notif, ensure_ascii=False))
+    if hasattr(redis, "srem"):
+        await redis.srem(notification_unread_key(user_id), notif_id)
     return {"success": True, "id": notif_id}
 
 
@@ -147,6 +151,9 @@ async def mark_all_notifications_read(
 
     if updates:
         await redis.hset(items_key, mapping=updates)  # type: ignore[arg-type]
+    await redis.delete(notification_unread_key(user_id))
+    if hasattr(redis, "set"):
+        await redis.set(notification_unread_ready_key(user_id), "1")
     return {"success": True, "updated": updated}
 
 
@@ -165,6 +172,8 @@ async def delete_notification(
     index_key = notification_index_key(user_id)
     removed = await redis.hdel(items_key, notif_id)
     await redis.zrem(index_key, notif_id)
+    if hasattr(redis, "srem"):
+        await redis.srem(notification_unread_key(user_id), notif_id)
     if not removed:
         raise HTTPException(404, f"Notification {notif_id} not found")
     return {"success": True, "id": notif_id}
@@ -179,5 +188,12 @@ async def clear_all_notifications(
     redis = get_redis()
     if redis is None:
         raise HTTPException(503, "Redis not available")
-    await redis.delete(notification_items_key(user_id), notification_index_key(user_id), notification_key(user_id))
+    await redis.delete(
+        notification_items_key(user_id),
+        notification_index_key(user_id),
+        notification_unread_key(user_id),
+        notification_key(user_id),
+    )
+    if hasattr(redis, "set"):
+        await redis.set(notification_unread_ready_key(user_id), "1")
     return {"success": True}

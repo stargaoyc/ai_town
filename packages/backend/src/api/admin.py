@@ -7,9 +7,8 @@
 """
 
 import json
-import types
 from datetime import datetime
-from typing import Annotated, Any, Literal, get_args, get_origin
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 import yaml
@@ -19,25 +18,28 @@ from pydantic import BaseModel
 from sqlalchemy import desc, select, text
 from structlog import get_logger
 
+from src.api.admin_config import (
+    _CONFIG_LABELS as _CONFIG_LABELS,
+)
+from src.api.admin_config import (
+    get_runtime_config as get_runtime_config,
+)
+from src.api.admin_config import (
+    reset_config_item as reset_config_item,
+)
+from src.api.admin_config import (
+    router as _admin_config_router,
+)
+from src.api.admin_config import (
+    update_runtime_config as update_runtime_config,
+)
 from src.api.admin_metrics import (
     collect_emergence_snapshot,
     parse_prometheus_snapshot,
     read_recent_log_entries,
 )
 from src.auth.rbac import require_role
-from src.config import Settings, settings
-from src.config_runtime import (
-    RuntimeConfig,
-)
-from src.config_runtime import (
-    get_runtime_config as _get_runtime_config_singleton,
-)
-from src.config_runtime import (
-    reset_runtime_config as _reset_runtime_config_item,
-)
-from src.config_runtime import (
-    update_runtime_config as _update_runtime_config_items,
-)
+from src.config import settings
 from src.core.world.evolutions.time_evolution import (
     TIME_KEY,
     compute_day_phase,
@@ -73,20 +75,10 @@ from src.schemas.api_out import (
 from src.security.rate_limit_dep import rate_limit
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
+router.include_router(_admin_config_router)
 logger = get_logger(__name__)
 
 # 依赖类型别名（避免 B008：不在函数默认参数中调用 Depends/Body）
-_env_defaults: Settings | None = None
-
-
-def _get_env_defaults() -> Settings:
-    """环境默认值单例（避免每次请求重新解析 .env）。"""
-    global _env_defaults
-    if _env_defaults is None:
-        _env_defaults = Settings()  # type: ignore[call-arg]
-    return _env_defaults
-
-
 AdminOrOperator = Annotated[dict[str, Any], Depends(require_role("admin", "operator"))]
 Admin = Annotated[dict[str, Any], Depends(require_role("admin"))]
 BodyDict = Annotated[dict[str, Any], Body(...)]
@@ -117,17 +109,17 @@ async def force_tick(
             redis = get_redis()
             if redis is None:
                 raise HTTPException(status_code=503, detail="Redis not connected")
-            from src.messaging.event_subscriber import CHANNEL_ADMIN_COMMAND
+            from src.messaging.event_subscriber import publish_admin_command
             from src.runtime import RUNTIME_INSTANCE_ID
 
-            payload = json.dumps(
+            await publish_admin_command(
+                redis,
                 {
                     "command": "character.tick",
                     "character_id": character_id,
                     "origin": RUNTIME_INSTANCE_ID,
-                }
+                },
             )
-            await redis.publish(CHANNEL_ADMIN_COMMAND, payload)
             return {
                 "message": "Character tick command dispatched to worker shards",
                 "dispatched": True,
@@ -180,11 +172,10 @@ async def force_world_tick(user: AdminOrOperator) -> dict[str, Any]:
             redis = get_redis()
             if redis is None:
                 raise HTTPException(status_code=503, detail="Redis not connected")
-            from src.messaging.event_subscriber import CHANNEL_ADMIN_COMMAND
+            from src.messaging.event_subscriber import publish_admin_command
             from src.runtime import RUNTIME_INSTANCE_ID
 
-            payload = json.dumps({"command": "world.tick", "origin": RUNTIME_INSTANCE_ID})
-            await redis.publish(CHANNEL_ADMIN_COMMAND, payload)
+            await publish_admin_command(redis, {"command": "world.tick", "origin": RUNTIME_INSTANCE_ID})
             return {"message": "World tick command dispatched to worker leader", "dispatched": True}
         raise HTTPException(status_code=503, detail="World engine not initialized")
 
@@ -229,14 +220,13 @@ async def reset_world_time(
     world_engine = get_world_engine()
     if world_engine is None:
         if not settings.run_background_workers:
-            from src.messaging.event_subscriber import CHANNEL_ADMIN_COMMAND
+            from src.messaging.event_subscriber import publish_admin_command
             from src.runtime import RUNTIME_INSTANCE_ID
 
-            payload = json.dumps(
+            await publish_admin_command(
+                redis,
                 {"command": "world.reset_time", "new_time": new_time, "origin": RUNTIME_INSTANCE_ID},
-                ensure_ascii=False,
             )
-            await redis.publish(CHANNEL_ADMIN_COMMAND, payload)
             return {"message": "World time reset command dispatched to worker leader", "dispatched": True}
         raise HTTPException(status_code=503, detail="World engine not initialized")
     if not await world_engine._is_still_leader():
@@ -840,131 +830,3 @@ async def get_detailed_metrics(user: AdminOrOperator) -> dict[str, Any]:
     except Exception as e:
         logger.error("detailed_metrics_failed", error=str(e), exc_info=True)
         raise HTTPException(500, "Internal server error") from e
-
-
-# === 运行时配置管理 ===
-#
-# 通过 src.config_runtime 模块统一管理：
-# - Pydantic 校验类型与取值范围
-# - Redis 覆盖值的加载与持久化
-# - 与 settings 对象的同步（向后兼容业务代码）
-#
-# 详见 src/config_runtime.py
-
-
-def _unwrap_optional(annotation: Any) -> Any:
-    """解包 Optional[X] 注解为 X（RuntimeConfig 字段均为 X | None 形式）"""
-    if get_origin(annotation) is types.UnionType:
-        args = [a for a in get_args(annotation) if a is not type(None)]
-        if len(args) == 1:
-            return args[0]
-    return annotation
-
-
-# 配置项中文说明（供前端展示）
-_CONFIG_LABELS = {
-    "share_cooldown_seconds": "分享冷却时间（秒）",
-    "share_daily_limit": "每日分享上限",
-    "share_probability_action": "Action 分享概率",
-    "share_probability_mood": "情绪分享概率",
-    "share_probability_location": "位置变化分享概率",
-    "share_probability_routine": "日常行为分享概率",
-    "memory_llm_scoring_enabled": "LLM 记忆评分",
-    "world_tick_seconds": "世界 Tick 间隔（秒）",
-    "character_tick_seconds": "角色 Tick 间隔（秒）",
-    "character_max_concurrent": "角色并发上限",
-    "llm_daily_budget_usd": "LLM 日预算（美元）",
-    "idle_autopause_minutes": "空闲自动降频阈值（分钟，0=禁用）",
-    "world_clock_mode": "世界时钟模式（accelerated / realtime）",
-    "story_director_enabled": "启用轻量小镇故事导演",
-    "log_level": "日志级别",
-}
-
-
-@router.get("/config", response_model=FlexibleOut)
-async def get_runtime_config(user: AdminOrOperator) -> dict[str, Any]:
-    """获取运行时配置（环境变量默认值 + Redis 覆盖值）
-
-    Returns:
-        各配置项的当前值、默认值、类型和说明
-    """
-    config = _get_runtime_config_singleton()
-    defaults = _get_env_defaults()
-
-    result = []
-    for key, field in RuntimeConfig.model_fields.items():
-        default_val = getattr(defaults, key)
-        override_val = getattr(config, key)
-        # 实际生效值读 settings（load/update 时已把覆盖值同步过去）
-        current_val = getattr(settings, key)
-        base = _unwrap_optional(field.annotation)
-        result.append(
-            {
-                "key": key,
-                "label": _CONFIG_LABELS.get(key, key),
-                "type": ("bool" if base is bool else "int" if base is int else "float" if base is float else "str"),
-                "default": default_val,
-                "current": current_val,
-                "overridden": override_val is not None,
-            }
-        )
-
-    return {"data": result, "total": len(result)}
-
-
-@router.put("/config", response_model=FlexibleOut)
-async def update_runtime_config(
-    updates: BodyDict,
-    user: Admin,
-) -> dict[str, Any]:
-    """更新运行时配置（写入 Redis 覆盖值，无需重启）
-
-    通过 Pydantic 校验后写入 Redis，立即生效。
-    无效值或越界值会被拒绝并返回 400。
-
-    Args:
-        updates: {key: value} 配置更新字典
-
-    Returns:
-        更新结果
-    """
-    redis = get_redis()
-    if not redis:
-        raise HTTPException(500, "Redis not available for config override")
-
-    try:
-        updated = await _update_runtime_config_items(redis, updates)
-    except ValueError as e:
-        raise HTTPException(400, f"配置校验失败: {e}") from e
-
-    data = [{"key": k, "value": v, "label": _CONFIG_LABELS.get(k, k)} for k, v in updated.items()]
-    return {
-        "success": True,
-        "updated": len(data),
-        "data": data,
-    }
-
-
-@router.delete("/config/{key}", response_model=FlexibleOut)
-async def reset_config_item(key: str, user: Admin) -> dict[str, Any]:
-    """重置单个配置项为默认值（删除 Redis 覆盖）
-
-    Args:
-        key: 配置项键名
-
-    Raises:
-        400: 未知配置项
-    """
-    redis = get_redis()
-    if not redis:
-        raise HTTPException(500, "Redis not available")
-
-    if key not in RuntimeConfig.model_fields:
-        raise HTTPException(400, f"Unknown config key: {key}")
-
-    try:
-        default_val = await _reset_runtime_config_item(redis, key)
-    except KeyError as e:
-        raise HTTPException(400, str(e)) from e
-
-    return {"success": True, "key": key, "reset_to": default_val}

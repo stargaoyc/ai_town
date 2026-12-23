@@ -513,6 +513,7 @@ async def ws_chat_endpoint(
                 "tokens": result["tokens"],
                 "cost": result["cost"],
                 "error": result.get("error"),
+                "memory_cues": result.get("memory_cues") or None,
             }
             try:
                 await asyncio.wait_for(websocket.send_json(reply_payload), timeout=_WS_SEND_TIMEOUT_SECONDS)
@@ -566,11 +567,19 @@ _WS_SEND_TIMEOUT_SECONDS = 10.0
 
 
 async def _dashboard_snapshot(redis: Any, user_id: str) -> dict[str, Any]:
-    """采集一帧仪表盘数据（世界状态 + 通知未读数 + 场景分布签名）。"""
+    """采集一帧仪表盘数据（世界状态 + O(1) 通知未读数 + 场景分布签名）。"""
     from src.modules.town.loader import SceneLoader
-    from src.runtime import fetch_notifications
+    from src.runtime import count_unread_notifications
 
-    state = await redis.hgetall("world:state")
+    if hasattr(redis, "pipeline"):
+        pipe = redis.pipeline(transaction=False)
+        pipe.hgetall("world:state")
+        pipe.hgetall(SceneLoader.VISITORS_KEY)
+        state, visitors_raw = await pipe.execute()
+    else:
+        state = await redis.hgetall("world:state")
+        visitors_raw = await redis.hgetall(SceneLoader.VISITORS_KEY)
+    state = state or {}
     tick_id = int(state["tick_id"]) if state.get("tick_id") else 0
     world_time_raw = str(state.get("world_time", ""))
     try:
@@ -580,15 +589,13 @@ async def _dashboard_snapshot(redis: Any, user_id: str) -> dict[str, Any]:
     except (json.JSONDecodeError, TypeError):
         world_time = world_time_raw
 
-    visitors_raw = await redis.hgetall(SceneLoader.VISITORS_KEY)
     scene_counts = {
         (k.decode("utf-8") if isinstance(k, bytes) else str(k)): int(v)
         for k, v in (visitors_raw or {}).items()
         if str(v).lstrip("-").isdigit()
     }
 
-    notifications = await fetch_notifications(redis, user_id, limit=200)
-    unread = sum(1 for n in notifications if not n.get("read"))
+    unread = await count_unread_notifications(redis, user_id)
 
     temp_raw = state.get("temperature")
     temperature: int | None = None
@@ -690,7 +697,7 @@ async def ws_dashboard_endpoint(
     for task in pending:
         try:
             await task
-        except (WebSocketDisconnect, asyncio.CancelledError):
+        except (WebSocketDisconnect, asyncio.CancelledError, Exception):
             pass
 
     if recv_task in done and not recv_task.cancelled():

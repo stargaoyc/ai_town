@@ -88,6 +88,7 @@ class MessageOut(BaseModel):
     cost: float | None = None
     created_at: str
     share_type: str | None = None
+    memory_cues: list[str] | None = None
 
 
 class MessagesListOut(BaseModel):
@@ -122,6 +123,7 @@ class SendMessageDataOut(BaseModel):
     tokens: int | None = None
     cost: float | None = None
     error: str | None = None
+    memory_cues: list[str] | None = None
 
 
 class SendMessageOut(BaseModel):
@@ -223,7 +225,6 @@ class MapSceneOut(BaseModel):
     workday_only: bool
     is_open: bool
     crowdedness: float
-    recent_story: str | None = None
     characters: list[MapCharacterOut]
     recent_story: str | None = None
 

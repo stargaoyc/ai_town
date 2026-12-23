@@ -3,18 +3,12 @@
 存储角色的所有经历片段，是记忆系统的核心数据。
 向量字段用于语义检索，importance + timestamp 用于混合排序。
 
-⚠️ 性能优化（0002_optimize 迁移）：
-- 表已改为按 character_id HASH 分区（16 分区，HASH 分区数固定，扩容需全表重分布）
-- HNSW 索引在父表创建，PostgreSQL 自动传播到所有子分区（含未来新增）
-- 查询 WHERE character_id = :cid 时分区裁剪，避免全局扫描
-- materialized 标志区分原始日志与向量化记忆
-- embedding 异步批量生成，不阻塞 Tick 循环
-- character_id 外键引用 characters(id) ON DELETE CASCADE
-  PostgreSQL 11+ 支持分区表引用非分区表，角色删除时记忆自动级联清理
-
-⚠️ autovacuum 调优（0018 迁移）：本表是保留周期的删除热点，
-各 HASH 子分区 vacuum/analyze scale factor 收紧为 0.05/0.02（父表不承载
-reloption）；不设 fillfactor——追加写为主，无原地 UPDATE 热点。
+性能与存储设计：
+- 按 character_id HASH 分区（16 分区），查询携带 character_id 时触发分区裁剪
+- HNSW 索引在父表创建，PostgreSQL 自动传播到所有子分区
+- materialized 标志区分原始日志与向量化记忆，embedding 由后台 Worker 异步批量生成
+- character_id 外键引用 characters(id) ON DELETE CASCADE，角色删除时记忆自动级联清理
+- 各 HASH 子分区收紧 autovacuum scale factor 为 0.05/0.02（追加写为主，不设 fillfactor）
 """
 
 from datetime import datetime

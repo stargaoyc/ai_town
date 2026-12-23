@@ -192,6 +192,7 @@ class SleepConsolidationService:
 
         digest = str(parsed.get("digest") or "").strip()[:240]
         partner_note = str(parsed.get("partner_note") or "").strip()[:120]
+        habit_rule = str(parsed.get("habit_rule") or "").strip()[:80]
         if not digest:
             await self._release_daily_slot(character_id, world_date)
             return {"consolidated": False, "reason": "empty_digest"}
@@ -225,9 +226,26 @@ class SleepConsolidationService:
                                 subject=top_partner_name,
                                 predicate="关系印象",
                                 content=partner_note,
+                                source_character_id=top_partner_id,
                             )
                         except Exception as fact_exc:
                             logger.debug("sleep_fact_upsert_skipped", error=str(fact_exc))
+                if habit_rule:
+                    try:
+                        from src.memory.fact_ledger_service import (
+                            PROCEDURAL_HABIT_PREDICATE,
+                            CharacterFactService,
+                        )
+
+                        await CharacterFactService(session).upsert_fact(
+                            character_id,
+                            subject=f"{character_name}·{world_date}",
+                            predicate=PROCEDURAL_HABIT_PREDICATE,
+                            content=habit_rule,
+                            trust_level=TrustLevel.AGENT_OBSERVED.value,
+                        )
+                    except Exception as habit_exc:
+                        logger.debug("sleep_habit_upsert_skipped", error=str(habit_exc))
         except Exception:
             await self._release_daily_slot(character_id, world_date)
             raise
@@ -237,12 +255,14 @@ class SleepConsolidationService:
             character_id=str(character_id),
             world_date=world_date,
             updated_partner_note=bool(top_partner_id and partner_note),
+            learned_habit=bool(habit_rule),
         )
         return {
             "consolidated": True,
             "digest": digest,
             "partner_id": str(top_partner_id) if top_partner_id else None,
             "partner_note": partner_note or None,
+            "habit_rule": habit_rule or None,
         }
 
     async def consolidate_sleeping_characters(

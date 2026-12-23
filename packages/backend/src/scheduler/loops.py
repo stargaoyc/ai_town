@@ -429,8 +429,17 @@ async def redis_health_loop() -> None:
                 continue
             REDIS_CONNECTED.set(1)
 
-            for stream in (STREAM, DLQ_STREAM, OUTBOX_STREAM):
-                REDIS_STREAM_MESSAGES.labels(stream=stream).set(await redis.xlen(stream))
+            streams = (STREAM, DLQ_STREAM, OUTBOX_STREAM)
+            if hasattr(redis, "pipeline"):
+                pipe = redis.pipeline(transaction=False)
+                for stream in streams:
+                    pipe.xlen(stream)
+                lengths = await pipe.execute()
+                for stream, length in zip(streams, lengths, strict=True):
+                    REDIS_STREAM_MESSAGES.labels(stream=stream).set(int(length or 0))
+            else:
+                for stream in streams:
+                    REDIS_STREAM_MESSAGES.labels(stream=stream).set(await redis.xlen(stream))
         except asyncio.CancelledError:
             logger.info("redis_health_loop_cancelled")
             raise

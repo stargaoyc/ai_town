@@ -16,10 +16,7 @@ import pytest
 from pytest import MonkeyPatch
 
 from src.observability import langfuse_integration, langfuse_tracing
-from src.observability.langfuse_integration import (
-    get_langfuse,
-    record_llm_trace,
-)
+from src.observability.langfuse_integration import get_langfuse
 from src.observability.langfuse_tracing import (
     bind_chat_context,
     trace_llm_call,
@@ -30,9 +27,12 @@ from src.observability.langfuse_tracing import (
 def reset_langfuse_client() -> Iterator[None]:
     """每个测试前后重置全局 langfuse 客户端，避免测试间状态泄漏"""
     old = langfuse_integration._langfuse_client
+    old_warned = langfuse_integration._langfuse_unconfigured_warned
     langfuse_integration._langfuse_client = None
+    langfuse_integration._langfuse_unconfigured_warned = False
     yield
     langfuse_integration._langfuse_client = old
+    langfuse_integration._langfuse_unconfigured_warned = old_warned
 
 
 @pytest.fixture
@@ -95,131 +95,6 @@ def test_get_langfuse_returns_cached_client() -> None:
         client = get_langfuse()
         assert client is mock_client
         mock_setup.assert_not_called()
-
-
-# ---------------------------------------------------------------------------
-# record_llm_trace
-# ---------------------------------------------------------------------------
-
-
-def test_record_llm_trace_no_error_when_uninitialized(unconfigured_langfuse: None) -> None:
-    """Langfuse 未初始化时不报错（优雅降级）"""
-    assert get_langfuse() is None
-    # 不应抛出异常
-    record_llm_trace(
-        prompt="test prompt",
-        response="test response",
-        model="gpt-4o-mini",
-        tokens=100,
-        cost=0.001,
-        duration=1.5,
-    )
-
-
-def test_record_llm_trace_with_error_param_when_uninitialized(unconfigured_langfuse: None) -> None:
-    """未初始化时即使传入 error 参数也不报错"""
-    assert get_langfuse() is None
-    record_llm_trace(
-        prompt="test",
-        response="",
-        model="gpt-4o-mini",
-        tokens=0,
-        cost=0.0,
-        duration=1.0,
-        error="ValueError: something",
-    )
-
-
-def test_record_llm_trace_calls_client_with_correct_params() -> None:
-    """传入参数正确调用 Langfuse 客户端"""
-    mock_client = MagicMock()
-    mock_trace = MagicMock()
-    mock_client.trace.return_value = mock_trace
-    langfuse_integration._langfuse_client = mock_client
-
-    record_llm_trace(
-        prompt="test prompt",
-        response="test response",
-        model="gpt-4o-mini",
-        tokens=100,
-        cost=0.001,
-        duration=1.5,
-    )
-
-    mock_client.trace.assert_called_once_with(name="llm_call")
-    mock_trace.generation.assert_called_once()
-    call_kwargs = mock_trace.generation.call_args.kwargs
-    assert call_kwargs["name"] == "llm_call"
-    assert call_kwargs["model"] == "gpt-4o-mini"
-    assert call_kwargs["input"] == "test prompt"
-    assert call_kwargs["output"] == "test response"
-    assert call_kwargs["usage"] is None
-    assert call_kwargs["metadata"]["cost_usd"] == 0.001
-    assert call_kwargs["metadata"]["duration_seconds"] == 1.5
-
-
-def test_record_llm_trace_with_error_records_error_level() -> None:
-    """error 参数非 None 时使用 ERROR level 记录"""
-    mock_client = MagicMock()
-    mock_trace = MagicMock()
-    mock_client.trace.return_value = mock_trace
-    langfuse_integration._langfuse_client = mock_client
-
-    record_llm_trace(
-        prompt="test",
-        response="",
-        model="gpt-4o-mini",
-        tokens=0,
-        cost=0.0,
-        duration=1.0,
-        error="ValueError: something went wrong",
-    )
-
-    mock_trace.generation.assert_called_once()
-    call_kwargs = mock_trace.generation.call_args.kwargs
-    assert call_kwargs["level"] == "ERROR"
-    assert call_kwargs["output"] is None
-    assert call_kwargs["status_message"] == "ValueError: something went wrong"
-    assert call_kwargs["metadata"]["error"] == "ValueError: something went wrong"
-
-
-def test_record_llm_trace_truncates_long_prompt() -> None:
-    """超长 prompt 被截断"""
-    mock_client = MagicMock()
-    mock_trace = MagicMock()
-    mock_client.trace.return_value = mock_trace
-    langfuse_integration._langfuse_client = mock_client
-
-    long_prompt = "x" * 3000  # 超过 _MAX_TEXT_LENGTH (2000)
-    record_llm_trace(
-        prompt=long_prompt,
-        response="resp",
-        model="m",
-        tokens=1,
-        cost=0.0,
-        duration=0.1,
-    )
-
-    call_kwargs = mock_trace.generation.call_args.kwargs
-    assert len(call_kwargs["input"]) <= 2000 + len("...[truncated]")
-    assert call_kwargs["input"].endswith("...[truncated]")
-
-
-def test_record_llm_trace_client_exception_swallowed() -> None:
-    """客户端抛异常时被捕获，不影响调用方（不抛异常）"""
-    mock_client = MagicMock()
-    mock_client.trace.side_effect = RuntimeError("langfuse down")
-    langfuse_integration._langfuse_client = mock_client
-
-    # 不应抛出异常
-    record_llm_trace(
-        prompt="test",
-        response="resp",
-        model="m",
-        tokens=1,
-        cost=0.0,
-        duration=0.1,
-    )
 
 
 def _patch_tracing_client(monkeypatch: MonkeyPatch) -> MagicMock:

@@ -426,7 +426,7 @@ class BudgetManager:
         gkey = self._key_for_date(day)
         sbudget = self._scope_budget(scope) if scope else 0.0
         skey = self._scope_key(scope, identifier or "", date_str=day) if (scope and sbudget > 0) else gkey
-        await self.redis.eval(
+        res = await self.redis.eval(
             _LUA_SETTLE,
             2,
             gkey,
@@ -437,7 +437,8 @@ class BudgetManager:
             str(float(sbudget)),
             _KEY_TTL_SECONDS,
         )
-        return await self.get_today_usage()
+        settled_cost = float(res[1]) if isinstance(res, (list, tuple)) and len(res) > 1 else float(actual_cost)
+        return {"cost": settled_cost, "tokens": int(tokens)}
 
     async def release(
         self,

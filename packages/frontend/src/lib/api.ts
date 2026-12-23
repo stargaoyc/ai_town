@@ -1,24 +1,17 @@
+import { adminApi } from "./api-admin";
+import { BASE_URL, getApiKey, getToken, request } from "./api-client";
 import type {
   Action,
   ActionEntry,
-  AdminStatus,
   AppNotification,
   Character,
   CharacterCommitmentEntry,
   CharacterState,
-  Conversation,
-  DetailedMetrics,
   DiaryEntry,
   GiftDropResult,
-  LogEntry,
-  McpServerEntry,
-  McpToolEntry,
   Memory,
   Message,
-  MessageStats,
-  ModuleEntry,
   NearbyCharacterEntry,
-  OnebotMessageEntry,
   PersonMemoryEntry,
   PersonMemoryFactEntry,
   PlanEntry,
@@ -27,60 +20,20 @@ import type {
   RelationEntry,
   Scene,
   SharePreferences,
+  StateHistoryEntry,
   TownBulletinEntry,
   TownDigestData,
   TownMapData,
   TownReplayData,
-  ShareEntry,
-  SnapshotEntry,
-  StateHistoryEntry,
-  VectorSearchResult,
   VoiceStatus,
   WorldEventEntry,
   WorldState,
 } from "./api-types";
 
-const BASE_URL = "/api/v1";
-
-function getToken(): string | null {
-  return localStorage.getItem("token");
-}
-
-function getApiKey(): string | null {
-  return localStorage.getItem("api_key");
-}
-
-export async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    ...(options?.headers as Record<string, string>),
-  };
-  const token = getToken();
-  if (token) headers["Authorization"] = `Bearer ${token}`;
-  const apiKey = getApiKey();
-  if (apiKey) headers["X-API-Key"] = apiKey;
-
-  const res = await fetch(`${BASE_URL}${path}`, { ...options, headers });
-  if (!res.ok) {
-    // 401 未认证：清除 token 并跳转登录页
-    if (res.status === 401) {
-      localStorage.removeItem("token");
-      localStorage.removeItem("user_id");
-      localStorage.removeItem("user_role");
-      if (window.location.pathname !== "/login") {
-        // api.ts 位于 React 之外，无法用 router 导航；location.replace 避免
-        // 回退键回到已失效的会话页
-        window.location.replace("/login");
-      }
-      throw new Error("未认证，请重新登录");
-    }
-    const error = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(error.detail || `HTTP ${res.status}`);
-  }
-  return res.json();
-}
+export { request } from "./api-client";
 
 export const api = {
+  ...adminApi,
   getAuthMe: () => request<{ user_id: string; role: string; auth_method: string }>("/auth/me"),
 
   getHealth: () =>
@@ -119,6 +72,7 @@ export const api = {
         tokens: number | null;
         cost: number | null;
         error: string | null;
+        memory_cues?: string[] | null;
       };
     }>("/messages/send", {
       method: "POST",
@@ -130,10 +84,6 @@ export const api = {
     }),
   getHistory: (characterId: string, limit = 20) =>
     request<{ data: Message[] }>(`/characters/${characterId}/messages?limit=${limit}`),
-  getConversations: () => request<{ data: Conversation[] }>("/conversations"),
-
-  forceTick: () => request("/admin/tick", { method: "POST" }),
-  getAdminStatus: () => request<AdminStatus>("/admin/status"),
 
   getScenes: () => request<{ data: Scene[] }>("/town/scenes"),
   getScene: (id: string) => request<Scene>(`/town/scenes/${id}`),
@@ -163,26 +113,7 @@ export const api = {
       method: "POST",
     }),
 
-  // ===== 扩展 API（新功能） =====
-
-  // 角色导入
-  importCharacter: (yaml: string) =>
-    request("/admin/characters/import", {
-      method: "POST",
-      body: JSON.stringify({ yaml }),
-    }),
-  importCharacterBatch: (yaml: string) =>
-    request("/admin/characters/import-batch", {
-      method: "POST",
-      body: JSON.stringify({ yaml }),
-    }),
-
-  // 角色删除
-  deleteCharacter: (characterId: string) =>
-    request<{ success: boolean; message: string; character_id: string }>(
-      `/admin/characters/${characterId}`,
-      { method: "DELETE" },
-    ),
+  // ===== 角色成长档案与事件查询 =====
 
   // 角色状态历史
   getCharacterStateHistory: (id: string, limit = 50) =>
@@ -232,118 +163,6 @@ export const api = {
     request<{ data: NearbyCharacterEntry[]; total: number; location: string | null }>(
       `/characters/${characterId}/nearby`,
     ),
-
-  // QQ 消息监控
-  getOnebotMessages: (limit = 50) =>
-    request<{ data: OnebotMessageEntry[]; total: number }>(`/admin/onebot/messages?limit=${limit}`),
-
-  // 主动分享历史
-  getProactiveShares: (limit = 50) =>
-    request<{ data: ShareEntry[]; total: number }>(`/admin/proactive-shares?limit=${limit}`),
-
-  // 向量检索测试（characterId 为 null 时执行跨角色全局检索）
-  vectorSearch: (characterId: string | null, query: string, topK = 10) => {
-    const scopeParam = characterId ? `character_id=${characterId}&` : "";
-    return request<{ data: VectorSearchResult[]; total: number; query: string }>(
-      `/admin/vector-search?${scopeParam}query=${encodeURIComponent(query)}&top_k=${topK}`,
-      { method: "POST" },
-    );
-  },
-
-  // 世界快照
-  getWorldSnapshots: (limit = 20) =>
-    request<{ data: SnapshotEntry[]; total: number }>(`/admin/world/snapshots?limit=${limit}`),
-
-  // 消息统计
-  getMessageStats: (params?: { character_id?: string; start_date?: string; end_date?: string }) => {
-    const search = new URLSearchParams();
-    if (params?.character_id !== undefined && params.character_id !== "") {
-      search.set("character_id", params.character_id);
-    }
-    if (params?.start_date !== undefined && params.start_date !== "") {
-      search.set("start_date", params.start_date);
-    }
-    if (params?.end_date !== undefined && params.end_date !== "") {
-      search.set("end_date", params.end_date);
-    }
-    const qs = search.toString() ? `?${search.toString()}` : "";
-    return request<MessageStats>(`/messages/stats${qs}`);
-  },
-
-  // 模块列表
-  getModules: () => request<{ data: ModuleEntry[]; total: number }>("/modules"),
-
-  // 工具命名空间
-  getMcpServers: () => request<{ data: McpServerEntry[] }>("/tools/servers"),
-  getMcpTools: () => request<{ data: McpToolEntry[] }>("/tools/tools"),
-  getMcpServersHealth: () =>
-    request<{
-      data: Array<{
-        name: string;
-        endpoint: string;
-        status: "online" | "offline";
-        latency_ms: number;
-        http_status: number | null;
-      }>;
-      total: number;
-      online: number;
-      offline: number;
-    }>("/tools/servers/health"),
-  invokeMcpTool: (toolName: string, serverName: string, args: Record<string, unknown>) =>
-    request<{
-      success: boolean;
-      status_code?: number;
-      result?: unknown;
-      error?: string;
-      endpoint: string;
-    }>(`/tools/tools/${toolName}/invoke?server_name=${serverName}`, {
-      method: "POST",
-      body: JSON.stringify(args),
-    }),
-  toggleMcpServer: (serverName: string, enabled: boolean) =>
-    request<{
-      success: boolean;
-      server: string;
-      enabled: boolean;
-    }>(`/tools/servers/${serverName}/enabled`, {
-      method: "PUT",
-      body: JSON.stringify({ enabled }),
-    }),
-
-  // 系统日志
-  getLogs: (lines = 100, level?: string) => {
-    const qs = new URLSearchParams({
-      lines: String(lines),
-      ...(level ? { level } : {}),
-    }).toString();
-    return request<{ data: LogEntry[]; total: number; source: string }>(`/admin/logs?${qs}`);
-  },
-
-  // 详细指标
-  getDetailedMetrics: () => request<{ data: DetailedMetrics }>("/admin/metrics-detail"),
-
-  // 运行时配置
-  getConfig: () =>
-    request<{
-      data: Array<{
-        key: string;
-        label: string;
-        type: string;
-        default: unknown;
-        current: unknown;
-        overridden: boolean;
-      }>;
-      total: number;
-    }>("/admin/config"),
-  updateConfig: (updates: Record<string, unknown>) =>
-    request<{ success: boolean; updated: number; data: unknown[] }>("/admin/config", {
-      method: "PUT",
-      body: JSON.stringify(updates),
-    }),
-  resetConfig: (key: string) =>
-    request<{ success: boolean; key: string; reset_to: unknown }>(`/admin/config/${key}`, {
-      method: "DELETE",
-    }),
 
   // 通知中心
   getNotifications: (limit = 50, unreadOnly = false) => {
@@ -398,11 +217,6 @@ export const api = {
       `/characters/${characterId}/diaries${qs ? "?" + qs : ""}`,
     );
   },
-  generateDiary: (characterId: string, period: string, characterName = "") =>
-    request<{ data: DiaryEntry }>(
-      `/characters/${characterId}/diaries/generate?period=${period}&character_name=${encodeURIComponent(characterName)}`,
-      { method: "POST" },
-    ),
 
   // ===== 角色对用户的记忆 =====
   getPersonMemory: (characterId: string, userId: string) =>

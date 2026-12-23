@@ -289,6 +289,16 @@ def notification_index_key(user_id: str) -> str:
     return f"notifications:index:{user_id}"
 
 
+def notification_unread_key(user_id: str) -> str:
+    """未读通知 ID 集合键（O(1) SCARD 查询未读数）。"""
+    return f"notifications:unread:{user_id}"
+
+
+def notification_unread_ready_key(user_id: str) -> str:
+    """未读索引初始化标记键（区分「0 未读」与「历史冷数据未回填」）。"""
+    return f"notifications:unread_ready:{user_id}"
+
+
 _MAX_NOTIFICATIONS_PER_USER = 200
 
 
@@ -320,11 +330,15 @@ async def create_notification(
     }
     items_key = notification_items_key(user_id)
     index_key = notification_index_key(user_id)
+    unread_key = notification_unread_key(user_id)
+    ready_key = notification_unread_ready_key(user_id)
     now_ts = time.time()
 
     pipe = redis.pipeline(transaction=False)
     pipe.hset(items_key, notif_id, json.dumps(notif, ensure_ascii=False))
     pipe.zadd(index_key, {notif_id: now_ts})
+    pipe.sadd(unread_key, notif_id)
+    pipe.set(ready_key, "1")
     await pipe.execute()
 
     # 超出容量上限时按时间从最旧开始裁剪
@@ -336,9 +350,53 @@ async def create_notification(
             trim_pipe = redis.pipeline(transaction=False)
             trim_pipe.zrem(index_key, *stale_ids)
             trim_pipe.hdel(items_key, *stale_ids)
+            trim_pipe.srem(unread_key, *stale_ids)
             await trim_pipe.execute()
 
     return notif
+
+
+async def count_unread_notifications(redis: Any, user_id: str) -> int:
+    """O(1) 读取用户未读通知数（SCARD），首次遇到历史未索引数据时自动单次回填。"""
+    if redis is None:
+        return 0
+    unread_key = notification_unread_key(user_id)
+    ready_key = notification_unread_ready_key(user_id)
+
+    if hasattr(redis, "scard") and hasattr(redis, "exists"):
+        try:
+            if hasattr(redis, "pipeline"):
+                pipe = redis.pipeline(transaction=False)
+                pipe.exists(ready_key)
+                pipe.scard(unread_key)
+                is_ready, unread_cnt = await pipe.execute()
+            else:
+                is_ready = await redis.exists(ready_key)
+                unread_cnt = await redis.scard(unread_key)
+            if is_ready:
+                return int(unread_cnt or 0)
+        except Exception:
+            pass
+
+    # 冷数据回填或轻量测试替身降级路径
+    notifications = await fetch_notifications(redis, user_id, limit=_MAX_NOTIFICATIONS_PER_USER)
+    unread_ids = [str(n["id"]) for n in notifications if not n.get("read") and n.get("id")]
+    if hasattr(redis, "sadd") and hasattr(redis, "set"):
+        try:
+            if hasattr(redis, "pipeline"):
+                pipe = redis.pipeline(transaction=False)
+                pipe.delete(unread_key)
+                if unread_ids:
+                    pipe.sadd(unread_key, *unread_ids)
+                pipe.set(ready_key, "1")
+                await pipe.execute()
+            else:
+                if unread_ids:
+                    await redis.sadd(unread_key, *unread_ids)
+                await redis.set(ready_key, "1")
+        except Exception:
+            pass
+    return len(unread_ids)
 
 
 async def fetch_notifications(

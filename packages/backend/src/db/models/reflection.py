@@ -2,8 +2,7 @@
 
 由反思系统定期从记忆片段中提炼生成，影响角色长期行为。
 
-⚠️ related_episodes 字段已在 0002_optimize v5 迁移中删除，
-   关联记忆通过 reflection_sources 中间表管理（复合外键保证参照完整性）。
+关联记忆统一通过 reflection_sources 中间表管理（复合外键保证参照完整性）。
 """
 
 from datetime import datetime

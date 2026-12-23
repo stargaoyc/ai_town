@@ -107,10 +107,13 @@ def _validate_api_key(key: str) -> dict[str, Any] | None:
 
 
 async def _validate_api_key_async(key: str) -> dict[str, Any] | None:
-    """异步校验 API Key（静态配置 + 本地内存 + Redis 多副本共享 Key）。"""
-    local = _validate_api_key(key)
-    if local is not None:
-        return local
+    """异步校验 API Key（静态配置优先，动态 Key 统一经 validate_key_async 以 Redis 为撤销真相源）。"""
+    if settings.api_key and secrets.compare_digest(key, settings.api_key):
+        return {
+            "user_id": "static",
+            "role": settings.api_key_role,
+            "created_at": None,
+        }
     return await api_key_manager.validate_key_async(key)
 
 

@@ -501,12 +501,21 @@ class WorldEngine:
             - resources: 资源演化器状态
             - events: 事件演化器状态
         """
-        # 读取各演化器的状态
-        time_state = await self.redis.hgetall("world:state:time")
-        weather_state = await self.redis.hgetall("world:state:weather")
-        scenes_state = await self.redis.hgetall("world:state:scenes")
-        resources_state = await self.redis.hgetall("world:state:resources")
-        events_state = await self.redis.hgetall("world:state:events")
+        # 批量读取 5 个演化器状态（单次 pipeline RTT 替代 5 次串行往返；兼容无 pipeline 测试替身）
+        if hasattr(self.redis, "pipeline"):
+            pipe = self.redis.pipeline(transaction=False)
+            pipe.hgetall("world:state:time")
+            pipe.hgetall("world:state:weather")
+            pipe.hgetall("world:state:scenes")
+            pipe.hgetall("world:state:resources")
+            pipe.hgetall("world:state:events")
+            time_state, weather_state, scenes_state, resources_state, events_state = await pipe.execute()
+        else:
+            time_state = await self.redis.hgetall("world:state:time")
+            weather_state = await self.redis.hgetall("world:state:weather")
+            scenes_state = await self.redis.hgetall("world:state:scenes")
+            resources_state = await self.redis.hgetall("world:state:resources")
+            events_state = await self.redis.hgetall("world:state:events")
 
         # 合并为完整的世界状态
         world_state: dict[str, Any] = {
@@ -634,8 +643,12 @@ class WorldEngine:
         """
         try:
             time_state = world_state.get("time", {})
-            # weather 字段已为字符串（扁平结构）
-            weather = world_state.get("weather", "")
+            # WeatherEvolution 失败时 weather 仍可能是 Redis 原始字典，须解包防 VARCHAR(20) 截断
+            raw_weather = world_state.get("weather", "")
+            if isinstance(raw_weather, dict):
+                weather_str = str(raw_weather.get("weather", "sunny")).strip().strip('"')
+            else:
+                weather_str = str(raw_weather or "sunny").strip().strip('"')
             scenes_state = world_state.get("scenes", {})
             resources_state = world_state.get("resources", {})
             events_state = world_state.get("events", {})
@@ -649,7 +662,7 @@ class WorldEngine:
             snapshot = WorldSnapshot(
                 tick_id=self.tick_id,
                 world_time=world_time,
-                weather=str(weather),  # 直接使用字符串
+                weather=weather_str[:20],
                 locations=scenes_state if scenes_state else None,
                 resources=resources_state if resources_state else None,
                 active_events=events_state if events_state else None,

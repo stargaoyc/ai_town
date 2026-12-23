@@ -5,6 +5,7 @@ import { GlassCard, ErrorDisplay, StatusBadge, PageHeader, SkeletonList } from "
 import { CharacterAvatar } from "@/components/CharacterAvatar";
 import { RecommendedCharactersCard } from "@/components/RecommendedCharactersCard";
 import { TownDigestCard } from "@/components/TownDigestCard";
+import { TownOnboardingTour } from "@/components/TownOnboardingTour";
 import { useHealth, useWorld, useCharacters } from "@/lib/queries";
 import { useAuthStore } from "@/stores/auth";
 
@@ -39,6 +40,9 @@ function HomePage() {
         subtitle="走进一座持续呼吸的虚拟小镇，与有自己生活的居民相遇"
         icon="🌸"
       />
+
+      {/* 30 秒新手引导（支持跳过与随时重开） */}
+      <TownOnboardingTour />
 
       {/* 今日小镇速报（你离开期间的微事件、互动、礼物与日记） */}
       <TownDigestCard />
@@ -87,7 +91,8 @@ function HomePage() {
               </div>
               <h2 className="font-bold text-sky-soft-600 text-xl mt-4">拜访居民与长期对话</h2>
               <p className="text-sm text-twilight-500 mt-1.5 leading-relaxed">
-                每段对话都建立在角色当日真实经历与双时态长期记忆之上，支持流式回复、语音朗读与记忆自主管理。
+                小镇日常与大家共享，但 TA
+                与你的私人记忆、偏好和约定完全专属（按账号隔离，支持流式回复、语音朗读与记忆自主管理）。
               </p>
               <div className="mt-4 text-sky-soft-500 text-sm font-semibold">选择对话角色 →</div>
             </GlassCard>

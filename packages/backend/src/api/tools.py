@@ -76,10 +76,10 @@ def _namespace_tools(namespace: str) -> list[str]:
 
 
 async def _is_namespace_enabled(namespace: str) -> bool:
-    """检查命名空间是否启用（命名空间下所有工具均启用才算启用）"""
+    """检查命名空间是否启用（存在任意启用工具即视为启用，兼容部分只读工具默认关闭）。"""
     enabled = await get_enabled_tools()
     tools = _namespace_tools(namespace)
-    return all(t in enabled for t in tools) if tools else False
+    return any(t in enabled for t in tools) if tools else False
 
 
 @router.get("/servers", response_model=ServersListOut)
@@ -93,7 +93,7 @@ async def list_tool_servers() -> dict[str, Any]:
     servers = []
     for ns in _NAMESPACES:
         ns_tools = _namespace_tools(ns["name"])
-        ns_enabled = all(t in enabled for t in ns_tools) if ns_tools else False
+        ns_enabled = any(t in enabled for t in ns_tools) if ns_tools else False
         servers.append(
             {
                 "name": ns["name"],

@@ -2969,6 +2969,113 @@
         }
       }
     },
+    "/api/v1/admin/config": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get Runtime Config",
+        "description": "获取运行时配置（环境变量默认值 + Redis 覆盖值）。",
+        "operationId": "get_runtime_config_api_v1_admin_config_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlexibleOut"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Update Runtime Config",
+        "description": "更新运行时配置（写入 Redis 覆盖值，无需重启）。",
+        "operationId": "update_runtime_config_api_v1_admin_config_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Updates"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlexibleOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/config/{key}": {
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Reset Config Item",
+        "description": "重置单个配置项为默认值（删除 Redis 覆盖）。",
+        "operationId": "reset_config_item_api_v1_admin_config__key__delete",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlexibleOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/admin/tick": {
       "post": {
         "tags": [
@@ -3552,113 +3659,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MetricsDetailOut"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/admin/config": {
-      "get": {
-        "tags": [
-          "admin"
-        ],
-        "summary": "Get Runtime Config",
-        "description": "获取运行时配置（环境变量默认值 + Redis 覆盖值）\n\nReturns:\n    各配置项的当前值、默认值、类型和说明",
-        "operationId": "get_runtime_config_api_v1_admin_config_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FlexibleOut"
-                }
-              }
-            }
-          }
-        }
-      },
-      "put": {
-        "tags": [
-          "admin"
-        ],
-        "summary": "Update Runtime Config",
-        "description": "更新运行时配置（写入 Redis 覆盖值，无需重启）\n\n通过 Pydantic 校验后写入 Redis，立即生效。\n无效值或越界值会被拒绝并返回 400。\n\nArgs:\n    updates: {key: value} 配置更新字典\n\nReturns:\n    更新结果",
-        "operationId": "update_runtime_config_api_v1_admin_config_put",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": true,
-                "type": "object",
-                "title": "Updates"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FlexibleOut"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/admin/config/{key}": {
-      "delete": {
-        "tags": [
-          "admin"
-        ],
-        "summary": "Reset Config Item",
-        "description": "重置单个配置项为默认值（删除 Redis 覆盖）\n\nArgs:\n    key: 配置项键名\n\nRaises:\n    400: 未知配置项",
-        "operationId": "reset_config_item_api_v1_admin_config__key__delete",
-        "parameters": [
-          {
-            "name": "key",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Key"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FlexibleOut"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -5340,6 +5340,13 @@
             "type": "number",
             "title": "Crowdedness"
           },
+          "characters": {
+            "items": {
+              "$ref": "#/components/schemas/MapCharacterOut"
+            },
+            "type": "array",
+            "title": "Characters"
+          },
           "recent_story": {
             "anyOf": [
               {
@@ -5350,13 +5357,6 @@
               }
             ],
             "title": "Recent Story"
-          },
-          "characters": {
-            "items": {
-              "$ref": "#/components/schemas/MapCharacterOut"
-            },
-            "type": "array",
-            "title": "Characters"
           }
         },
         "type": "object",
@@ -5521,6 +5521,20 @@
               }
             ],
             "title": "Share Type"
+          },
+          "memory_cues": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Memory Cues"
           }
         },
         "type": "object",
@@ -6933,6 +6947,20 @@
               }
             ],
             "title": "Error"
+          },
+          "memory_cues": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Memory Cues"
           }
         },
         "type": "object",

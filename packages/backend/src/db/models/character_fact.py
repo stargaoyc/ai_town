@@ -47,6 +47,11 @@ class CharacterFact(Base):
         default="agent_observed",
         comment="来源可信分级（system_verified/agent_observed/gossip_hearsay）",
     )
+    source_character_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("characters.id", ondelete="SET NULL"),
+        nullable=True,
+        comment="信息来源角色 ID（多智能体归属追踪；NULL 表示自观察或系统权威）",
+    )
     valid_from: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True),
         server_default="now()",

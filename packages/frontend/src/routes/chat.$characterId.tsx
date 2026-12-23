@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { GlassCard, LoadingSpinner } from "@/components/ui";
 import { CharacterAvatar } from "@/components/CharacterAvatar";
+import { MemoryCuesChip } from "@/components/chat/MemoryCuesChip";
 import { UserMemoryDrawer } from "@/components/chat/UserMemoryDrawer";
 import { MOOD_EMOJI } from "@/components/map/mapConstants";
 import {
@@ -327,6 +328,9 @@ function ChatPage() {
                   )}
                   {cleanCQCodes(m.content) || m.content}
                 </div>
+                {m.sender === "character" && m.memory_cues && m.memory_cues.length > 0 && (
+                  <MemoryCuesChip cues={m.memory_cues} />
+                )}
                 <div className="flex items-center gap-2 mt-1 px-1">
                   <span className="text-[10px] text-twilight-300">
                     {formatMessageTime(

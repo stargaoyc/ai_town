@@ -2,7 +2,6 @@
 
 from src.observability.langfuse_integration import (
     get_langfuse,
-    record_llm_trace,
     setup_langfuse,
 )
 from src.observability.logging import (
@@ -60,7 +59,6 @@ __all__ = [
     "WORLD_TICK_ID",
     "setup_langfuse",
     "get_langfuse",
-    "record_llm_trace",
     "setup_tracing",
     "get_tracer",
     "trace_span",
