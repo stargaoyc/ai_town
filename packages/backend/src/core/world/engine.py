@@ -34,7 +34,7 @@ from src.core.locks import release_lock, renew_lock
 from src.core.world.evolutions import default_evolutions
 from src.db.models import WorldEvent, WorldSnapshot
 from src.db.repositories import WorldEventRepository, WorldSnapshotRepository
-from src.db.session import db
+from src.db.session import db as db
 from src.observability.metrics import (
     REDIS_CONNECTED,
     WORLD_TICK_DURATION,

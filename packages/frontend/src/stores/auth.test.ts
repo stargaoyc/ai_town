@@ -92,6 +92,50 @@ describe("useAuthStore", () => {
     expect(storage.get("user_role")).toBe("operator");
   });
 
+  it("syncRole 收到 401 时自动登出并清理过期凭证", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 401 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { useAuthStore } = await import("./auth");
+    storage.set("token", "expired-jwt");
+    useAuthStore.setState({
+      token: "expired-jwt",
+      userId: "resident",
+      role: "admin",
+      canAccessDirector: true,
+      isAuthenticated: true,
+    });
+
+    await useAuthStore.getState().syncRole();
+    expect(useAuthStore.getState().isAuthenticated).toBe(false);
+    expect(useAuthStore.getState().token).toBeNull();
+    expect(storage.get("token")).toBeUndefined();
+  });
+
+  it("syncRole 收到 401 时自动登出并清空失效凭证", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(new Response(JSON.stringify({ detail: "Expired" }), { status: 401 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { useAuthStore } = await import("./auth");
+    storage.set("token", "expired-jwt");
+    storage.set("user_role", "admin");
+    useAuthStore.setState({
+      token: "expired-jwt",
+      userId: "admin",
+      role: "admin",
+      canAccessDirector: true,
+      isAuthenticated: true,
+    });
+
+    await useAuthStore.getState().syncRole();
+    expect(useAuthStore.getState().isAuthenticated).toBe(false);
+    expect(useAuthStore.getState().token).toBeNull();
+    expect(useAuthStore.getState().canAccessDirector).toBe(false);
+    expect(storage.get("token")).toBeUndefined();
+  });
+
   it("isDirectorRoute 严格区分导演运维路由与普通陪伴路由", async () => {
     const { isDirectorRoute } = await import("./viewMode");
     expect(isDirectorRoute("/admin")).toBe(true);

@@ -50,10 +50,13 @@ class ReactMixin:
         tool_observations: list[dict[str, Any]] = []
 
         for _react_iter in range(3):
-            if decision.action != "use_tool":
+            if decision.action != "use_tool" or lost.is_set():
                 break
 
             tool_result = await self._execute_tool(character_id, decision, context, lock_lost=lost)
+            if lost.is_set():
+                logger.warning("react_loop_aborted_lock_lost", character_id=str(character_id))
+                break
             if tool_result:
                 tool_observations.append(
                     {
@@ -288,6 +291,7 @@ class ReactMixin:
                     reason=f"收到{giver_name}的礼物",
                     mood="happy",
                     related_characters=[character_id],
+                    skip_llm_scoring=True,
                 )
 
         pending_memories = context.get("pending_tool_memories") or []
@@ -305,4 +309,5 @@ class ReactMixin:
                 character_name=context["character"].name,
                 reason=item["reason"],
                 mood=item["mood"],
+                skip_llm_scoring=True,
             )

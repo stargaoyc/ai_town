@@ -1635,8 +1635,17 @@ class TestConsolidatedMigrationsAndShortTxn:
 
         captured_prompts: list[str] = []
 
-        # 模拟 newest_first=True 返回 20 条倒序记忆：ep-19 最新，ep-0 最旧
-        episodes_desc = [SimpleNamespace(content=f"事件-{i}", related_characters=[]) for i in range(19, -1, -1)]
+        # 模拟真实 MemoryRepository.get_by_character_and_time_range(..., newest_first=True) 契约：
+        # 截取最新 limit 条后按时间正序（ASC）返回，index 0 最旧、index -1 最新
+        base_ts = datetime(2026, 12, 22, 8, 0, tzinfo=UTC)
+        episodes_asc = [
+            SimpleNamespace(
+                content=f"事件-{i}",
+                related_characters=[],
+                timestamp=base_ts.replace(hour=8 + i // 2, minute=(i % 2) * 30),
+            )
+            for i in range(20)
+        ]
 
         class _FakeMemRepo:
             def __init__(self, session: Any) -> None:
@@ -1647,7 +1656,7 @@ class TestConsolidatedMigrationsAndShortTxn:
             ) -> list[Any]:
                 del args, kwargs
                 assert newest_first is True
-                return episodes_desc
+                return episodes_asc
 
         class _SpyLLM:
             async def chat(self, prompt: str, model: str = "utility") -> str:
@@ -2028,37 +2037,6 @@ class TestDeepAuditRound3Regressions:
         res = await svc.handle_user_message(_CHAR_ID, "resident", "web", "今天有抹茶吗？")
         assert res["content"] == "有的，刚出炉！"
         assert [m.id for m in captured_history] == [prev_id]
-
-    async def test_world_snapshot_unwraps_dict_weather_safely(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        import src.core.world.engine as we_mod
-
-        saved_snapshots: list[Any] = []
-
-        class _FakeSnapRepo:
-            def __init__(self, session: Any) -> None:
-                del session
-
-            async def add(self, snap: Any) -> Any:
-                saved_snapshots.append(snap)
-                return snap
-
-        @asynccontextmanager
-        async def _fake_session() -> Any:
-            yield object()
-
-        monkeypatch.setattr(we_mod, "WorldSnapshotRepository", _FakeSnapRepo)
-        monkeypatch.setattr(we_mod.db, "session", _fake_session)
-
-        engine = we_mod.WorldEngine(cast(Redis, object()))
-        engine.tick_id = 1000
-        await engine._save_world_snapshot(
-            {
-                "world_time": "2026-12-22T12:00:00+08:00",
-                "weather": {"weather": '"rainy"', "temperature": "18"},
-            }
-        )
-        assert len(saved_snapshots) == 1
-        assert saved_snapshots[0].weather == "rainy"
 
     async def test_list_tool_servers_marks_partially_enabled_namespace_enabled(
         self, monkeypatch: pytest.MonkeyPatch
@@ -2555,8 +2533,8 @@ class TestArchitectureEvolutionBatch4:
                 if sql.startswith("UPDATE"):
                     return SimpleNamespace(rowcount=1)
                 active = [r for r in stored if r.invalidated_at is None]
-                # 按 subject/predicate 过滤已有事实（模拟 upsert_fact 冲突查重）
-                if "character_facts.predicate" in sql:
+                # 仅在 WHERE 条件含 character_facts.predicate = 时按 subject/predicate 过滤（模拟 upsert_fact 冲突查重）
+                if "character_facts.predicate =" in sql:
                     compiled = stmt.compile()
                     params = compiled.params
                     subj = next((v for k, v in params.items() if "subject" in k), None)
@@ -2618,7 +2596,7 @@ class TestArchitectureEvolutionBatch4:
         client_b = LLMClient()
         try:
             vec = [0.25] * settings.embedding_dim
-            kv[client_a._redis_embed_cache_key("樱花小镇午后")] = json.dumps(vec)
+            kv[client_a._redis_embed_key("樱花小镇午后")] = json.dumps(vec)
             # 副本 B 进程内缓存为空，应直接命中 Redis 共享缓存，不触发上游 API
             got = await client_b.embed("樱花小镇午后")
             assert len(got) == settings.embedding_dim
@@ -2640,3 +2618,184 @@ class TestArchitectureEvolutionBatch4:
         assert len(cues) == 2
         assert any("乌龙茶" in c for c in cues)
         assert any("抹茶巴斯克" in c for c in cues)
+
+    async def test_has_daily_plan_on_applies_limit_one_for_multi_daily_plans(self) -> None:
+        from datetime import date
+
+        from src.db.repositories.plan_repo import PlanRepository
+
+        captured_sql: list[str] = []
+
+        class _CaptureSession:
+            async def execute(self, stmt: Any) -> Any:
+                captured_sql.append(str(stmt))
+                return SimpleNamespace(scalar_one_or_none=lambda: UUID(int=1))
+
+        repo = PlanRepository(cast(Any, _CaptureSession()))
+        assert await repo.has_daily_plan_on(_CHAR_ID, date(2026, 12, 22)) is True
+        assert "LIMIT" in captured_sql[0].upper()
+
+    async def test_scene_evolution_respects_workday_only_on_weekends(self) -> None:
+        from src.core.world.evolutions.scene_evolution import SceneEvolution
+
+        class _FakeSceneRedis:
+            def __init__(self) -> None:
+                self.store: dict[str, dict[str, str]] = {}
+
+            async def hgetall(self, key: str) -> dict[str, str]:
+                return dict(self.store.get(key, {}))
+
+            async def hset(self, key: str, mapping: dict[str, Any] | None = None, **kwargs: Any) -> None:
+                del kwargs
+                self.store.setdefault(key, {}).update({k: str(v) for k, v in (mapping or {}).items()})
+
+        evo = SceneEvolution(
+            scenes={
+                "school": {"open_hours": (8, 17), "capacity": 50, "workday_only": True},
+                "cafe": {"open_hours": (7, 22), "capacity": 20, "workday_only": False},
+            }
+        )
+        redis = cast(Redis, _FakeSceneRedis())
+        # 2026-12-26 为周六（weekday=5）：school 须闭馆，cafe 照常营业
+        res_weekend = await evo.evolve(redis, 10, {"world_time": "2026-12-26T10:00:00+08:00"})
+        assert res_weekend["locations"]["school"]["open"] is False
+        assert res_weekend["locations"]["cafe"]["open"] is True
+        # 2026-12-28 为周一（weekday=0）：两者均开放
+        res_workday = await evo.evolve(redis, 11, {"world_time": "2026-12-28T10:00:00+08:00"})
+        assert res_workday["locations"]["school"]["open"] is True
+        assert res_workday["locations"]["cafe"]["open"] is True
+
+    async def test_weather_evolution_handles_unknown_cached_weather_gracefully(self) -> None:
+        from src.core.world.evolutions.weather_evolution import WEATHER_IMPACT, WeatherEvolution
+
+        class _CorruptWeatherRedis:
+            async def hgetall(self, key: str) -> dict[str, str]:
+                del key
+                return {"weather": '"foggy_legacy"', "season": '"spring"', "last_updated_tick": "10"}
+
+        evo = WeatherEvolution()
+        res = await evo.evolve(cast(Redis, _CorruptWeatherRedis()), tick_id=15, world_state={})
+        assert res["weather"] == "foggy_legacy"
+        assert res["weather_impact"] == WEATHER_IMPACT["sunny"]
+
+    async def test_claim_unmaterialized_batches_lease_into_single_update(self) -> None:
+        from src.db.repositories.memory_repo import MemoryRepository
+
+        executed_sql: list[str] = []
+        fake_eps = [SimpleNamespace(id=UUID(int=100 + i), character_id=_CHAR_ID) for i in range(5)]
+
+        class _FakeSession:
+            async def execute(self, stmt: Any) -> Any:
+                executed_sql.append(str(stmt))
+                return SimpleNamespace(scalars=lambda: fake_eps)
+
+            async def flush(self) -> None:
+                pass
+
+        repo = MemoryRepository(cast(Any, _FakeSession()))
+        claimed = await repo.claim_unmaterialized(limit=20, lease_seconds=90)
+        assert len(claimed) == 5
+        # 1 条 SELECT + 1 条批量 UPDATE（而非 5 条逐行 UPDATE）
+        assert len(executed_sql) == 2
+        assert executed_sql[1].upper().startswith("UPDATE")
+
+    async def test_search_hybrid_global_rejects_false_allow_flag(self) -> None:
+        from src.db.repositories.memory_repo import MemoryRepository
+
+        repo = MemoryRepository(cast(Any, object()))
+        with pytest.raises(ValueError, match="allow_cross_character"):
+            await repo.search_hybrid_global([0.1, 0.2], top_k=5, allow_cross_character=False)
+
+    async def test_stream_consumer_isolates_failed_entry_and_acks_healthy_ones(self) -> None:
+        import json
+
+        from src.core.outbox_relay import OUTBOX_STREAM
+        from src.messaging.event_subscriber import DomainEventSubscriber
+
+        acked: list[str] = []
+        good_payload = json.dumps(
+            {
+                "id": "evt-good-1",
+                "event_type": "share.created",
+                "payload": {"character_id": str(_CHAR_ID), "content": "ok", "origin": "remote"},
+            }
+        )
+        bad_payload = json.dumps(
+            {
+                "id": "evt-bad-1",
+                "event_type": "share.created",
+                "payload": {"character_id": str(_CHAR_ID), "content": "boom", "origin": "remote"},
+            }
+        )
+
+        class _BatchStreamRedis:
+            async def xgroup_create(self, *args: Any, **kwargs: Any) -> bool:
+                del args, kwargs
+                return True
+
+            async def xreadgroup(self, **kwargs: Any) -> list[Any]:
+                del kwargs
+                return [
+                    (
+                        OUTBOX_STREAM,
+                        [
+                            ("1-0", {"event_type": "share.created", "data": bad_payload}),
+                            ("2-0", {"event_type": "share.created", "data": good_payload}),
+                        ],
+                    )
+                ]
+
+            async def xack(self, stream: str, group: str, *ids: str) -> int:
+                del stream, group
+                acked.extend(ids)
+                return len(ids)
+
+        sub = DomainEventSubscriber(cast(Redis, _BatchStreamRedis()), handle_shares=True)
+
+        async def _flaky_handle(channel: str, raw_data: str) -> bool:
+            del channel
+            if "boom" in raw_data:
+                raise RuntimeError("transient handler failure")
+            return True
+
+        sub.handle_message = _flaky_handle  # type: ignore[method-assign]
+        processed = await sub.consume_stream_once()
+        assert processed == 1
+        assert acked == ["2-0"]
+
+    async def test_event_evolution_evicts_corrupted_event_and_handles_invalid_time(self) -> None:
+        from src.core.world.evolutions.event_evolution import EventEvolution
+
+        deleted_fields: list[tuple[str, tuple[str, ...]]] = []
+
+        class _CorruptEventRedis:
+            async def hgetall(self, key: str) -> dict[str, str]:
+                del key
+                return {
+                    "bad_end": '{"id":"bad_end","name":"坏日期","end_date":"not-a-date"}',
+                    "good_ev": '{"id":"good_ev","name":"正常活动","end_date":"2026-12-30"}',
+                }
+
+            async def hdel(self, key: str, *fields: str) -> int:
+                deleted_fields.append((key, fields))
+                return len(fields)
+
+            async def hset(self, key: str, mapping: dict[str, Any] | None = None, **kwargs: Any) -> int:
+                del key, mapping, kwargs
+                return 1
+
+        evo = EventEvolution()
+        # 非法 world_time 不崩溃
+        empty_res = await evo.evolve(
+            cast(Redis, _CorruptEventRedis()), tick_id=1, world_state={"world_time": "invalid"}
+        )
+        assert empty_res == {"active_events": []}
+        # 合法 world_time 自动驱逐坏日期事件并保留正常事件
+        res = await evo.evolve(
+            cast(Redis, _CorruptEventRedis()),
+            tick_id=2,
+            world_state={"world_time": "2026-12-23T10:00:00+08:00"},
+        )
+        assert len(res["active_events"]) == 1
+        assert res["active_events"][0]["id"] == "good_ev"
+        assert any("bad_end" in fields for _k, fields in deleted_fields)

@@ -136,14 +136,25 @@ async def _reconcile_scene_visitors(redis: Redis, rows: list[tuple[Character, Ch
     drifted = {sid: cnt for sid, cnt in expected.items() if actual.get(sid, 0) != cnt}
     stale = [sid for sid in actual if sid not in expected and actual[sid] != 0]
 
-    # 额外检查活跃场景的成员 Set 是否与 PG 一致（地图页 characters_present 数据源）
+    # 批量 pipeline 检查活跃场景成员 Set 是否与 PG 一致（N RTT -> 1 RTT）
     member_drifted: set[str] = set()
-    for sid in set(expected_members) | set(actual):
-        chars_key = SceneLoader.SCENE_CHARACTERS_KEY.format(scene_id=sid)
-        raw_members = await redis.smembers(chars_key)
-        actual_set = {m.decode("utf-8") if isinstance(m, bytes | bytearray) else str(m) for m in (raw_members or ())}
-        if actual_set != expected_members.get(sid, set()):
-            member_drifted.add(sid)
+    check_scenes = sorted(set(expected_members) | set(actual))
+    if check_scenes:
+        if hasattr(redis, "pipeline"):
+            read_pipe = redis.pipeline(transaction=False)
+            for sid in check_scenes:
+                read_pipe.smembers(SceneLoader.SCENE_CHARACTERS_KEY.format(scene_id=sid))
+            member_batches = await read_pipe.execute()
+        else:
+            member_batches = [
+                await redis.smembers(SceneLoader.SCENE_CHARACTERS_KEY.format(scene_id=sid)) for sid in check_scenes
+            ]
+        for sid, raw_members in zip(check_scenes, member_batches, strict=True):
+            actual_set = {
+                m.decode("utf-8") if isinstance(m, bytes | bytearray) else str(m) for m in (raw_members or ())
+            }
+            if actual_set != expected_members.get(sid, set()):
+                member_drifted.add(sid)
 
     all_dirty = set(drifted) | set(stale) | member_drifted
     if not all_dirty:

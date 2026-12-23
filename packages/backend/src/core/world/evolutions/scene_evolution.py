@@ -10,7 +10,7 @@ from typing import Any
 from redis.asyncio import Redis
 from structlog import get_logger
 
-from src.core.clock import parse_world_hour
+from src.core.clock import parse_world_hour, parse_world_time
 from src.core.world.evolutions.base import WorldEvolution
 from src.core.world.evolutions.time_evolution import TIME_KEY
 from src.modules.town.loader import SceneLoader
@@ -50,7 +50,11 @@ class SceneEvolution(WorldEvolution):
             logger.warning("scene_evolution_no_scene_source", hint="SceneLoader 未初始化，场景状态将不刷新")
             return
         self.scenes = {
-            scene_id: {"open_hours": tuple(scene.open_hours), "capacity": scene.capacity}
+            scene_id: {
+                "open_hours": tuple(scene.open_hours),
+                "capacity": scene.capacity,
+                "workday_only": bool(getattr(scene, "workday_only", False)),
+            }
             for scene_id, scene in loader.get_all_scenes().items()
         }
 
@@ -62,26 +66,48 @@ class SceneEvolution(WorldEvolution):
             logger.info("scene_evolution_initialized", scenes=list(self.scenes.keys()))
 
     async def evolve(self, redis: Redis, tick_id: int, world_state: dict[str, Any]) -> dict[str, Any]:
-        """刷新所有场景状态"""
-        time_state = await self.hgetall_json(redis, TIME_KEY)
-        parsed_hour = parse_world_hour(time_state.get("world_time")) if time_state else None
+        """刷新所有场景状态（同步校验营业时段与 workday_only 周末闭馆规则）。"""
+        raw_wt = world_state.get("world_time")
+        if not raw_wt and isinstance(world_state.get("time"), dict):
+            raw_wt = world_state["time"].get("world_time")
+        if not raw_wt:
+            time_state = await self.hgetall_json(redis, TIME_KEY)
+            raw_wt = time_state.get("world_time") if time_state else None
+
+        parsed_hour = parse_world_hour(raw_wt) if raw_wt else None
         hour = parsed_hour if parsed_hour is not None else int(world_state.get("hour", 8))
+        is_workday = True
+        if raw_wt:
+            try:
+                parsed_wt = parse_world_time(raw_wt)
+                if parsed_wt is not None:
+                    is_workday = parsed_wt.weekday() < 5
+            except Exception:
+                is_workday = True
 
         visitors_map = await self.hgetall_json(redis, VISITORS_KEY)
-        scenes_state = await self._refresh(redis, hour, visitors_map)
+        scenes_state = await self._refresh(redis, hour, visitors_map, is_workday=is_workday)
 
-        logger.info("scenes_updated", tick_id=tick_id, hour=hour, scene_count=len(scenes_state))
+        logger.info("scenes_updated", tick_id=tick_id, hour=hour, is_workday=is_workday, scene_count=len(scenes_state))
         return {"locations": scenes_state}
 
-    async def _refresh(self, redis: Redis, hour: int, visitors_map: dict[str, Any]) -> dict[str, dict[str, Any]]:
-        """根据小时与在场人数重算并写回所有场景状态"""
+    async def _refresh(
+        self,
+        redis: Redis,
+        hour: int,
+        visitors_map: dict[str, Any],
+        *,
+        is_workday: bool = True,
+    ) -> dict[str, dict[str, Any]]:
+        """根据小时、工作日标志与在场人数重算并写回所有场景状态。"""
         scenes_state: dict[str, dict[str, Any]] = {}
         for scene_id, cfg in self.scenes.items():
             visitors = max(0, int(visitors_map.get(scene_id, 0) or 0))
             capacity = max(1, cfg["capacity"])
             crowdedness = min(100, round(visitors / capacity * 100))
+            workday_ok = True if not cfg.get("workday_only") else is_workday
             scene_state = {
-                "open": is_open(cfg["open_hours"], hour),
+                "open": is_open(cfg["open_hours"], hour) and workday_ok,
                 "crowded": crowdedness,
                 "visitors": visitors,
                 "capacity": capacity,

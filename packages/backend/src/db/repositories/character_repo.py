@@ -1,6 +1,6 @@
 """角色 Repository - 封装角色档案与实时状态的查询/更新
 
-Character 为静态档案，CharacterState 为 PG 镜像（Redis 为主）。
+Character 为静态档案，CharacterState 为 PostgreSQL 单一事实真相源（Redis 仅作低延迟热缓存）。
 """
 
 from typing import TYPE_CHECKING, Any, cast

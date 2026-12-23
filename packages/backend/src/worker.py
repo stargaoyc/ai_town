@@ -94,7 +94,6 @@ async def run_worker() -> None:
                 logger.info("worker_partitions_pre_created", months_ahead=3)
             except Exception as exc:
                 logger.warning("worker_partition_pre_create_failed", error=str(exc))
-        await rehydrate_states(redis)
         await sync_embedding_dim(db.session)
     await check_embedding_dim(db.session)
 
@@ -115,6 +114,10 @@ async def run_worker() -> None:
     runtime.set_schedule_system(ScheduleSystem())
     runtime.set_duration_calculator(DurationCalculator())
     runtime.set_movement_system(MovementSystem(scene_loader))
+
+    # 在 SceneLoader 就绪后由主分片回灌 Redis 角色热态与全量场景占用（含空场景清零）
+    if is_primary_shard:
+        await rehydrate_states(redis)
 
     registry = ActionRegistry(scene_loader=scene_loader)
     register_all(registry)

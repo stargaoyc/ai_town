@@ -204,17 +204,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         except Exception as e:
             logger.warning("partition_pre_create_failed", error=str(e), exc_info=True)
 
-    # 1.6 启动时从 PG 回灌 Redis 缺失的实时状态
-    # Redis 重启/清空后恢复角色与世界状态，避免从零开始
-    try:
-        from src.core.rehydration import rehydrate_states
-
-        await rehydrate_states(redis)
-        logger.info("state_rehydration_completed")
-    except Exception as e:
-        logger.warning("state_rehydration_failed", error=str(e), exc_info=True)
-        # 不中断启动，引擎可从空状态重建
-
     # 1.5 EMBEDDING_DIM 与物理列一致性（纵深防御 + 自动对齐）
     # 先幂等同步：维度对齐是配置驱动的数据维护（换模型改 env 后重启即生效，
     # 无需新增迁移）；再校验：sync 修复失败/漏跑时 fail-fast 拦截启动，
@@ -275,6 +264,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.info("phase2_modules_initialized")
     except Exception as e:
         logger.error("scene_loader_init_failed", error=str(e), exc_info=True)
+
+    # 2.6 启动时从 PG 回灌 Redis 缺失的实时状态与场景占用（在 SceneLoader 就绪后执行，确保空场景一并清零）
+    try:
+        from src.core.rehydration import rehydrate_states
+
+        await rehydrate_states(redis)
+        logger.info("state_rehydration_completed")
+    except Exception as e:
+        logger.warning("state_rehydration_failed", error=str(e), exc_info=True)
+        # 不中断启动，引擎可从空状态重建
 
     # 3. 初始化 Action Registry
     try:
@@ -387,8 +386,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         manager=type(ws_manager).__name__,
     )
 
-    # 跨进程领域事件订阅器：接收远程主动分享与多副本运行时配置更新
-    event_subscriber = DomainEventSubscriber(redis, handle_shares=True)
+    # 跨进程领域事件订阅器：接收远程主动分享、多副本运行时配置更新；承载后台 Worker 时一并消费管理指令
+    event_subscriber = DomainEventSubscriber(
+        redis,
+        handle_shares=True,
+        handle_admin_commands=settings.run_background_workers,
+    )
     spawn_background(event_subscriber.run(), name="domain_event_subscriber")
 
     # 8. 启动 OneBot 适配器（QQ 机器人反向 WebSocket）

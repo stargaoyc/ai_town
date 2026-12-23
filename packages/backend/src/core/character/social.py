@@ -203,23 +203,33 @@ class SocialMixin:
         """
         lost = lock_lost if lock_lost is not None else asyncio.Event()
         resource_locks_lost = resource_lost if resource_lost is not None else asyncio.Event()
+        # 合并为单次短会话读取目标角色、关系快照与共同经历（3 次连接池借还 -> 1 次；子查询失败单独回滚防事务中止）
+        rel_snapshot = None
+        shared_memories: list[str] = []
         async with db.session() as session:
             char_repo = CharacterRepository(session)
             target_data = await char_repo.get_character_with_state(target_id)
+            if target_data is not None:
+                try:
+                    graph = RelationGraph(session, self.redis)
+                    rel_snapshot = await graph.get_relation(character_id, target_id)
+                except Exception as e:
+                    if hasattr(session, "rollback"):
+                        await session.rollback()
+                    logger.debug("chat_relation_query_failed_continue", error=str(e))
+                try:
+                    mem_repo = MemoryRepository(session)
+                    rows = await mem_repo.search_shared_with(character_id, target_id, limit=3)
+                    shared_memories = [r.content[:60] for r in rows if r.content]
+                except Exception as e:
+                    if hasattr(session, "rollback"):
+                        await session.rollback()
+                    logger.debug("chat_shared_memory_query_failed_continue", error=str(e))
         if target_data is None:
             logger.warning("chat_with_target_not_found", target_id=target_id_str)
             return None
         target_char, target_state = target_data
         target_mood: str | None = getattr(target_state, "mood", None)
-
-        # 读取关系（用于在 prompt 中说明亲密度，影响对话语气）
-        rel_snapshot = None
-        try:
-            async with db.session() as rel_session:
-                graph = RelationGraph(rel_session, self.redis)
-                rel_snapshot = await graph.get_relation(character_id, target_id)
-        except Exception as e:
-            logger.debug("chat_relation_query_failed_continue", error=str(e))
 
         relationship_desc = "陌生人"
         # 缺省 20 与 RelationGraph.ensure_relation 首次建交写入的默认强度一致
@@ -230,17 +240,6 @@ class SocialMixin:
 
         state = context["state"]
         world = context["world"]
-
-        # 检索双方共同经历（关系记忆注入）：related_characters 含对方即「共同经历」，
-        # 按时间倒序取最近 3 条，注入对话 prompt 让角色「还记得上次…」
-        shared_memories: list[str] = []
-        try:
-            async with db.session() as mem_session:
-                mem_repo = MemoryRepository(mem_session)
-                rows = await mem_repo.search_shared_with(character_id, target_id, limit=3)
-                shared_memories = [r.content[:60] for r in rows if r.content]
-        except Exception as e:
-            logger.debug("chat_shared_memory_query_failed_continue", error=str(e))
         shared_memory_block = (
             "你们之间的共同经历：\n" + "\n".join(f"- {m}" for m in shared_memories) if shared_memories else ""
         )
@@ -268,24 +267,24 @@ class SocialMixin:
         transcript_lines: list[str] = []
         last_speaker_id = str(character_id)
         conversation_ended = False
+        # 对话前一次性读取对方 Redis 实时热态，避免在多轮循环内重复 hgetall
+        target_speaker_state = state
+        try:
+            redis_state = await self.redis.hgetall(f"char:{target_id_str}:state")
+            if redis_state:
+                from src.core.state_codec import decode_state_value
+
+                target_speaker_state = {str(k): decode_state_value(str(k), v) for k, v in redis_state.items()}
+                if target_speaker_state.get("mood"):
+                    target_mood = str(target_speaker_state["mood"])
+        except Exception as e:
+            logger.debug("chat_target_state_load_failed_continue", error=str(e))
+
         try:
             for round_index in range(rounds):
                 for speaker, listener in ((character, target_char), (target_char, character)):
                     # 交互第二步：B 的回复用 B 自己的实时状态生成（而非 A 的上下文）
-                    # ——读 B 的 Redis 状态热缓存（情绪/精力/计划），让 B 的回应
-                    # 反映 B 自身的处境，而非被 A 的感知上下文代打
-                    speaker_state = state
-                    if speaker is target_char:
-                        try:
-                            redis_state = await self.redis.hgetall(f"char:{target_id_str}:state")
-                            if redis_state:
-                                from src.core.state_codec import decode_state_value
-
-                                speaker_state = {str(k): decode_state_value(str(k), v) for k, v in redis_state.items()}
-                                if speaker_state.get("mood"):
-                                    target_mood = str(speaker_state["mood"])
-                        except Exception as e:
-                            logger.debug("chat_target_state_load_failed_continue", error=str(e))
+                    speaker_state = target_speaker_state if speaker is target_char else state
                     line = await self._generate_chat_turn(
                         speaker=speaker,
                         listener=listener,
@@ -422,6 +421,7 @@ class SocialMixin:
                                 subject=target_char.name,
                                 predicate="关系印象",
                                 content=note_ab,
+                                source_character_id=target_id,
                             )
                         if note_ba:
                             await fact_svc.upsert_fact(
@@ -429,6 +429,7 @@ class SocialMixin:
                                 subject=character.name,
                                 predicate="关系印象",
                                 content=note_ba,
+                                source_character_id=character_id,
                             )
                     except Exception as fact_exc:
                         logger.debug("chat_fact_upsert_skipped", error=str(fact_exc))
@@ -660,16 +661,22 @@ class SocialMixin:
         decision: DecisionResult,
         context: dict[str, Any],
         session_factory: Any | None = None,
+        *,
+        lock_lost: asyncio.Event | None = None,
     ) -> str | None:
         """群体动力学·群活动 - 同场景 >=3 人临时小聚
 
         单次 LLM 调用生成集体叙事（与 chat_with 同哲学：一次往返保证连贯），
         为每个参与者写共同经历记忆（related_characters 互指）并两两关系 +2。
-        失败返回 None，调用方降级为 wait。
+        失败或 Tick 失锁返回 None，调用方降级为 wait 或中止写库。
 
         Returns:
-            集体叙事文本；失败 None
+            集体叙事文本；失败或失锁 None
         """
+        lost = lock_lost if lock_lost is not None else asyncio.Event()
+        if lost.is_set():
+            logger.warning("group_activity_aborted_lock_lost", character_id=str(character_id))
+            return None
         nearby = context.get("nearby_characters") or []
         if len(nearby) < 2:
             return None
@@ -690,6 +697,11 @@ class SocialMixin:
         if not narrative:
             # LLM 不可用/解析失败时退化为模板叙事——聚会照常发生，只是没有文采
             narrative = f"{names_text}在{location}不期而遇，闲聊近况后各自散去。"
+
+        # LLM 往返期间若 Tick 锁已过期易主，跳过全部参与者记忆与关系写入
+        if lost.is_set():
+            logger.warning("group_activity_aborted_lock_lost", character_id=str(character_id))
+            return None
 
         factory = session_factory or db.session
         async with factory() as session:
@@ -783,6 +795,7 @@ class SocialMixin:
                             mood=state.get("mood"),
                             related_characters=[target_id],
                             source_type="conversation",
+                            skip_llm_scoring=True,
                         )
                 except Exception as mem_exc:
                     logger.warning("pending_conversation_memory_failed", error=str(mem_exc))

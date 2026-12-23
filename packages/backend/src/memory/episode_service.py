@@ -220,7 +220,9 @@ class EpisodeService:
             "memory_episode_created",
             character_id=str(character_id),
             importance=final_importance,
-            scoring_method="llm" if settings.memory_llm_scoring_enabled and character_name else "rule",
+            scoring_method="llm"
+            if (not skip_llm_scoring and settings.memory_llm_scoring_enabled and character_name)
+            else "rule",
         )
         return saved
 

@@ -60,12 +60,18 @@ class PerceptionMixin:
 
         供忙碌跳过（skip_busy）与 System 1 确定性快路径前置判定使用。
         """
-        redis_state = await self.redis.hgetall(f"char:{character_id}:state")
+        # 单次 pipeline 合并读取角色热态与世界摘要（2 RTT -> 1 RTT；兼容无 pipeline 测试替身）
+        if hasattr(self.redis, "pipeline"):
+            pipe = self.redis.pipeline(transaction=False)
+            pipe.hgetall(f"char:{character_id}:state")
+            pipe.hgetall("world:state")
+            redis_state, world_state = await pipe.execute()
+        else:
+            redis_state = await self.redis.hgetall(f"char:{character_id}:state")
+            world_state = await self.redis.hgetall("world:state")
         state: dict[str, Any] = (
             {str(k): decode_state_value(str(k), v) for k, v in redis_state.items()} if redis_state else {}
         )
-
-        world_state = await self.redis.hgetall("world:state")
         world: dict[str, Any] = {
             str(k): v.decode() if isinstance(v, bytes) else v for k, v in (world_state or {}).items()
         }
@@ -146,7 +152,27 @@ class PerceptionMixin:
                 error=str(e),
             )
 
-        # 单会话批量加载记忆、世界动态、反思、日报、传闻、关系与同场景角色（全程无外部 HTTP 阻塞）
+        # 事务外一次性从 Redis 预取进行中事件与广场公告板，避免持 PG 连接等待 Redis RTT
+        raw_active_ev: dict[Any, Any] = {}
+        raw_bulletins: list[Any] = []
+        try:
+            from src.core.world.evolutions.event_evolution import EVENTS_KEY
+
+            if hasattr(self.redis, "pipeline") and hasattr(self.redis, "lrange"):
+                rpipe = self.redis.pipeline(transaction=False)
+                rpipe.hgetall(EVENTS_KEY)
+                rpipe.lrange("town:bulletin", 0, 2)
+                raw_active_ev, raw_bulletins = await rpipe.execute()
+            else:
+                if hasattr(self.redis, "hgetall"):
+                    raw_active_ev = await self.redis.hgetall(EVENTS_KEY)
+                if hasattr(self.redis, "lrange"):
+                    raw_bulletins = await self.redis.lrange("town:bulletin", 0, 2)
+        except Exception:
+            raw_active_ev = {}
+            raw_bulletins = []
+
+        # 单会话批量加载记忆、世界动态、反思、日报、传闻、关系与同场景角色（全程无外部 HTTP/Redis 阻塞）
         reflections_text = "暂无高层认知"
         diary_text = "暂无日记"
         gossips_text = "暂无听说的消息"
@@ -175,15 +201,13 @@ class PerceptionMixin:
             try:
                 # 优先展示进行中的 Story Director 微事件与节日（附带目标场景强联动提示）
                 try:
-                    if hasattr(self.redis, "hgetall"):
+                    if raw_active_ev:
                         import json as _json
 
-                        from src.core.world.evolutions.event_evolution import EVENTS_KEY
                         from src.runtime import get_scene_loader
 
-                        raw_active_ev = await self.redis.hgetall(EVENTS_KEY)
                         scene_loader = get_scene_loader()
-                        for _ek, raw_ev in (raw_active_ev or {}).items():
+                        for _ek, raw_ev in raw_active_ev.items():
                             ev_text = raw_ev.decode("utf-8") if isinstance(raw_ev, bytes | bytearray) else str(raw_ev)
                             ev_obj = _json.loads(ev_text)
                             if not isinstance(ev_obj, dict) or not ev_obj.get("name"):
@@ -212,11 +236,10 @@ class PerceptionMixin:
                         )
                 # 叠加广场公告板（人类远方笔友发布的近期小镇话题，以 <user_fact> 边界隔离）
                 try:
-                    if hasattr(self.redis, "lrange"):
-                        raw_bulletins = await self.redis.lrange("town:bulletin", 0, 2)
+                    if raw_bulletins:
                         import json as _json
 
-                        for item in raw_bulletins or []:
+                        for item in raw_bulletins:
                             text_item = item.decode("utf-8") if isinstance(item, bytes | bytearray) else str(item)
                             parsed_b = _json.loads(text_item)
                             if isinstance(parsed_b, dict) and parsed_b.get("title"):

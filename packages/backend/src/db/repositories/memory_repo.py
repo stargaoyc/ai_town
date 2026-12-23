@@ -330,12 +330,14 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         if not episodes:
             return []
         lease_until = datetime.now(UTC) + timedelta(seconds=max(10, lease_seconds))
-        for ep in episodes:
-            await self.session.execute(
-                update(MemoryEpisode)
-                .where(MemoryEpisode.id == ep.id, MemoryEpisode.character_id == ep.character_id)
-                .values(next_retry_at=lease_until)
-            )
+        ep_ids = [ep.id for ep in episodes]
+        char_ids = list({ep.character_id for ep in episodes})
+        # 单条批量 UPDATE（携带分区键 character_id 触发分区裁剪，N 次 SQL 往返收敛为 1 次）
+        await self.session.execute(
+            update(MemoryEpisode)
+            .where(MemoryEpisode.character_id.in_(char_ids), MemoryEpisode.id.in_(ep_ids))
+            .values(next_retry_at=lease_until)
+        )
         await self.session.flush()
         return episodes
 
@@ -574,6 +576,8 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         query_text: str | None = None,
     ) -> list[dict[str, Any]]:
         """跨角色全局混合检索（无 character_id 谓词，探测全部 HASH 分区，支持可选 RRF 词汇重排）。"""
+        if not allow_cross_character:
+            raise ValueError("allow_cross_character must be True for global memory search")
         connection = await self.session.connection()
         raw_conn = await connection.get_raw_connection()
         dbapi_conn = raw_conn.driver_connection

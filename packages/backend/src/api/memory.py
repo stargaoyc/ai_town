@@ -135,7 +135,7 @@ async def generate_diary(
 async def get_person_memory(
     character_id: str,
     user: PrincipalWithRole,
-    user_id: str = Query(..., description="用户标识"),
+    user_id: Annotated[str, Query(description="用户标识")],
 ) -> dict[str, Any]:
     """获取角色对某用户的记忆
 
@@ -325,9 +325,9 @@ def render_keepsake_markdown(
 async def export_character_keepsake(
     character_id: str,
     user: PrincipalWithRole,
-    format: Literal["json", "markdown"] = Query("json", description="返回格式：json 或 markdown 文件"),
-    user_id: str | None = Query(None, description="用户标识（缺省为当前登录用户）"),
-    message_limit: int = Query(40, ge=1, le=200),
+    format: Annotated[Literal["json", "markdown"], Query(description="返回格式：json 或 markdown 文件")] = "json",
+    user_id: Annotated[str | None, Query(description="用户标识（缺省为当前登录用户）")] = None,
+    message_limit: Annotated[int, Query(ge=1, le=200)] = 40,
 ) -> Any:
     """导出当前用户与指定角色的「回忆纪念册」（长期印象 + 有效事实 + 礼物 + 对话摘录）。"""
     target_user_id = (user_id or user["user_id"]).strip()
@@ -424,7 +424,7 @@ async def export_character_keepsake(
 async def list_person_memories(
     character_id: str,
     _user: AdminOrOperator,
-    limit: int = Query(50, ge=1, le=500),
+    limit: Annotated[int, Query(ge=1, le=500)] = 50,
 ) -> dict[str, Any]:
     """获取角色对所有用户的记忆列表（按热度倒序）
 

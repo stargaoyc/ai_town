@@ -95,7 +95,7 @@ def build_replay_frames(
 
 
 def select_recommended_characters(
-    rows: Sequence[tuple[Any, Any]],
+    rows: Sequence[Any],
     *,
     chatted_ids: set[UUID],
     referred_by_map: dict[UUID, str],

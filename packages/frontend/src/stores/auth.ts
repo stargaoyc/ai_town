@@ -121,6 +121,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       const res = await fetch("/api/v1/auth/me", {
         headers: { Authorization: `Bearer ${token}` },
       });
+      if (res.status === 401) {
+        get().logout();
+        if (typeof window !== "undefined" && window.location.pathname !== "/login") {
+          window.location.replace("/login");
+        }
+        return;
+      }
       if (!res.ok) return;
       const data = (await res.json()) as { user_id?: string; role?: unknown };
       const role = normalizeRole(data.role);

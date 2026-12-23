@@ -14,7 +14,7 @@ from redis.asyncio import Redis
 from structlog import get_logger
 
 from src.config import settings
-from src.core.clock import WORLD_TIMEZONE
+from src.core.clock import WORLD_TIMEZONE, parse_world_time
 from src.core.world.evolutions.base import WorldEvolution
 
 logger = get_logger(__name__)
@@ -104,10 +104,10 @@ class TimeEvolution(WorldEvolution):
             clock_multiplier = round(1.0 / 60.0, 6)
         else:
             state = await self.hgetall_json(redis, TIME_KEY)
-            if state and "world_time" in state:
-                current = datetime.fromisoformat(state["world_time"])
+            if state and state.get("world_time"):
+                current = parse_world_time(state["world_time"]) or _get_initial_world_time()
             else:
-                # 未初始化时回退到初始时间（可配置）
+                # 未初始化或字段损坏时回退到初始时间（可配置）
                 current = _get_initial_world_time()
 
             # 推进 N 分钟（从配置读取，默认 10）

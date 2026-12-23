@@ -648,7 +648,7 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin):
         # 群体动力学·群活动：生成集体叙事并为所有参与者写共同经历记忆
         group_narrative: str | None = None
         if decision.action == "group_activity":
-            group_narrative = await self._handle_group_activity(character_id, decision, context)
+            group_narrative = await self._handle_group_activity(character_id, decision, context, lock_lost=lost)
             if group_narrative is None:
                 logger.warning(
                     "group_activity_failed_fallback_to_wait",
@@ -869,9 +869,9 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin):
                 session.add(history)
 
                 completed_plans: list[tuple[UUID, str]] = []
+                plan_repo = PlanRepository(session)
                 # 应用 LLM 返回的计划变更
                 if decision.plan_changes:
-                    plan_repo = PlanRepository(session)
                     await PlanChangeApplier.apply_changes(
                         plan_repo, character_id, decision.plan_changes, completed_out=completed_plans
                     )
@@ -881,7 +881,6 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin):
                 # 启发式计划进度推进与事件型计划自动完成（wait 不作为行动证据）
                 if settings.plan_auto_progress_enabled and decision.action != "wait":
                     try:
-                        plan_repo = PlanRepository(session)
                         await PlanChangeApplier.auto_progress(
                             plan_repo,
                             character_id,
@@ -897,7 +896,6 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin):
 
                 try:
                     if decision.action != "wait" and plan_world_now is not None:
-                        plan_repo = PlanRepository(session)
                         await PlanChangeApplier.auto_complete(
                             plan_repo,
                             character_id,
@@ -915,7 +913,6 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin):
 
                 # 应用 LLM 新建计划（character_id 服务端绑定，防止跨角色写入）
                 if decision.create_plan_changes:
-                    plan_repo = PlanRepository(session)
                     await PlanChangeApplier.create_plans(
                         plan_repo,
                         character_id,

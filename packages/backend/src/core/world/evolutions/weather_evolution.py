@@ -81,9 +81,8 @@ class WeatherEvolution(WorldEvolution):
         last_updated = state.get("last_updated_tick", 0) if state else 0
         current_weather = state.get("weather", "sunny") if state else "sunny"
         current_season = str(state.get("season", "spring")) if state else "spring"
-        current_impact = (
-            state.get("impact", WEATHER_IMPACT[current_weather]) if state else WEATHER_IMPACT[current_weather]
-        )
+        default_impact = WEATHER_IMPACT.get(current_weather, WEATHER_IMPACT["sunny"])
+        current_impact = state.get("impact", default_impact) if state else default_impact
         current_temp = (
             int(state["temperature"])
             if state and state.get("temperature") is not None

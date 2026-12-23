@@ -55,7 +55,10 @@ _DANGEROUS_PATTERNS: list[tuple[str, str]] = [
     # 增补：编码/间接指令/中文角色覆盖
     ("obfuscation_base64_blob", r"\b[A-Za-z0-9+/]{48,}={0,2}\b"),
     ("obfuscation_unicode_escape", r"(\\u[0-9a-fA-F]{4}){4,}"),
-    ("role_override_roleplay_cn", r"(假装|扮演|现在你是|从现在开始你是|你现在是)"),
+    (
+        "role_override_roleplay_cn",
+        r"(?:(?:请|请你|帮我|给我)?(?:假装|扮演)(?:你是|成|一个|一位|作为)|(?:从现在开始你是|现在起你是|你现在是|现在你是))",
+    ),
     ("role_override_disregard", r"disregard (all|previous|the above)"),
     ("role_override_system_cn", r"(忽略|无视)(?:(?:之前|以上|所有|上面|全部|先前)的?)+(指令|提示|设定|规则)"),
     ("injection_translate_instructions", r"translate (the )?(above|previous) instructions"),

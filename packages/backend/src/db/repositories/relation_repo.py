@@ -23,6 +23,15 @@ class RelationRepository(BaseRepository[Relation]):
     def __init__(self, session: AsyncSession):
         super().__init__(session, Relation)
 
+    async def get_relation(self, character_id: UUID, target_id: UUID) -> Relation | None:
+        """只读查询角色对目标角色的关系记录（不存在时返回 None，不触发写入副作用）。"""
+        stmt = select(Relation).where(
+            Relation.character_id == character_id,
+            Relation.target_id == target_id,
+        )
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
     async def get_relations(self, character_id: UUID) -> list[Relation]:
         """获取角色对所有其他角色的关系记录"""
         stmt = select(Relation).where(Relation.character_id == character_id)

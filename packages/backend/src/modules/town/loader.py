@@ -188,30 +188,29 @@ class SceneLoader:
 
         return min(count / scene.capacity, 1.0)
 
-    async def character_enter(self, character_id: str, scene_id: str) -> None:
-        """角色进入场景
-
-        更新 Redis 中的场景人数和角色列表。
-        """
-        # 更新人数
-        state_key = self.SCENE_STATE_KEY.format(scene_id=scene_id)
-        await self.redis.hincrby(state_key, "current_count", 1)
-
-        # 加入角色集合
+    async def character_enter(self, character_id: str, scene_id: str) -> bool:
+        """角色进入场景（幂等：仅新加入成员时递增 current_count，防止重复入场人数漂移）。"""
         chars_key = self.SCENE_CHARACTERS_KEY.format(scene_id=scene_id)
-        await self.redis.sadd(chars_key, character_id)
-        logger.debug("scene_character_entered", character_id=character_id, scene_id=scene_id)
+        added = await self.redis.sadd(chars_key, character_id)
+        changed = added is None or int(added) > 0
+        if changed:
+            state_key = self.SCENE_STATE_KEY.format(scene_id=scene_id)
+            await self.redis.hincrby(state_key, "current_count", 1)
+        logger.debug("scene_character_entered", character_id=character_id, scene_id=scene_id, changed=changed)
+        return changed
 
-    async def character_leave(self, character_id: str, scene_id: str) -> None:
-        """角色离开场景"""
-        state_key = self.SCENE_STATE_KEY.format(scene_id=scene_id)
-        count = await self.redis.hincrby(state_key, "current_count", -1)
-        if count < 0:
-            await self.redis.hset(state_key, "current_count", "0")
-
+    async def character_leave(self, character_id: str, scene_id: str) -> bool:
+        """角色离开场景（幂等：仅确实移出成员时递减 current_count，防止幽灵扣减）。"""
         chars_key = self.SCENE_CHARACTERS_KEY.format(scene_id=scene_id)
-        await self.redis.srem(chars_key, character_id)
-        logger.debug("scene_character_left", character_id=character_id, scene_id=scene_id)
+        removed = await self.redis.srem(chars_key, character_id)
+        changed = removed is None or int(removed) > 0
+        if changed:
+            state_key = self.SCENE_STATE_KEY.format(scene_id=scene_id)
+            count = await self.redis.hincrby(state_key, "current_count", -1)
+            if count < 0:
+                await self.redis.hset(state_key, "current_count", "0")
+        logger.debug("scene_character_left", character_id=character_id, scene_id=scene_id, changed=changed)
+        return changed
 
     async def get_present_characters(self, scene_id: str) -> list[str]:
         """获取场景内的所有角色 ID"""
@@ -220,12 +219,14 @@ class SceneLoader:
         return [str(m) for m in members]
 
     async def record_movement(self, character_id: str, from_scene: str, to_scene: str) -> None:
-        """移动记账单一入口：成员名单、current_count 与 VISITORS_KEY 同步更新并防负值。"""
+        """移动记账单一入口：成员名单、current_count 与 VISITORS_KEY 按真实增减幂等同步并防负值。"""
         if from_scene == to_scene:
             return
-        await self.character_leave(character_id, from_scene)
-        await self.character_enter(character_id, to_scene)
-        remaining = await self.redis.hincrby(self.VISITORS_KEY, from_scene, -1)
-        if remaining <= 0:
-            await self.redis.hdel(self.VISITORS_KEY, from_scene)
-        await self.redis.hincrby(self.VISITORS_KEY, to_scene, 1)
+        left = await self.character_leave(character_id, from_scene)
+        entered = await self.character_enter(character_id, to_scene)
+        if left:
+            remaining = await self.redis.hincrby(self.VISITORS_KEY, from_scene, -1)
+            if remaining <= 0:
+                await self.redis.hdel(self.VISITORS_KEY, from_scene)
+        if entered:
+            await self.redis.hincrby(self.VISITORS_KEY, to_scene, 1)

@@ -4,10 +4,11 @@ LLM 决策返回 planChanges 时更新此表，计划影响候选 Action 的 pre
 """
 
 from datetime import date, datetime
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 from sqlalchemy import func, or_, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from structlog import get_logger
 
@@ -99,10 +100,14 @@ class PlanRepository(BaseRepository[Plan]):
         替代此前「day_key in plan.title」字符串匹配——LLM 生成含日期串的
         任意标题都会被误判为今日已规划；精确列查询消除误判。
         """
-        stmt = select(Plan.id).where(
-            Plan.character_id == character_id,
-            Plan.type == "daily",
-            Plan.plan_date == plan_date,
+        stmt = (
+            select(Plan.id)
+            .where(
+                Plan.character_id == character_id,
+                Plan.type == "daily",
+                Plan.plan_date == plan_date,
+            )
+            .limit(1)
         )
         return (await self.session.execute(stmt)).scalar_one_or_none() is not None
 
@@ -139,14 +144,10 @@ class PlanRepository(BaseRepository[Plan]):
         """
         if not fields:
             return False
-        exists_stmt = select(Plan.id).where(
-            Plan.id == plan_id,
-            Plan.character_id == character_id,
-        )
-        if (await self.session.execute(exists_stmt)).scalar_one_or_none() is None:
+        stmt = update(Plan).where(Plan.id == plan_id, Plan.character_id == character_id).values(**fields)
+        result = cast("CursorResult[Any]", await self.session.execute(stmt))
+        if int(result.rowcount or 0) == 0:
             return False
-        stmt = update(Plan).where(Plan.id == plan_id).values(**fields)
-        await self.session.execute(stmt)
         await self.session.flush()
         logger.info("plan_updated_scoped", plan_id=str(plan_id), fields=list(fields.keys()))
         return True

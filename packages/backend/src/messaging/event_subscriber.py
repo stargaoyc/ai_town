@@ -16,7 +16,7 @@ import json
 from collections import OrderedDict
 from contextlib import suppress
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 from redis.asyncio import Redis
@@ -86,7 +86,7 @@ class DomainEventSubscriber:
         self.consumer_group = consumer_group or (
             f"aitown:cg:worker:shard:{settings.simulation_shard_index}"
             if handle_admin_commands
-            else f"aitown:cg:gateway:{RUNTIME_INSTANCE_ID}"
+            else "aitown:cg:gateway:shares"
         )
         self.consumer_name = f"{RUNTIME_INSTANCE_ID}"
         self._running = False
@@ -139,16 +139,22 @@ class DomainEventSubscriber:
         if not hasattr(self.redis, "xreadgroup") or not await self._ensure_stream_group():
             return 0
 
-        entries = await self.redis.xreadgroup(
-            groupname=self.consumer_group,
-            consumername=self.consumer_name,
-            streams={OUTBOX_STREAM: ">"},
-            count=count,
-            block=block_ms,
-        )
-        if not entries:
+        try:
+            raw_entries: Any = await self.redis.xreadgroup(
+                groupname=self.consumer_group,
+                consumername=self.consumer_name,
+                streams={OUTBOX_STREAM: ">"},
+                count=count,
+                block=block_ms,
+            )
+        except Exception as exc:
+            if "NOGROUP" in str(exc):
+                self._stream_group_ready = False
+            raise
+        if not raw_entries or not isinstance(raw_entries, list):
             return 0
 
+        entries = cast(list[tuple[Any, list[tuple[Any, dict[Any, Any]]]]], raw_entries)
         processed = 0
         ack_ids: list[str] = []
         for _stream_name, messages in entries:
@@ -164,8 +170,17 @@ class DomainEventSubscriber:
                 raw_data = decoded_fields.get("data", "")
                 if event_type and raw_data:
                     channel = f"{OUTBOX_PUBSUB_PREFIX}{event_type}"
-                    await self.handle_message(channel, raw_data)
-                    processed += 1
+                    try:
+                        await self.handle_message(channel, raw_data)
+                        processed += 1
+                    except Exception as exc:
+                        logger.warning(
+                            "domain_event_stream_entry_failed",
+                            msg_id=msg_id_str,
+                            event_type=event_type,
+                            error=str(exc),
+                        )
+                        continue
                 ack_ids.append(msg_id_str)
 
         if ack_ids and hasattr(self.redis, "xack"):

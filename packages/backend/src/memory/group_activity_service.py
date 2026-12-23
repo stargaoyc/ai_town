@@ -96,11 +96,22 @@ class GroupActivityService:
         return written
 
     async def flush_pending_redis(self, redis: Any | None) -> int:
-        """在 PG 主事务提交成功后统一刷新暂存的 Redis 关系缓存，防止回滚幽灵写入。"""
+        """在 PG 主事务提交成功后统一刷新暂存的 Redis 关系缓存（单次 pipeline 批量提交，防止回滚幽灵写入）。"""
         pending = list(self._pending_redis_updates)
         self._pending_redis_updates.clear()
         if redis is None or not pending:
             return 0
+        if hasattr(redis, "pipeline"):
+            try:
+                pipe = redis.pipeline(transaction=False)
+                for rel_key, mapping, ttl in pending:
+                    pipe.hset(rel_key, mapping=mapping)
+                    pipe.expire(rel_key, ttl)
+                await pipe.execute()
+                return len(pending)
+            except Exception as exc:
+                logger.warning("group_activity_redis_cache_pipeline_failed", count=len(pending), error=str(exc))
+                return 0
         flushed = 0
         for rel_key, mapping, ttl in pending:
             try:

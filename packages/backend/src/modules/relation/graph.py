@@ -236,7 +236,13 @@ class RelationGraph:
                 notes=str(notes_raw) if notes_raw else None,
             )
 
-        rel = await self.repo.get_or_create(character_id, target_id)
+        # 纯只读回源 PG：不存在关系时返回 None，不在读路径中隐式 INSERT 幽灵关系行
+        if hasattr(self.repo, "get_relation"):
+            rel = await self.repo.get_relation(character_id, target_id)
+            if rel is None:
+                return None
+        else:
+            rel = await self.repo.get_or_create(character_id, target_id)
         await self._cache_relation(rel)
         return self._to_snapshot(rel)
 

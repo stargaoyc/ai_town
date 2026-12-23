@@ -13,6 +13,7 @@ from structlog import get_logger
 
 from src.actions.world_pack import resolve_world_pack_paths
 from src.config import settings
+from src.core.clock import parse_world_time
 from src.core.world.evolutions.base import WorldEvolution
 from src.core.world.evolutions.time_evolution import TIME_KEY
 from src.core.world.story_director import load_story_event_pool, select_story_event_for_day
@@ -89,16 +90,26 @@ class EventEvolution(WorldEvolution):
             logger.info("event_evolution_initialized")
 
     async def evolve(self, redis: Redis, tick_id: int, world_state: dict[str, Any]) -> dict[str, Any]:
-        """触发节日并清理已结束事件"""
-        time_state = await self.hgetall_json(redis, TIME_KEY)
-        if not time_state or "world_time" not in time_state:
+        """触发节日并清理已结束事件（仅在状态变化时回写 Redis，避免每 Tick 空写）。"""
+        raw_wt = world_state.get("world_time")
+        if not raw_wt and isinstance(world_state.get("time"), dict):
+            raw_wt = world_state["time"].get("world_time")
+        if not raw_wt:
+            time_state = await self.hgetall_json(redis, TIME_KEY)
+            raw_wt = time_state.get("world_time") if time_state else None
+        if not raw_wt:
             logger.warning("event_evolution_no_time", tick_id=tick_id)
             return {"active_events": []}
 
-        now = datetime.fromisoformat(time_state["world_time"])
+        wt_str = str(raw_wt).strip().strip('"')
+        now = parse_world_time(wt_str)
+        if now is None:
+            logger.warning("event_evolution_invalid_time", tick_id=tick_id, raw_world_time=wt_str[:64])
+            return {"active_events": []}
         today = now.date()
 
         current = await self.hgetall_json(redis, EVENTS_KEY)
+        changed = False
 
         # 1. 触发今日节日
         key = (today.month, today.day)
@@ -113,6 +124,7 @@ class EventEvolution(WorldEvolution):
                     "start_date": today.isoformat(),
                     "end_date": (today + timedelta(days=festival["duration_days"] - 1)).isoformat(),
                 }
+                changed = True
                 logger.info(
                     "event_triggered",
                     event_id=event_id,
@@ -120,15 +132,25 @@ class EventEvolution(WorldEvolution):
                     tick_id=tick_id,
                 )
 
-        # 2. 清理已结束事件（end_date 早于今天）
-        ended = [
-            eid
-            for eid, ev in current.items()
-            if "end_date" in ev and datetime.fromisoformat(ev["end_date"]).date() < today
-        ]
+        # 2. 清理已结束事件（end_date 早于今天；损坏或非字典事件一并安全清理，防每 Tick 崩坏）
+        ended: list[str] = []
+        for eid, ev in current.items():
+            if not isinstance(ev, dict):
+                ended.append(eid)
+                continue
+            raw_end = ev.get("end_date")
+            if not raw_end:
+                continue
+            try:
+                if datetime.fromisoformat(str(raw_end)).date() < today:
+                    ended.append(eid)
+            except (ValueError, TypeError):
+                logger.warning("event_invalid_end_date_evicted", event_id=eid, end_date=str(raw_end)[:40])
+                ended.append(eid)
         for eid in ended:
             logger.info("event_ended", event_id=eid, tick_id=tick_id)
             current.pop(eid, None)
+            changed = True
 
         # 2.5 轻量 Story Director：无活跃节日时按虚拟日周期投放一条小镇生活微事件，打破日常同质化
         if settings.story_director_enabled and not current:
@@ -141,6 +163,7 @@ class EventEvolution(WorldEvolution):
             if picked is not None:
                 story_id, story_payload = picked
                 current[story_id] = story_payload
+                changed = True
                 logger.info(
                     "story_director_event_triggered",
                     event_id=story_id,
@@ -149,14 +172,15 @@ class EventEvolution(WorldEvolution):
                     tick_id=tick_id,
                 )
 
-        # 3. 写回 Redis（同步 HDEL 已过期事件，避免新事件同日激活时旧字段滞留成僵尸条目）
-        if current:
-            if ended:
-                await redis.hdel(EVENTS_KEY, *ended)
-            await self.hset_json(redis, EVENTS_KEY, current)
-        else:
-            await redis.delete(EVENTS_KEY)
+        # 3. 仅在有新增或清理时写回 Redis（同步 HDEL 已过期事件，避免新事件同日激活时旧字段滞留）
+        if changed:
+            if current:
+                if ended:
+                    await redis.hdel(EVENTS_KEY, *ended)
+                await self.hset_json(redis, EVENTS_KEY, current)
+            else:
+                await redis.delete(EVENTS_KEY)
 
         active_events = list(current.values())
-        logger.info("events_updated", tick_id=tick_id, active_count=len(active_events))
+        logger.info("events_updated", tick_id=tick_id, active_count=len(active_events), changed=changed)
         return {"active_events": active_events}
