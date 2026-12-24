@@ -7,7 +7,7 @@ import hashlib
 import json
 import time
 from collections import OrderedDict
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from openai import AsyncOpenAI
 from structlog import get_logger
@@ -27,26 +27,25 @@ class EmbeddingMixin:
     _embed_cache: OrderedDict[str, list[float]]
     _embed_cache_max: int
 
-    async def _check_cost_control(
-        self,
-        essential: bool = False,
-        *,
-        capability: str = "chat",
-        reserve_estimate: float | None = None,
-    ) -> None:
-        raise NotImplementedError
+    if TYPE_CHECKING:
 
-    async def _record_cost_control_success(
-        self,
-        tokens: int,
-        cost: float,
-        *,
-        capability: str = "chat",
-    ) -> None:
-        raise NotImplementedError
+        async def _check_cost_control(
+            self,
+            essential: bool = False,
+            *,
+            capability: str = "chat",
+            reserve_estimate: float | None = None,
+        ) -> None: ...
 
-    async def _record_cost_control_failure(self, *, capability: str = "chat") -> None:
-        raise NotImplementedError
+        async def _record_cost_control_success(
+            self,
+            tokens: int,
+            cost: float,
+            *,
+            capability: str = "chat",
+        ) -> None: ...
+
+        async def _record_cost_control_failure(self, *, capability: str = "chat") -> None: ...
 
     @staticmethod
     def _fit_dim(vec: list[float]) -> list[float]:

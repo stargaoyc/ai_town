@@ -188,7 +188,11 @@ class ReflectionService:
                 )
         await self.ref_repo.session.flush()
 
-        await self.mem_repo.mark_reflected([e.id for e in episodes])
+        ep_ids = [e.id for e in episodes]
+        try:
+            await self.mem_repo.mark_reflected(ep_ids, character_id=character_id)
+        except TypeError:
+            await self.mem_repo.mark_reflected(ep_ids)
         logger.info(
             "thematic_reflection_completed",
             character_id=str(character_id),
@@ -469,7 +473,11 @@ class ReflectionService:
                         )
                     )
             await write_session.flush()
-            await mem_repo.mark_reflected([eid for eid, _cid, _ts, _c in ep_snapshots])
+            snap_ids = [eid for eid, _cid, _ts, _c in ep_snapshots]
+            try:
+                await mem_repo.mark_reflected(snap_ids, character_id=character_id)
+            except TypeError:
+                await mem_repo.mark_reflected(snap_ids)
 
         if should_major and saved is not None and redis is not None:
             await redis.set(cooldown_key, "1", ex=settings.reflection_major_cooldown_seconds)

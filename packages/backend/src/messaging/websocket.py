@@ -25,7 +25,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 from structlog import get_logger
 
-from src.db.session import db
+from src.db.session import db as db
 from src.llm import LLMClient, PromptTemplates
 from src.messaging import MessageService
 from src.observability.tracing import trace_span

@@ -328,57 +328,83 @@ async def get_town_digest(hours: int = 24) -> dict[str, Any]:
     bulletins: list[dict[str, Any]] = []
 
     if redis is not None:
-        try:
-            world_raw = await redis.hgetall("world:state")
-            world_map: dict[str, Any] = {
-                (k.decode("utf-8") if isinstance(k, bytes) else str(k)): (
-                    v.decode("utf-8") if isinstance(v, bytes) else v
-                )
-                for k, v in (world_raw or {}).items()
-            }
-            raw_wt = str(world_map.get("world_time") or "")
-            if raw_wt.startswith('"'):
-                try:
-                    decoded = json.loads(raw_wt)
-                    if isinstance(decoded, str):
-                        raw_wt = decoded
-                except (json.JSONDecodeError, TypeError):
-                    pass
-            world_time = raw_wt
-            weather = str(world_map.get("weather") or "sunny")
-            day_phase = str(world_map.get("day_phase") or "").strip('"') or compute_day_phase(
-                world_hour(world_map, fallback=10)
-            )
-        except Exception:
-            pass
+        world_raw: Any = None
+        raw_events: Any = None
+        raw_b: Any = None
+        if hasattr(redis, "pipeline"):
+            try:
+                pipe = redis.pipeline(transaction=False)
+                pipe.hgetall("world:state")
+                pipe.hgetall(EVENTS_KEY)
+                pipe.lrange(_BULLETIN_KEY, 0, 2)
+                world_raw, raw_events, raw_b = await pipe.execute()
+            except Exception:
+                world_raw = raw_events = raw_b = None
+        else:
+            try:
+                world_raw = await redis.hgetall("world:state")
+            except Exception:
+                world_raw = None
+            try:
+                raw_events = await redis.hgetall(EVENTS_KEY)
+            except Exception:
+                raw_events = None
+            try:
+                raw_b = await redis.lrange(_BULLETIN_KEY, 0, 2)
+            except Exception:
+                raw_b = None
 
-        try:
-            raw_events = await redis.hgetall(EVENTS_KEY)
-            for raw_ev in (raw_events or {}).values():
-                text_ev = raw_ev.decode("utf-8") if isinstance(raw_ev, bytes | bytearray) else str(raw_ev)
-                parsed_ev = json.loads(text_ev)
-                if isinstance(parsed_ev, dict) and parsed_ev.get("name"):
-                    active_events.append(
-                        {
-                            "id": str(parsed_ev.get("id") or parsed_ev["name"]),
-                            "name": str(parsed_ev["name"]),
-                            "description": str(parsed_ev.get("description") or "")[:140],
-                            "scene": str(parsed_ev["scene"]) if parsed_ev.get("scene") else None,
-                            "source": str(parsed_ev.get("source") or "festival"),
-                        }
+        if world_raw:
+            try:
+                world_map: dict[str, Any] = {
+                    (k.decode("utf-8") if isinstance(k, bytes) else str(k)): (
+                        v.decode("utf-8") if isinstance(v, bytes) else v
                     )
-        except Exception:
-            pass
+                    for k, v in (world_raw or {}).items()
+                }
+                raw_wt = str(world_map.get("world_time") or "")
+                if raw_wt.startswith('"'):
+                    try:
+                        decoded = json.loads(raw_wt)
+                        if isinstance(decoded, str):
+                            raw_wt = decoded
+                    except (json.JSONDecodeError, TypeError):
+                        pass
+                world_time = raw_wt
+                weather = str(world_map.get("weather") or "sunny")
+                day_phase = str(world_map.get("day_phase") or "").strip('"') or compute_day_phase(
+                    world_hour(world_map, fallback=10)
+                )
+            except Exception:
+                pass
 
-        try:
-            raw_b = await redis.lrange(_BULLETIN_KEY, 0, 2)
-            for item in raw_b or []:
-                text_b = item.decode("utf-8") if isinstance(item, bytes | bytearray) else str(item)
-                parsed_b = json.loads(text_b)
-                if isinstance(parsed_b, dict) and parsed_b.get("title"):
-                    bulletins.append(parsed_b)
-        except Exception:
-            pass
+        if raw_events:
+            try:
+                for raw_ev in (raw_events or {}).values():
+                    text_ev = raw_ev.decode("utf-8") if isinstance(raw_ev, bytes | bytearray) else str(raw_ev)
+                    parsed_ev = json.loads(text_ev)
+                    if isinstance(parsed_ev, dict) and parsed_ev.get("name"):
+                        active_events.append(
+                            {
+                                "id": str(parsed_ev.get("id") or parsed_ev["name"]),
+                                "name": str(parsed_ev["name"]),
+                                "description": str(parsed_ev.get("description") or "")[:140],
+                                "scene": str(parsed_ev["scene"]) if parsed_ev.get("scene") else None,
+                                "source": str(parsed_ev.get("source") or "festival"),
+                            }
+                        )
+            except Exception:
+                pass
+
+        if raw_b:
+            try:
+                for item in raw_b or []:
+                    text_b = item.decode("utf-8") if isinstance(item, bytes | bytearray) else str(item)
+                    parsed_b = json.loads(text_b)
+                    if isinstance(parsed_b, dict) and parsed_b.get("title"):
+                        bulletins.append(parsed_b)
+            except Exception:
+                pass
 
     highlights: list[dict[str, Any]] = []
     recent_interactions_count = 0

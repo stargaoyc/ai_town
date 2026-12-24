@@ -215,6 +215,11 @@ MEMORY_RETRIEVE_LATENCY = Histogram(
     "记忆检索延迟（RetrievalService.search）",
     buckets=[0.01, 0.03, 0.05, 0.1, 0.2, 0.5, 1.0],
 )
+MEMORY_RETRIEVE_CACHE_TOTAL = Counter(
+    "ai_town_memory_retrieve_cache_total",
+    "记忆向量检索短 TTL 缓存命中/未命中次数",
+    ["outcome"],  # hit_local / hit_redis / miss
+)
 MEMORY_REFLECTION_RATE = Gauge(
     "ai_town_memory_unreflected_backlog",
     "未反思记忆积压数（每次反思检查时更新；趋近 REFLECTION_THRESHOLD 提示需扩容反思池）",

@@ -68,7 +68,7 @@ from src.adapters.onebot_protocol import (
     _strip_at_prefix,
     sanitize_outbound_qq_text,
 )
-from src.db.session import db
+from src.db.session import db as db
 from src.messaging import MessageService
 
 logger = get_logger(__name__)
@@ -90,6 +90,7 @@ __all__ = [
     "_reply_dedup_key",
     "_split_message",
     "_strip_at_prefix",
+    "db",
     "sanitize_outbound_qq_text",
 ]
 

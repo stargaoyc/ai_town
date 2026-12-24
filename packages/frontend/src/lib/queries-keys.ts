@@ -13,6 +13,7 @@ export const queryKeys = {
   townMap: ["townMap"] as const,
   townReplay: (hours: number) => ["townReplay", hours] as const,
   townDigest: (hours: number) => ["townDigest", hours] as const,
+  townDigestAll: ["townDigest"] as const,
   recommendedCharacters: (limit: number) => ["recommendedCharacters", limit] as const,
   townBulletin: ["townBulletin"] as const,
   voiceStatus: ["voiceStatus"] as const,

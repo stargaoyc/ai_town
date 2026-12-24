@@ -87,7 +87,7 @@ export function useDashboardSocket() {
       if (tickChanged || scenesChanged) {
         qcRef.current.invalidateQueries({ queryKey: queryKeys.townMap });
         qcRef.current.invalidateQueries({ queryKey: queryKeys.scenes });
-        qcRef.current.invalidateQueries({ queryKey: ["townDigest"] });
+        qcRef.current.invalidateQueries({ queryKey: queryKeys.townDigestAll });
       }
       lastTickRef.current = msg.world.tick_id;
       lastSceneSigRef.current = sceneSig;

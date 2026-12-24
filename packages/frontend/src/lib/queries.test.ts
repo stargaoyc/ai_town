@@ -75,5 +75,6 @@ describe("queryKeys", () => {
   it("前缀失效锚点必须比参数化 key 少一层元素", () => {
     expect(queryKeys.charactersAll).toEqual(["characters"]);
     expect(queryKeys.notificationsAll).toEqual(["notifications"]);
+    expect(queryKeys.townDigestAll).toEqual(["townDigest"]);
   });
 });

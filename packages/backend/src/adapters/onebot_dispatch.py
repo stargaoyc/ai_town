@@ -34,11 +34,11 @@ class OneBotDispatchMixin:
     _dispatch_semaphore: asyncio.Semaphore
     _pending_actions: dict[str, tuple[float, str]]
 
-    async def handle_event(self, event: dict[str, Any], onebot_ws: WebSocket) -> None:
-        raise NotImplementedError
+    if TYPE_CHECKING:
 
-    async def _evict_connection(self, onebot_ws: WebSocket, reason: str) -> None:
-        raise NotImplementedError
+        async def handle_event(self, event: dict[str, Any], onebot_ws: WebSocket) -> None: ...
+
+        async def _evict_connection(self, onebot_ws: WebSocket, reason: str) -> None: ...
 
     async def _recovery_loop(self) -> None:
         """周期性重放队列中未确认的消息事件。"""

@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import time
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from redis.asyncio import Redis
@@ -35,50 +35,45 @@ class ActionExecutionMixin:
     redis: Redis
     registry: ActionRegistry
 
-    @staticmethod
-    def _current_world_hour(context: dict[str, Any]) -> int | None:
-        raise NotImplementedError
+    if TYPE_CHECKING:
 
-    @staticmethod
-    def _world_time_from_context(context: dict[str, Any]) -> datetime | None:
-        raise NotImplementedError
+        @staticmethod
+        def _current_world_hour(context: dict[str, Any]) -> int | None: ...
 
-    @staticmethod
-    def _current_is_workday(context: dict[str, Any]) -> bool:
-        raise NotImplementedError
+        @staticmethod
+        def _world_time_from_context(context: dict[str, Any]) -> datetime | None: ...
 
-    @staticmethod
-    def _weather_move_multiplier(context: dict[str, Any]) -> float:
-        raise NotImplementedError
+        @staticmethod
+        def _current_is_workday(context: dict[str, Any]) -> bool: ...
 
-    async def _handle_character_chat(
-        self,
-        character_id: UUID,
-        decision: DecisionResult,
-        context: dict[str, Any],
-        *,
-        lock_lost: asyncio.Event | None = None,
-    ) -> str | None:
-        raise NotImplementedError
+        @staticmethod
+        def _weather_move_multiplier(context: dict[str, Any]) -> float: ...
 
-    async def _handle_group_activity(
-        self,
-        character_id: UUID,
-        decision: DecisionResult,
-        context: dict[str, Any],
-        session_factory: Any | None = None,
-        *,
-        lock_lost: asyncio.Event | None = None,
-    ) -> str | None:
-        raise NotImplementedError
+        async def _handle_character_chat(
+            self,
+            character_id: UUID,
+            decision: DecisionResult,
+            context: dict[str, Any],
+            *,
+            lock_lost: asyncio.Event | None = None,
+        ) -> str | None: ...
 
-    async def _apply_pending_artifacts(
-        self,
-        session: AsyncSession,
-        character_id: UUID,
-        context: dict[str, Any],
-    ) -> None:
-        raise NotImplementedError
+        async def _handle_group_activity(
+            self,
+            character_id: UUID,
+            decision: DecisionResult,
+            context: dict[str, Any],
+            session_factory: Any | None = None,
+            *,
+            lock_lost: asyncio.Event | None = None,
+        ) -> str | None: ...
+
+        async def _apply_pending_artifacts(
+            self,
+            session: AsyncSession,
+            character_id: UUID,
+            context: dict[str, Any],
+        ) -> None: ...
 
     async def _apply_duration_modifiers(self, context: dict[str, Any], base_duration: int) -> int:
         """非移动动作的动态耗时修正（天气、拥挤度、体力、情绪），结果钳制在 [1, _MAX_DYNAMIC_DURATION]。"""

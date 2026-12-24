@@ -800,3 +800,74 @@ class TestMemoryRetrievalWorkerAndLLMRegressions:
         res = await mgr.settle(0.02, 0.015, 300)
         assert res["cost"] == pytest.approx(0.035)
         assert redis.hgetall_calls == 0
+
+    async def test_retrieval_service_short_ttl_cache_roundtrip_and_disable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.memory.retrieval_service import RetrievalService, invalidate_retrieval_cache
+
+        invalidate_retrieval_cache()
+        ep_id = UUID("01964000-0000-7000-8000-000000000988")
+        ts = datetime(2026, 12, 24, 10, 30, tzinfo=UTC)
+        db_calls = 0
+        stored_ttls: list[int | None] = []
+        kv: dict[str, str] = {}
+
+        class _CacheRedis:
+            async def get(self, key: str) -> str | None:
+                return kv.get(key)
+
+            async def set(self, key: str, value: str, ex: int | None = None) -> bool:
+                kv[key] = value
+                stored_ttls.append(ex)
+                return True
+
+        class _SpyRepo:
+            async def search_hybrid(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+                nonlocal db_calls
+                del args, kwargs
+                db_calls += 1
+                return [
+                    {
+                        "id": ep_id,
+                        "content": "和林汐在海岸看日落",
+                        "importance": 8,
+                        "timestamp": ts,
+                        "source_type": "action",
+                        "is_reflected": False,
+                        "sim_score": 0.92,
+                        "final_score": 0.88,
+                    }
+                ]
+
+        monkeypatch.setattr(settings, "memory_retrieval_cache_ttl_seconds", 20, raising=False)
+        svc = RetrievalService(cast(Any, None), cast(Any, _SpyRepo()), redis=_CacheRedis())
+
+        # 首次查询走 PG 并写入 20s 短 TTL 缓存
+        first = await svc.search_with_vec(CHAR_ID, [0.1, 0.9], top_k=5, query_text="海岸日落")
+        assert db_calls == 1
+        assert stored_ttls == [20]
+        assert first[0]["id"] == ep_id
+
+        # 第二次同查询命中 L1 本地缓存，零 PG 访问且完整还原 UUID 与 datetime 类型
+        second = await svc.search_with_vec(CHAR_ID, [0.1, 0.9], top_k=5, query_text="海岸日落")
+        assert db_calls == 1
+        assert second[0]["id"] == ep_id
+        assert isinstance(second[0]["id"], UUID)
+        assert second[0]["timestamp"] == ts
+        assert isinstance(second[0]["timestamp"], datetime)
+
+        # 清空 L1 模拟另一副本查询：仍命中 L2 Redis 缓存并完整还原类型，零 PG 访问
+        assert invalidate_retrieval_cache(CHAR_ID) >= 1
+        third = await svc.search_with_vec(CHAR_ID, [0.1, 0.9], top_k=5, query_text="海岸日落")
+        assert db_calls == 1
+        assert third[0]["id"] == ep_id
+        assert isinstance(third[0]["id"], UUID)
+        assert third[0]["timestamp"] == ts
+        assert isinstance(third[0]["timestamp"], datetime)
+
+        # TTL 设为 0 时跳过缓存直查 PG
+        monkeypatch.setattr(settings, "memory_retrieval_cache_ttl_seconds", 0, raising=False)
+        await svc.search_with_vec(CHAR_ID, [0.1, 0.9], top_k=5, query_text="海岸日落")
+        assert db_calls == 2
+        invalidate_retrieval_cache()

@@ -6,7 +6,7 @@ import asyncio
 import json
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from fastapi import WebSocket
@@ -28,11 +28,11 @@ class OneBotOutboundMixin:
     _pending_actions: dict[str, tuple[float, str]]
     _last_outbound_at: dict[str, float]
 
-    async def _connected_snapshot(self) -> list[WebSocket]:
-        raise NotImplementedError
+    if TYPE_CHECKING:
 
-    async def _record_group_message(self, redis_client: Any, group_id: str, sender: str, text: str) -> None:
-        raise NotImplementedError
+        async def _connected_snapshot(self) -> list[WebSocket]: ...
+
+        async def _record_group_message(self, redis_client: Any, group_id: str, sender: str, text: str) -> None: ...
 
     async def send_message(
         self,

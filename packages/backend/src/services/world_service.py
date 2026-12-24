@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from structlog import get_logger
 
-from src.db.models import WorldEvent
-from src.db.repositories import CharacterRepository, WorldEventRepository
+from src.db.models import Character, WorldEvent
+from src.db.repositories import WorldEventRepository
 from src.runtime import get_redis, get_world_engine
 
 logger = get_logger(__name__)
@@ -51,8 +51,8 @@ class WorldService:
 
         active_characters = 0
         try:
-            repo = CharacterRepository(self._session)
-            active_characters = len(await repo.get_active_characters())
+            count_stmt = select(func.count()).select_from(Character).where(Character.is_active.is_(True))
+            active_characters = int((await self._session.execute(count_stmt)).scalar_one() or 0)
         except Exception as e:
             logger.warning("world_state_active_characters_failed", error=str(e))
 

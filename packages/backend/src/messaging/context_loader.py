@@ -295,12 +295,23 @@ class ChatContextMixin:
 
         world: dict[str, Any] = world_state if world_state is not None else await self._read_world_state()
 
+        from src.memory.retrieval_service import get_cached_retrieval_results, set_cached_retrieval_results
+
+        cached_memories: list[dict[str, Any]] | None = None
+        if query_vec is not None and self.redis is not None:
+            cached_memories = await get_cached_retrieval_results(
+                self.redis, character_id, query_vec, 12, query_text=query
+            )
+        fetched_memories: list[dict[str, Any]] = []
+
         try:
             async with db.session() as session:
                 try:
                     mem_repo = MemoryRepository(session)
                     memories: list[Any] = []
-                    if query_vec is not None:
+                    if cached_memories is not None:
+                        memories = cached_memories
+                    elif query_vec is not None:
                         try:
                             memories = await mem_repo.search_hybrid(
                                 character_id=character_id,
@@ -308,6 +319,7 @@ class ChatContextMixin:
                                 top_k=12,
                                 query_text=query,
                             )
+                            fetched_memories = memories
                         except Exception as e:
                             await session.rollback()
                             logger.warning(
@@ -386,6 +398,11 @@ class ChatContextMixin:
                 "chat_recent_context_load_failed_continue",
                 character_id=str(character_id),
                 error=str(e),
+            )
+
+        if fetched_memories and query_vec is not None and self.redis is not None:
+            await set_cached_retrieval_results(
+                self.redis, character_id, query_vec, 12, fetched_memories, query_text=query
             )
 
         return experiences_text, gossip_text, world_events_text, plans_text

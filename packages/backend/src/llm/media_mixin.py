@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import httpx
 from openai import AsyncOpenAI
@@ -20,29 +20,27 @@ class MediaGenerationMixin:
 
     openai: AsyncOpenAI
 
-    async def _get_http_client(self) -> httpx.AsyncClient:
-        raise NotImplementedError
+    if TYPE_CHECKING:
 
-    async def _check_cost_control(
-        self,
-        essential: bool = False,
-        *,
-        capability: str = "chat",
-        reserve_estimate: float | None = None,
-    ) -> None:
-        raise NotImplementedError
+        async def _get_http_client(self) -> httpx.AsyncClient: ...
 
-    async def _record_cost_control_success(
-        self,
-        tokens: int,
-        cost: float,
-        *,
-        capability: str = "chat",
-    ) -> None:
-        raise NotImplementedError
+        async def _check_cost_control(
+            self,
+            essential: bool = False,
+            *,
+            capability: str = "chat",
+            reserve_estimate: float | None = None,
+        ) -> None: ...
 
-    async def _record_cost_control_failure(self, *, capability: str = "chat") -> None:
-        raise NotImplementedError
+        async def _record_cost_control_success(
+            self,
+            tokens: int,
+            cost: float,
+            *,
+            capability: str = "chat",
+        ) -> None: ...
+
+        async def _record_cost_control_failure(self, *, capability: str = "chat") -> None: ...
 
     async def generate_image(
         self,

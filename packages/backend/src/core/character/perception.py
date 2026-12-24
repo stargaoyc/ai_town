@@ -10,6 +10,7 @@ from uuid import UUID
 from redis.asyncio import Redis
 from structlog import get_logger
 
+from src.config import settings
 from src.core.clock import world_hour as _world_hour
 from src.core.clock import world_time_from_state as _world_time_from_world
 from src.core.state_codec import decode_state_value
@@ -28,6 +29,13 @@ from src.db.session import db
 from src.llm import LLMClient
 from src.memory import RetrievalService
 from src.memory.person_memory_service import PersonMemoryService
+from src.memory.retrieval_service import (
+    deserialize_retrieval_rows,
+    get_local_retrieval_cache,
+    retrieval_cache_key,
+    set_cached_retrieval_results,
+)
+from src.observability.metrics import MEMORY_RETRIEVE_CACHE_TOTAL
 from src.observability.tracing import trace_span
 
 logger = get_logger(__name__)
@@ -35,11 +43,31 @@ logger = get_logger(__name__)
 # 决策 Prompt 中单条反思/记忆的截断上限，防止长文本撑爆上下文预算
 _DECISION_ITEM_MAX_CHARS = 500
 
+
+def format_limited_stock_hint(limited_item: dict[str, Any], remaining: int | None) -> str:
+    """将 Story Director 限量活动商品的实时剩余库存格式化为决策提示语。"""
+    item_name = str(limited_item.get("name") or limited_item.get("item_id") or "限定商品")
+    item_id = str(limited_item.get("item_id") or "")
+    price = max(1, int(limited_item.get("base_price", 50)))
+    daily_stock = max(1, int(limited_item.get("daily_stock", 3)))
+    left = max(0, remaining) if remaining is not None else daily_stock
+    if left <= 0:
+        return f"【限量商品「{item_name}」今日已售罄，可和朋友聊聊扑空的遗憾】"
+    id_part = f"item_id={item_id}, " if item_id else ""
+    if left == 1:
+        return (
+            f"【限量商品「{item_name}」({id_part}{price}金币) "
+            "仅剩最后 1 份！若在场且感兴趣可尽快用 shop.buy_item 抢购】"
+        )
+    return f"【限量商品「{item_name}」({id_part}{price}金币) 今日限量剩余 {left} 份，先到先得】"
+
+
 __all__ = [
     "PerceptionMixin",
     "_DECISION_ITEM_MAX_CHARS",
     "_world_hour",
     "_world_time_from_world",
+    "format_limited_stock_hint",
 ]
 
 
@@ -141,7 +169,7 @@ class PerceptionMixin:
             f"{character.name}在{state.get('location')}，{time_band}，"
             f"情绪{state.get('mood', '平静')}，计划：{plan_titles}，最近的经历与相关往事"
         )
-        memories = []
+        memories: list[dict[str, Any]] = []
         query_vec: list[float] = []
         try:
             query_vec = await self.llm.embed(query)
@@ -152,9 +180,22 @@ class PerceptionMixin:
                 error=str(e),
             )
 
-        # 事务外一次性从 Redis 预取进行中事件与广场公告板，避免持 PG 连接等待 Redis RTT
+        # 事务外一次性从 L1 内存或 Redis pipeline 预取进行中事件、广场公告板与短 TTL 检索缓存
         raw_active_ev: dict[Any, Any] = {}
         raw_bulletins: list[Any] = []
+        cached_memories: list[dict[str, Any]] | None = None
+        ret_cache_key = (
+            retrieval_cache_key(character_id, query_vec, 10, query_text=query)
+            if query_vec and settings.memory_retrieval_cache_ttl_seconds > 0
+            else None
+        )
+        need_redis_ret_cache = False
+        if ret_cache_key is not None:
+            cached_memories = get_local_retrieval_cache(ret_cache_key)
+            if cached_memories is not None:
+                MEMORY_RETRIEVE_CACHE_TOTAL.labels(outcome="hit_local").inc()
+            elif hasattr(self.redis, "get"):
+                need_redis_ret_cache = True
         try:
             from src.core.world.evolutions.event_evolution import EVENTS_KEY
 
@@ -162,15 +203,70 @@ class PerceptionMixin:
                 rpipe = self.redis.pipeline(transaction=False)
                 rpipe.hgetall(EVENTS_KEY)
                 rpipe.lrange("town:bulletin", 0, 2)
-                raw_active_ev, raw_bulletins = await rpipe.execute()
+                if need_redis_ret_cache and ret_cache_key is not None:
+                    rpipe.get(ret_cache_key)
+                pipe_res = await rpipe.execute()
+                raw_active_ev = pipe_res[0] or {}
+                raw_bulletins = pipe_res[1] or []
+                if need_redis_ret_cache and len(pipe_res) >= 3:
+                    cached_memories = deserialize_retrieval_rows(pipe_res[2])
+                    if cached_memories is not None:
+                        MEMORY_RETRIEVE_CACHE_TOTAL.labels(outcome="hit_redis").inc()
             else:
                 if hasattr(self.redis, "hgetall"):
                     raw_active_ev = await self.redis.hgetall(EVENTS_KEY)
                 if hasattr(self.redis, "lrange"):
                     raw_bulletins = await self.redis.lrange("town:bulletin", 0, 2)
+                if need_redis_ret_cache and ret_cache_key is not None:
+                    cached_memories = deserialize_retrieval_rows(await self.redis.get(ret_cache_key))
+                    if cached_memories is not None:
+                        MEMORY_RETRIEVE_CACHE_TOTAL.labels(outcome="hit_redis").inc()
         except Exception:
             raw_active_ev = {}
             raw_bulletins = []
+            if need_redis_ret_cache:
+                cached_memories = None
+
+        # 事务外解析活跃事件并批量预取限量活动真实剩余库存（供决策 Prompt 注入稀缺性提示）
+        parsed_active_events: list[tuple[str, dict[str, Any]]] = []
+        limited_stocks: dict[str, int] = {}
+        if raw_active_ev:
+            import json as _json
+
+            for raw_ek, raw_ev in raw_active_ev.items():
+                try:
+                    ek = raw_ek.decode("utf-8") if isinstance(raw_ek, bytes | bytearray) else str(raw_ek)
+                    ev_text = raw_ev.decode("utf-8") if isinstance(raw_ev, bytes | bytearray) else str(raw_ev)
+                    ev_obj = _json.loads(ev_text)
+                    if isinstance(ev_obj, dict) and ev_obj.get("name"):
+                        eid = str(ev_obj.get("id") or ek)
+                        parsed_active_events.append((eid, ev_obj))
+                except Exception:
+                    continue
+
+            limited_eids = [eid for eid, ev_obj in parsed_active_events if isinstance(ev_obj.get("limited_item"), dict)]
+            if limited_eids and hasattr(self.redis, "get"):
+                try:
+                    from src.core.world.story_director import get_story_event_stock, story_stock_key
+
+                    if hasattr(self.redis, "pipeline"):
+                        spipe = self.redis.pipeline(transaction=False)
+                        for eid in limited_eids:
+                            spipe.get(story_stock_key(eid))
+                        stock_raws = await spipe.execute()
+                        for eid, raw_val in zip(limited_eids, stock_raws, strict=True):
+                            if raw_val is not None:
+                                text_val = (
+                                    raw_val.decode("utf-8") if isinstance(raw_val, bytes | bytearray) else str(raw_val)
+                                )
+                                limited_stocks[eid] = max(0, int(text_val))
+                    else:
+                        for eid in limited_eids:
+                            val = await get_story_event_stock(self.redis, eid, fallback=None)
+                            if val is not None:
+                                limited_stocks[eid] = val
+                except Exception:
+                    limited_stocks = {}
 
         # 单会话批量加载记忆、世界动态、反思、日报、传闻、关系与同场景角色（全程无外部 HTTP/Redis 阻塞）
         reflections_text = "暂无高层认知"
@@ -181,14 +277,23 @@ class PerceptionMixin:
         nearby_characters: list[dict[str, Any]] = []
         recent_actions: list[dict[str, Any]] = []
         current_location = state.get("location")
+        cache_miss_fetched = False
         async with db.session() as session:
-            if query_vec:
+            if cached_memories is not None:
+                memories = cached_memories
+            elif query_vec:
                 try:
                     mem_repo = MemoryRepository(session)
                     retrieval_service = RetrievalService(self.llm, mem_repo)
-                    memories = await retrieval_service.search_with_vec(
-                        character_id, query_vec, top_k=10, query_text=query
-                    )
+                    try:
+                        memories = await retrieval_service.search_with_vec(
+                            character_id, query_vec, top_k=10, query_text=query, use_cache=False
+                        )
+                    except TypeError:
+                        memories = await retrieval_service.search_with_vec(
+                            character_id, query_vec, top_k=10, query_text=query
+                        )
+                    cache_miss_fetched = True
                 except Exception as e:
                     await session.rollback()
                     logger.warning(
@@ -199,31 +304,31 @@ class PerceptionMixin:
             world_event_lines: list[str] = []
             world_events_text = "暂无近期世界动态"
             try:
-                # 优先展示进行中的 Story Director 微事件与节日（附带目标场景强联动提示）
+                # 优先展示进行中的 Story Director 微事件与节日（附带目标场景强联动与实时限量库存提示）
                 try:
-                    if raw_active_ev:
-                        import json as _json
-
+                    if parsed_active_events:
                         from src.runtime import get_scene_loader
 
                         scene_loader = get_scene_loader()
-                        for _ek, raw_ev in raw_active_ev.items():
-                            ev_text = raw_ev.decode("utf-8") if isinstance(raw_ev, bytes | bytearray) else str(raw_ev)
-                            ev_obj = _json.loads(ev_text)
-                            if not isinstance(ev_obj, dict) or not ev_obj.get("name"):
-                                continue
+                        for eid, ev_obj in parsed_active_events:
                             ev_scene = str(ev_obj.get("scene") or "").strip()
                             ev_desc = str(ev_obj.get("description") or "")[:90]
+                            lim_obj = ev_obj.get("limited_item")
+                            stock_tag = (
+                                format_limited_stock_hint(lim_obj, limited_stocks.get(eid))
+                                if isinstance(lim_obj, dict)
+                                else ""
+                            )
                             if ev_scene:
                                 scene_obj = scene_loader.get_scene(ev_scene) if scene_loader is not None else None
                                 scene_label = scene_obj.name if scene_obj is not None else ev_scene
                                 here_tag = "（就在你当前所在场景！）" if ev_scene == current_location else ""
                                 world_event_lines.append(
                                     f"- [小镇进行中事件 @ {scene_label}({ev_scene})] "
-                                    f"{ev_obj['name']}：{ev_desc}{here_tag}"
+                                    f"{ev_obj['name']}：{ev_desc}{here_tag}{stock_tag}"
                                 )
                             else:
-                                world_event_lines.append(f"- [小镇进行中节日] {ev_obj['name']}：{ev_desc}")
+                                world_event_lines.append(f"- [小镇进行中节日] {ev_obj['name']}：{ev_desc}{stock_tag}")
                 except Exception:
                     pass
 
@@ -392,6 +497,9 @@ class PerceptionMixin:
                     character_id=str(character_id),
                     error=str(e),
                 )
+
+        if cache_miss_fetched and query_vec and memories:
+            await set_cached_retrieval_results(self.redis, character_id, query_vec, 10, memories, query_text=query)
 
         known_users_text = "（暂无认识的用户）"
         try:

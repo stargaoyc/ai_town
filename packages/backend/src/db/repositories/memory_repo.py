@@ -256,20 +256,24 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         result = await self.session.execute(stmt)
         return list(result.scalars())
 
-    async def delete_by_ids(self, episode_ids: list[UUID]) -> None:
-        """按 ID 批量删除记忆（压缩归档成功后清理原始行）"""
+    async def delete_by_ids(self, episode_ids: list[UUID], *, character_id: UUID | None = None) -> None:
+        """按 ID 批量删除记忆（传入 character_id 时触发 16 HASH 分区裁剪）。"""
         if not episode_ids:
             return
         stmt = delete(MemoryEpisode).where(MemoryEpisode.id.in_(episode_ids))
+        if character_id is not None:
+            stmt = stmt.where(MemoryEpisode.character_id == character_id)
         await self.session.execute(stmt)
         await self.session.flush()
 
-    async def mark_reflected(self, episode_ids: list[UUID]) -> None:
-        """将指定记忆批量标记为已反思（ORM 批量 UPDATE）"""
+    async def mark_reflected(self, episode_ids: list[UUID], *, character_id: UUID | None = None) -> None:
+        """将指定记忆批量标记为已反思（传入 character_id 时触发 16 HASH 分区裁剪）。"""
         if not episode_ids:
             return
-        stmt = update(MemoryEpisode).where(MemoryEpisode.id.in_(episode_ids)).values(is_reflected=True)
-        await self.session.execute(stmt)
+        stmt = update(MemoryEpisode).where(MemoryEpisode.id.in_(episode_ids))
+        if character_id is not None:
+            stmt = stmt.where(MemoryEpisode.character_id == character_id)
+        await self.session.execute(stmt.values(is_reflected=True))
         await self.session.flush()
         logger.info("memory_marked_reflected", count=len(episode_ids))
 

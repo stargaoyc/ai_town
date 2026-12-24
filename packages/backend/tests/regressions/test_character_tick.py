@@ -615,3 +615,191 @@ class TestCharacterTickAndToolsRegressions:
         buy_lim_empty = await shop_mod.buy_item("matcha_basque", 1, current_money=500)
         assert buy_lim_empty["success"] is False
         assert "已售罄" in str(buy_lim_empty["error"])
+
+    def test_mixin_mro_contains_no_not_implemented_shadowing(self) -> None:
+        """防止 Mixin 类型桩遮蔽同级 Mixin 的真实方法实现（MRO 回归守卫）。"""
+        import inspect
+
+        from src.adapters.onebot import OneBotAdapter
+        from src.messaging.service import MessageService
+
+        for cls in (OneBotAdapter, CharacterTickEngine, LLMClient, MessageService):
+            for name, member in inspect.getmembers(cls, predicate=inspect.isfunction):
+                if name.startswith("__") and name.endswith("__"):
+                    continue
+                src = inspect.getsource(member)
+                assert "raise NotImplementedError" not in src, (
+                    f"{cls.__name__}.{name} resolved to a NotImplementedError stub (MRO shadowing)"
+                )
+
+    async def test_perception_injects_limited_event_stock_hints_and_uses_retrieval_cache(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.core.world.evolutions.event_evolution import EVENTS_KEY
+        from src.core.world.story_director import DEFAULT_STORY_EVENTS, story_stock_key
+        from src.memory.retrieval_service import invalidate_retrieval_cache
+
+        invalidate_retrieval_cache()
+
+        event_id = "story-2026-12-24-cafe_matcha_limited"
+        matcha_event = {**DEFAULT_STORY_EVENTS[0], "id": event_id}
+        stock_store: dict[str, str] = {story_stock_key(event_id): "1"}
+        kv_store: dict[str, str] = {}
+        search_calls = 0
+
+        class _Pipe:
+            def __init__(self, parent: Any) -> None:
+                self._parent = parent
+                self._ops: list[tuple[str, tuple[Any, ...]]] = []
+
+            def hgetall(self, key: str) -> None:
+                self._ops.append(("hgetall", (key,)))
+
+            def lrange(self, key: str, start: int, end: int) -> None:
+                self._ops.append(("lrange", (key, start, end)))
+
+            def get(self, key: str) -> None:
+                self._ops.append(("get", (key,)))
+
+            async def execute(self) -> list[Any]:
+                out: list[Any] = []
+                for op, args in self._ops:
+                    if op == "hgetall":
+                        out.append(await self._parent.hgetall(args[0]))
+                    elif op == "lrange":
+                        out.append(await self._parent.lrange(args[0], args[1], args[2]))
+                    elif op == "get":
+                        out.append(await self._parent.get(args[0]))
+                return out
+
+        class _FullRedis:
+            def pipeline(self, transaction: bool = False) -> _Pipe:
+                del transaction
+                return _Pipe(self)
+
+            async def hgetall(self, key: str) -> dict[str, str]:
+                if key == EVENTS_KEY:
+                    return {event_id: json.dumps(matcha_event, ensure_ascii=False)}
+                return {}
+
+            async def lrange(self, key: str, start: int, end: int) -> list[str]:
+                del key, start, end
+                return []
+
+            async def get(self, key: str) -> str | None:
+                if key in stock_store:
+                    return stock_store[key]
+                return kv_store.get(key)
+
+            async def set(self, key: str, value: str, ex: int | None = None) -> bool:
+                del ex
+                kv_store[key] = value
+                return True
+
+        class _FakeRetrievalSvc:
+            def __init__(self, llm: Any, repo: Any) -> None:
+                del llm, repo
+
+            async def search_with_vec(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+                nonlocal search_calls
+                del args, kwargs
+                search_calls += 1
+                return [{"id": CHAR_ID, "content": "上次在咖啡店喝到好喝的拿铁", "importance": 7}]
+
+        class _FakeLLM:
+            async def embed(self, text: str) -> list[float]:
+                del text
+                return [0.25, 0.75]
+
+        @asynccontextmanager
+        async def _fake_session() -> Any:
+            class _S:
+                async def rollback(self) -> None:
+                    pass
+
+                async def execute(self, stmt: Any) -> Any:
+                    del stmt
+                    return SimpleNamespace(scalars=lambda: [], all=lambda: [])
+
+            yield _S()
+
+        monkeypatch.setattr(settings, "memory_retrieval_cache_ttl_seconds", 20, raising=False)
+        monkeypatch.setattr(db_singleton, "session", _fake_session)
+        monkeypatch.setattr(
+            perception_module,
+            "PlanRepository",
+            lambda s: SimpleNamespace(get_active_plans=lambda *_a, **_k: async_val([])),
+        )
+        monkeypatch.setattr(perception_module, "RetrievalService", _FakeRetrievalSvc)
+        monkeypatch.setattr(
+            perception_module,
+            "WorldEventRepository",
+            lambda s: SimpleNamespace(get_recent_notable=lambda *_a, **_k: async_val([])),
+        )
+        monkeypatch.setattr(
+            perception_module,
+            "ReflectionRepository",
+            lambda s: SimpleNamespace(
+                search_semantic=lambda *_a, **_k: async_val([]),
+                get_by_character=lambda *_a, **_k: async_val([]),
+            ),
+        )
+        monkeypatch.setattr(
+            perception_module,
+            "DiaryRepository",
+            lambda s: SimpleNamespace(get_latest=lambda *_a, **_k: async_val(None)),
+        )
+        monkeypatch.setattr(
+            perception_module,
+            "MemoryRepository",
+            lambda s: SimpleNamespace(fetch_recent_gossip=lambda *_a, **_k: async_val([])),
+        )
+        monkeypatch.setattr(
+            perception_module,
+            "RelationRepository",
+            lambda s: SimpleNamespace(get_relations=lambda *_a, **_k: async_val([])),
+        )
+        monkeypatch.setattr(
+            perception_module,
+            "CharacterRepository",
+            lambda s: SimpleNamespace(get_characters_by_location=lambda *_a, **_k: async_val([])),
+        )
+        monkeypatch.setattr(
+            perception_module,
+            "ActionRepository",
+            lambda s: SimpleNamespace(get_by_character=lambda *_a, **_k: async_val([])),
+        )
+        monkeypatch.setattr(
+            perception_module,
+            "PersonMemoryService",
+            lambda **_k: SimpleNamespace(get_top_users_context=lambda *_a, **_kw: async_val("")),
+        )
+
+        engine = CharacterTickEngine(
+            redis=cast(Redis, _FullRedis()),
+            registry=ActionRegistry(),
+            llm=cast(LLMClient, _FakeLLM()),
+            prompts=PromptTemplates(),
+        )
+        base = {
+            "character": SimpleNamespace(id=CHAR_ID, name="小艾", traits={}),
+            "state": {"location": "cafe", "mood": "calm"},
+            "world": {"tick_id": "1", "world_time": "2026-12-24T10:00:00+08:00"},
+        }
+
+        # 首次感知：命中限量库存 1 份提示 + 执行 1 次向量检索并写入短 TTL 缓存
+        ctx1 = await engine._enrich_perception(CHAR_ID, base)
+        assert "仅剩最后 1 份" in ctx1["world_events"]
+        assert "matcha_basque" in ctx1["world_events"]
+        assert "就在你当前所在场景" in ctx1["world_events"]
+        assert search_calls == 1
+        assert len(ctx1["memories"]) == 1
+
+        # 第二次同语义感知（清空 L1 验证跨副本 L2 Redis 检索缓存 + 实时展示「已售罄」）
+        invalidate_retrieval_cache(CHAR_ID)
+        stock_store[story_stock_key(event_id)] = "0"
+        ctx2 = await engine._enrich_perception(CHAR_ID, base)
+        assert search_calls == 1
+        assert ctx2["memories"][0]["id"] == CHAR_ID
+        assert "今日已售罄" in ctx2["world_events"]
+        invalidate_retrieval_cache()

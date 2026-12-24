@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from redis.asyncio import Redis
@@ -27,14 +27,15 @@ class ReactMixin:
     llm: LLMClient
     prompts: PromptTemplates
 
-    async def _decide(
-        self,
-        character_id: UUID,
-        context: dict[str, Any],
-        candidates: list[Action],
-        tool_observations: list[dict[str, Any]] | None = None,
-    ) -> DecisionResult:
-        raise NotImplementedError
+    if TYPE_CHECKING:
+
+        async def _decide(
+            self,
+            character_id: UUID,
+            context: dict[str, Any],
+            candidates: list[Action],
+            tool_observations: list[dict[str, Any]] | None = None,
+        ) -> DecisionResult: ...
 
     async def _run_react_loop(
         self,

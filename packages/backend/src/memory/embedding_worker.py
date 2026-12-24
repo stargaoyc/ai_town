@@ -136,6 +136,7 @@ class EmbeddingWorker:
         failed_count = 0
         circuit_break_count = 0
         dedup_count = 0
+        updated_char_ids: set[Any] = set()
         async with self.session_factory() as write_session:
             repo = MemoryRepository(write_session)
             for i, (ep_id, ep_char_id, _content, ep_ts, ep_fail_count) in enumerate(snapshots):
@@ -164,6 +165,7 @@ class EmbeddingWorker:
                         embedding=embedding,
                     )
                     success_count += 1
+                    updated_char_ids.add(ep_char_id)
                 except Exception as e:
                     failed_count += 1
                     await repo.mark_embedding_failed(
@@ -183,6 +185,12 @@ class EmbeddingWorker:
                     )
 
             await write_session.commit()
+
+        if updated_char_ids:
+            from src.memory.retrieval_service import invalidate_retrieval_cache
+
+            for cid in updated_char_ids:
+                invalidate_retrieval_cache(cid)
 
         EMBEDDING_EPISODES_TOTAL.labels(status="success").inc(success_count)
         EMBEDDING_EPISODES_TOTAL.labels(status="failed").inc(failed_count)

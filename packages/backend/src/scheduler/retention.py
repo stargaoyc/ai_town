@@ -338,7 +338,7 @@ async def run_memory_retention_cycle(
                 materialized=False,
             )
             await repo.add(archive)
-            await repo.delete_by_ids(source_ids)
+            await repo.delete_by_ids(source_ids, character_id=character_id)
             archived_groups += 1
 
         scope: Any = (

@@ -755,7 +755,7 @@ class TestMessagingNotificationsAndEventBusRegressions:
         assert ws_mod._is_cancel_frame('{"type": "cancel"}') is True
         assert ws_mod._is_cancel_frame('{"type": "message", "content": "hi"}') is False
 
-        token = create_token("resident", role="viewer")
+        token = create_token("resident", claims={"role": "viewer"})
         incoming_queue: asyncio.Queue[str | None] = asyncio.Queue()
         await incoming_queue.put(json.dumps({"type": "message", "content": "讲个长故事"}))
 
