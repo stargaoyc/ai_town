@@ -255,6 +255,22 @@ export const api = {
       { method: "POST" },
     );
   },
+  correctPersonMemoryEntry: (
+    characterId: string,
+    entryId: string,
+    content: string,
+    userId?: string,
+  ) => {
+    const qs = userId ? `?user_id=${encodeURIComponent(userId)}` : "";
+    return request<{
+      success: boolean;
+      superseded_entry_id: string;
+      entry: PersonMemoryFactEntry;
+    }>(`/characters/${characterId}/person-memory/entries/${entryId}${qs}`, {
+      method: "PUT",
+      body: JSON.stringify({ content }),
+    });
+  },
   exportCharacterKeepsakeMarkdown: async (
     characterId: string,
     userId?: string,

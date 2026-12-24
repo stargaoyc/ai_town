@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import suppress
 from typing import Any
 from uuid import UUID
 
@@ -241,6 +242,18 @@ class WebSocketManager:
 router = APIRouter()
 
 
+def _is_cancel_frame(raw: str) -> bool:
+    """判断入站帧是否为流式生成中止控制帧 `{"type": "cancel"}`。"""
+    text = raw.strip()
+    if not text.startswith("{"):
+        return False
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(data, dict) and data.get("type") == "cancel"
+
+
 def _parse_incoming(raw: str) -> str | None:
     """解析入站消息，返回用户文本内容
 
@@ -406,18 +419,97 @@ async def ws_chat_endpoint(
             error=str(e),
         )
 
-    # === 消息循环 ===
+    # === 消息循环（支持流式生成期间接收 {"type": "cancel"} 主动中止） ===
+    active_reply_task: asyncio.Task[None] | None = None
+    pending_recv_task: asyncio.Task[str] | None = None
+    queued_raw_messages: list[str] = []
+
+    async def _run_reply_pipeline(
+        content_text: str,
+        llm_client: LLMClient,
+        prompts_obj: PromptTemplates,
+    ) -> None:
+        # 发送流式开始帧
+        await asyncio.wait_for(
+            websocket.send_json({"type": "reply_start", "character_id": character_id}),
+            timeout=_WS_SEND_TIMEOUT_SECONDS,
+        )
+
+        async def _push_delta(delta: str) -> None:
+            try:
+                await asyncio.wait_for(
+                    websocket.send_json({"type": "reply_delta", "delta": delta, "character_id": character_id}),
+                    timeout=_WS_SEND_TIMEOUT_SECONDS,
+                )
+            except Exception:
+                pass
+
+        try:
+            async with db.session() as session:
+                svc = MessageService(
+                    session=session,
+                    llm=llm_client,
+                    prompts=prompts_obj,
+                    redis=get_redis(),
+                )
+                result = await svc.handle_user_message(
+                    character_id=cid,
+                    user_id=user_id,
+                    platform=platform,
+                    content=content_text,
+                    on_delta=_push_delta,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.error(
+                "ws_message_handle_failed",
+                user_id=user_id,
+                character_id=character_id,
+                error=str(e),
+                exc_info=True,
+            )
+            await asyncio.wait_for(
+                websocket.send_json(_safe_error("Message handling failed, please retry")),
+                timeout=_WS_SEND_TIMEOUT_SECONDS,
+            )
+            return
+
+        reply_payload = {
+            "type": "reply",
+            "content": result["content"],
+            "conversation_id": str(result["conversation_id"]) if result["conversation_id"] else "",
+            "message_id": str(result["message_id"]) if result["message_id"] else "",
+            "tokens": result["tokens"],
+            "cost": result["cost"],
+            "error": result.get("error"),
+            "memory_cues": result.get("memory_cues") or None,
+        }
+        await asyncio.wait_for(websocket.send_json(reply_payload), timeout=_WS_SEND_TIMEOUT_SECONDS)
+
     try:
         while True:
-            try:
-                raw = await websocket.receive_text()
-            except WebSocketDisconnect:
-                logger.info(
-                    "ws_client_disconnected",
-                    user_id=user_id,
-                    character_id=character_id,
-                )
-                break
+            if queued_raw_messages:
+                raw = queued_raw_messages.pop(0)
+            else:
+                try:
+                    if pending_recv_task is not None:
+                        recv_t = pending_recv_task
+                        pending_recv_task = None
+                        raw = await recv_t
+                    else:
+                        raw = await websocket.receive_text()
+                except WebSocketDisconnect:
+                    logger.info(
+                        "ws_client_disconnected",
+                        user_id=user_id,
+                        character_id=character_id,
+                    )
+                    break
+
+            # 空闲状态下收到 cancel 帧安全忽略
+            if _is_cancel_frame(raw):
+                continue
 
             # 解析入站消息
             content = _parse_incoming(raw)
@@ -456,75 +548,54 @@ async def ws_chat_endpoint(
                 )
                 continue
 
-            # 发送流式开始帧
-            try:
-                await asyncio.wait_for(
-                    websocket.send_json({"type": "reply_start", "character_id": character_id}),
-                    timeout=_WS_SEND_TIMEOUT_SECONDS,
+            # 并发监听：在流式生成期间继续监听客户端 {"type": "cancel"} 控制帧或断连
+            active_reply_task = asyncio.create_task(_run_reply_pipeline(content, llm_client, prompts_obj))
+            disconnected = False
+            while not active_reply_task.done():
+                if pending_recv_task is None:
+                    pending_recv_task = asyncio.create_task(websocket.receive_text())
+                done, _ = await asyncio.wait(
+                    {active_reply_task, pending_recv_task},
+                    return_when=asyncio.FIRST_COMPLETED,
                 )
-            except Exception:
+                if pending_recv_task in done:
+                    recv_finished = pending_recv_task
+                    pending_recv_task = None
+                    try:
+                        next_raw = recv_finished.result()
+                    except WebSocketDisconnect:
+                        active_reply_task.cancel()
+                        with suppress(asyncio.CancelledError, Exception):
+                            await active_reply_task
+                        disconnected = True
+                        break
+                    if _is_cancel_frame(next_raw):
+                        active_reply_task.cancel()
+                        with suppress(asyncio.CancelledError, Exception):
+                            await active_reply_task
+                        with suppress(Exception):
+                            await asyncio.wait_for(
+                                websocket.send_json({"type": "reply_cancelled", "character_id": character_id}),
+                                timeout=_WS_SEND_TIMEOUT_SECONDS,
+                            )
+                        logger.info("ws_reply_cancelled_by_client", user_id=user_id, character_id=character_id)
+                        break
+                    queued_raw_messages.append(next_raw)
+
+            if disconnected:
                 break
 
-            async def _push_delta(delta: str) -> None:
-                try:
-                    await asyncio.wait_for(
-                        websocket.send_json({"type": "reply_delta", "delta": delta, "character_id": character_id}),
-                        timeout=_WS_SEND_TIMEOUT_SECONDS,
-                    )
-                except Exception:
-                    pass
-
-            # 调用 MessageService 流式处理用户消息（注入 Redis 以获取世界时间、天气与事件）
-            try:
-                async with db.session() as session:
-                    svc = MessageService(
-                        session=session,
-                        llm=llm_client,
-                        prompts=prompts_obj,
-                        redis=get_redis(),
-                    )
-                    result = await svc.handle_user_message(
-                        character_id=cid,
+            if active_reply_task.done() and not active_reply_task.cancelled():
+                reply_exc = active_reply_task.exception()
+                if reply_exc is not None:
+                    logger.warning(
+                        "ws_send_reply_failed",
                         user_id=user_id,
-                        platform=platform,
-                        content=content,
-                        on_delta=_push_delta,
+                        character_id=character_id,
+                        error=str(reply_exc),
                     )
-            except Exception as e:
-                logger.error(
-                    "ws_message_handle_failed",
-                    user_id=user_id,
-                    character_id=character_id,
-                    error=str(e),
-                    exc_info=True,
-                )
-                await asyncio.wait_for(
-                    websocket.send_json(_safe_error("Message handling failed, please retry")),
-                    timeout=_WS_SEND_TIMEOUT_SECONDS,
-                )
-                continue
-
-            # 推送最终权威回复帧（兼容非流式客户端并携带持久化 message_id / usage / error）
-            reply_payload = {
-                "type": "reply",
-                "content": result["content"],
-                "conversation_id": str(result["conversation_id"]) if result["conversation_id"] else "",
-                "message_id": str(result["message_id"]) if result["message_id"] else "",
-                "tokens": result["tokens"],
-                "cost": result["cost"],
-                "error": result.get("error"),
-                "memory_cues": result.get("memory_cues") or None,
-            }
-            try:
-                await asyncio.wait_for(websocket.send_json(reply_payload), timeout=_WS_SEND_TIMEOUT_SECONDS)
-            except Exception as e:
-                logger.warning(
-                    "ws_send_reply_failed",
-                    user_id=user_id,
-                    character_id=character_id,
-                    error=str(e),
-                )
-                break
+                    break
+            active_reply_task = None
 
     except WebSocketDisconnect:
         logger.info(
@@ -550,6 +621,11 @@ async def ws_chat_endpoint(
         except Exception:
             pass
     finally:
+        for t in (active_reply_task, pending_recv_task):
+            if t is not None and not t.done():
+                t.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await t
         await manager._evict_if_current(user_id, character_id, websocket)
         try:
             if websocket.client_state == WebSocketState.CONNECTED:

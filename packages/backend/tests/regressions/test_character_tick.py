@@ -1,0 +1,617 @@
+"""角色 Tick、工具调用、商店稀缺经济与关系/唤醒域审计回归测试。"""
+
+from __future__ import annotations
+
+import json
+from contextlib import asynccontextmanager
+from datetime import date, datetime
+from types import SimpleNamespace
+from typing import Any, cast
+from uuid import UUID
+
+import pytest
+from fastapi import HTTPException
+from redis.asyncio import Redis
+
+import src.core.character.perception as perception_module
+import src.core.character.tick as tick_module
+from src.actions import ActionRegistry, DecisionResult
+from src.config import settings
+from src.core.character.tick import CharacterTickEngine
+from src.db.session import db as db_singleton
+from src.llm import LLMClient, PromptTemplates
+from tests.regressions.helpers import CHAR_ID, StubRedis, async_val, make_tick_engine
+
+
+class TestToolMoodAndInventorySafety:
+    async def test_tool_inventory_delta_does_not_mutate_original_dict(self) -> None:
+        redis = StubRedis()
+        engine = make_tick_engine(redis)
+        original_inv = {"coffee": 1}
+        context: dict[str, Any] = {"state": {"inventory": original_inv}}
+
+        await engine._apply_tool_deltas(CHAR_ID, {"inventory_delta": {"coffee": 2}}, context)
+
+        assert original_inv == {"coffee": 1}
+        assert context["state"]["inventory"] == {"coffee": 3}
+
+    async def test_tool_mood_delta_anchors_continuous_emotion_evolution(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(settings, "continuous_emotion_enabled", True, raising=False)
+        captured_updates: list[dict[str, Any]] = []
+
+        class _FakeActionRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def add(self, record: Any) -> Any:
+                return record
+
+        class _FakeCharRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def update_state(self, character_id: UUID, **kwargs: Any) -> None:
+                del character_id
+                captured_updates.append(kwargs)
+
+        @asynccontextmanager
+        async def _fake_session() -> Any:
+            class _S:
+                def add(self, obj: Any) -> None:
+                    del obj
+
+            yield _S()
+
+        monkeypatch.setattr(tick_module, "ActionRepository", _FakeActionRepo)
+        monkeypatch.setattr(tick_module, "CharacterRepository", _FakeCharRepo)
+        monkeypatch.setattr(db_singleton, "session", _fake_session)
+
+        redis = StubRedis()
+        engine = make_tick_engine(redis)
+        context: dict[str, Any] = {
+            "character": SimpleNamespace(id=CHAR_ID, name="小春", traits={"personality": ["温和"]}),
+            "state": {
+                "location": "home",
+                "stamina": 80,
+                "satiety": 80,
+                "money": 100,
+                "mood": "angry",
+                "mood_valence": -0.75,
+                "mood_arousal": 0.85,
+            },
+            "world": {},
+        }
+        await engine._apply_tool_deltas(CHAR_ID, {"mood_delta": "happy"}, context)
+        assert context.get("tool_mood_override") == "happy"
+
+        await engine._execute_action(CHAR_ID, DecisionResult(action="wait", reason="放松一下"), context)
+
+        assert len(captured_updates) == 1
+        assert captured_updates[0]["mood_valence"] is not None
+        assert float(captured_updates[0]["mood_valence"]) > 0.0
+        assert captured_updates[0]["mood"] != "angry"
+        assert "tool_mood_override" not in context
+
+
+class TestPerceptionEmbedOutsideDbSession:
+    async def test_embed_runs_before_opening_retrieval_db_session(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        events: list[str] = []
+        active_sessions = 0
+
+        @asynccontextmanager
+        async def _tracking_session() -> Any:
+            nonlocal active_sessions
+            active_sessions += 1
+            events.append("db_enter")
+            try:
+
+                class _S:
+                    async def rollback(self) -> None:
+                        pass
+
+                yield _S()
+            finally:
+                active_sessions -= 1
+                events.append("db_exit")
+
+        class _FakePlanRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def get_active_plans(self, *args: Any, **kwargs: Any) -> list[Any]:
+                del args, kwargs
+                return []
+
+        class _FakeRetrievalService:
+            def __init__(self, llm: Any, repo: Any) -> None:
+                del llm, repo
+
+            async def search_with_vec(self, *args: Any, **kwargs: Any) -> list[Any]:
+                del args, kwargs
+                return []
+
+        class _FakeLLM:
+            async def embed(self, text: str) -> list[float]:
+                del text
+                assert active_sessions == 0, "llm.embed must not run inside an active DB session"
+                events.append("llm_embed")
+                return [0.5, 0.5]
+
+        monkeypatch.setattr(db_singleton, "session", _tracking_session)
+        monkeypatch.setattr(perception_module, "PlanRepository", _FakePlanRepo)
+        monkeypatch.setattr(perception_module, "RetrievalService", _FakeRetrievalService)
+        monkeypatch.setattr(
+            perception_module,
+            "WorldEventRepository",
+            lambda s: SimpleNamespace(get_recent_notable=lambda *_a, **_k: async_val([])),
+        )
+        monkeypatch.setattr(
+            perception_module,
+            "ReflectionRepository",
+            lambda s: SimpleNamespace(
+                search_semantic=lambda *_a, **_k: async_val([]),
+                get_by_character=lambda *_a, **_k: async_val([]),
+            ),
+        )
+        monkeypatch.setattr(
+            perception_module,
+            "DiaryRepository",
+            lambda s: SimpleNamespace(get_latest=lambda *_a, **_k: async_val(None)),
+        )
+        monkeypatch.setattr(
+            perception_module,
+            "MemoryRepository",
+            lambda s: SimpleNamespace(fetch_recent_gossip=lambda *_a, **_k: async_val([])),
+        )
+        monkeypatch.setattr(
+            perception_module,
+            "RelationRepository",
+            lambda s: SimpleNamespace(get_relations=lambda *_a, **_k: async_val([])),
+        )
+        monkeypatch.setattr(
+            perception_module,
+            "CharacterRepository",
+            lambda s: SimpleNamespace(get_characters_by_location=lambda *_a, **_k: async_val([])),
+        )
+        monkeypatch.setattr(
+            perception_module,
+            "PersonMemoryService",
+            lambda **_k: SimpleNamespace(get_top_users_context=lambda *_a, **_kw: async_val("")),
+        )
+
+        engine = CharacterTickEngine(
+            redis=cast(Redis, StubRedis()),
+            registry=ActionRegistry(),
+            llm=cast(LLMClient, _FakeLLM()),
+            prompts=PromptTemplates(),
+        )
+        base = {
+            "character": SimpleNamespace(id=CHAR_ID, name="小艾", traits={}),
+            "state": {"location": "cafe", "mood": "calm"},
+            "world": {"tick_id": "1", "world_time": "2026-07-01T10:00:00+08:00"},
+        }
+        await engine._enrich_perception(CHAR_ID, base)
+        assert "llm_embed" in events
+        embed_idx = events.index("llm_embed")
+        assert events[embed_idx - 1] == "db_exit"
+
+
+class TestCharacterTickAndToolsRegressions:
+    async def test_create_plans_deduplicates_within_same_batch_and_mixed_timezones(self) -> None:
+        from src.core.character.plan_applier import PlanChangeApplier
+
+        created: list[dict[str, Any]] = []
+
+        class _FakePlanRepo:
+            async def get_active_plans(self, character_id: UUID, world_time: datetime | None = None) -> list[Any]:
+                del character_id, world_time
+                return [SimpleNamespace(title="晚上去图书馆借诗集", deadline=datetime(2026, 7, 1, 20, 0))]
+
+            async def create_plan(self, character_id: UUID, **fields: Any) -> Any:
+                del character_id
+                created.append(fields)
+                return SimpleNamespace(title=fields["title"], deadline=fields.get("deadline"))
+
+        count = await PlanChangeApplier.create_plans(
+            cast(Any, _FakePlanRepo()),
+            CHAR_ID,
+            [
+                {"title": "晚上去图书馆借诗集", "type": "short_term", "deadline": "2026-07-01T21:00:00+08:00"},
+                {"title": "去咖啡店品尝抹茶巴斯克", "type": "short_term"},
+                {"title": "去咖啡店品尝抹茶巴斯克", "type": "short_term"},
+            ],
+        )
+        assert count == 1
+        assert [c["title"] for c in created] == ["去咖啡店品尝抹茶巴斯克"]
+
+    def test_recent_actions_diversity_hint_and_character_boundaries(self) -> None:
+        from src.core.character.decision_builder import format_personality_with_growth, format_recent_actions_text
+        from src.core.character.social import _personality_text
+
+        repeated = [
+            {"action_id": "work_parttime_cafe", "action_name": "咖啡店打工", "location": "cafe"},
+            {"action_id": "work_parttime_cafe", "action_name": "咖啡店打工", "location": "cafe"},
+            {"action_id": "move", "action_name": "移动", "location": "cafe"},
+        ]
+        hint_text = format_recent_actions_text(repeated)
+        assert "多样性提示" in hint_text
+        assert "连续 2 次" in hint_text
+
+        sleeping = [
+            {"action_id": "sleep", "action_name": "睡觉", "location": "home"},
+            {"action_id": "sleep", "action_name": "睡觉", "location": "home"},
+        ]
+        assert "多样性提示" not in format_recent_actions_text(sleeping)
+
+        traits = {
+            "personality": ["沉稳", "内敛"],
+            "dislikes": ["浪费", "混乱"],
+            "social_boundaries": ["不喜欢被人打断工作"],
+        }
+        decision_persona = format_personality_with_growth(traits)
+        assert "浪费" in decision_persona and "不喜欢被人打断工作" in decision_persona
+
+        social_persona = _personality_text(cast(Any, SimpleNamespace(traits=traits)))
+        assert "讨厌：浪费、混乱" in social_persona and "底线：不喜欢被人打断工作" in social_persona
+
+    async def test_social_tools_auto_inject_character_id_and_accept_shop_items(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.tools import registry as reg_mod
+        from src.tools.registry import ToolRegistry
+
+        async def _all_enabled() -> set[str]:
+            return set(reg_mod.TOOL_REGISTRY.keys())
+
+        monkeypatch.setattr(reg_mod, "get_enabled_tools", _all_enabled)
+        registry = ToolRegistry()
+        target_id = "01964000-0000-7000-8000-0000000000bb"
+        ctx = {
+            "character_id": str(CHAR_ID),
+            "state": {"inventory": {"coffee": 2}, "mood": "happy"},
+            "relations": {target_id: 50},
+        }
+
+        gift_res = await registry.call_tool_with_context(
+            "social.give_gift", {"target_id": target_id, "item_id": "coffee"}, ctx
+        )
+        assert gift_res["success"] is True
+        assert gift_res["result"]["success"] is True
+        assert gift_res["result"]["character_id"] == str(CHAR_ID)
+        assert gift_res["result"]["item_name"] == "咖啡"
+
+        date_res = await registry.call_tool_with_context(
+            "social.invite_date", {"target_id": target_id, "scene_id": "cafe"}, ctx
+        )
+        assert date_res["success"] is True
+        assert date_res["result"]["success"] is True
+        assert date_res["result"]["character_id"] == str(CHAR_ID)
+
+        conflict_res = await registry.call_tool_with_context(
+            "social.resolve_conflict", {"target_id": target_id, "conflict_type": "misunderstanding"}, ctx
+        )
+        assert conflict_res["success"] is True
+        assert conflict_res["result"]["success"] is True
+        assert conflict_res["result"]["character_id"] == str(CHAR_ID)
+
+    async def test_group_activity_defers_redis_flush_until_post_commit(self) -> None:
+        from src.memory.group_activity_service import GroupActivityService
+
+        redis_writes: list[tuple[str, dict[str, str]]] = []
+
+        class _FakeRedis:
+            async def set(self, key: str, value: str, nx: bool = False, ex: int | None = None) -> bool:
+                del key, value, nx, ex
+                return True
+
+            async def hset(self, key: str, mapping: dict[str, str] | None = None, **kwargs: Any) -> int:
+                del kwargs
+                redis_writes.append((key, dict(mapping or {})))
+                return len(mapping or {})
+
+            async def expire(self, key: str, ttl: int) -> bool:
+                del key, ttl
+                return True
+
+        class _FakeSession:
+            async def execute(self, stmt: Any) -> Any:
+                del stmt
+                return SimpleNamespace(first=lambda: (40, "好朋友"))
+
+        class _FakeEpSvc:
+            async def create_episode(self, *args: Any, **kwargs: Any) -> Any:
+                del args, kwargs
+                return object()
+
+        char_b = UUID("01964000-0000-7000-8000-0000000000bb")
+        redis = _FakeRedis()
+        svc = GroupActivityService(cast(Any, _FakeSession()), cast(Any, _FakeEpSvc()))
+        await svc.persist(
+            initiator_id=CHAR_ID,
+            participants=[{"id": str(CHAR_ID), "name": "小春"}, {"id": str(char_b), "name": "春树"}],
+            location="cafe",
+            narrative="一起喝了下午茶",
+            redis=redis,
+            defer_redis=True,
+        )
+        assert redis_writes == []
+
+        flushed = await svc.flush_pending_redis(redis)
+        assert flushed == 2
+        assert all(mapping["notes"] == "好朋友" for _k, mapping in redis_writes)
+
+    async def test_relation_graph_cached_empty_notes_decodes_to_none(self) -> None:
+        from src.modules.relation.graph import RelationGraph
+
+        target_id = UUID("01964000-0000-7000-8000-0000000000bb")
+
+        class _CacheRedis:
+            async def hgetall(self, key: str) -> dict[str, str]:
+                del key
+                return {
+                    "relationship_type": "friend",
+                    "strength": "55",
+                    "notes": "",
+                    "last_interaction_at": "",
+                }
+
+        graph = RelationGraph(cast(Any, object()), cast(Redis, _CacheRedis()))
+        snap = await graph.get_relation(CHAR_ID, target_id)
+        assert snap is not None
+        assert snap.notes is None
+        assert snap.strength == 55
+
+    async def test_relation_graph_defer_cache_flushes_only_after_commit(self) -> None:
+        from src.db.models.relation import Relation
+        from src.modules.relation.graph import RelationGraph
+
+        target_id = UUID("01964000-0000-7000-8000-0000000000cc")
+        redis_writes: list[str] = []
+
+        class _SpyRedis:
+            async def hset(self, key: str, mapping: dict[str, str] | None = None, **kwargs: Any) -> int:
+                del mapping, kwargs
+                redis_writes.append(key)
+                return 1
+
+            async def expire(self, key: str, ttl: int) -> bool:
+                del key, ttl
+                return True
+
+        class _FakeRelRepo:
+            def __init__(self) -> None:
+                self.data: dict[tuple[UUID, UUID], Relation] = {}
+
+            async def get_or_create(self, cid: UUID, tid: UUID) -> Relation:
+                if (cid, tid) not in self.data:
+                    self.data[(cid, tid)] = Relation(
+                        character_id=cid,
+                        target_id=tid,
+                        strength=20,
+                        relationship_type="acquaintance",
+                    )
+                return self.data[(cid, tid)]
+
+            async def update_relation(self, cid: UUID, tid: UUID, **fields: Any) -> None:
+                rel = self.data[(cid, tid)]
+                for k, v in fields.items():
+                    setattr(rel, k, v)
+
+        graph = RelationGraph(cast(Any, object()), cast(Redis, _SpyRedis()), defer_cache=True)
+        graph.repo = cast(Any, _FakeRelRepo())
+
+        await graph.update_on_interaction(CHAR_ID, target_id, strength_delta=5)
+        assert redis_writes == []
+
+        flushed = await graph.flush_cache()
+        assert flushed >= 2
+        assert len(redis_writes) == flushed
+        assert await graph.flush_cache() == 0
+
+    async def test_event_driven_wakeup_schedule_and_interrupt(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from src.core.wakeup import (
+            filter_due_characters,
+            schedule_character_wakeup,
+            trigger_immediate_wakeup,
+        )
+
+        class _ZSetRedis:
+            def __init__(self) -> None:
+                self.zsets: dict[str, dict[str, float]] = {}
+
+            async def zadd(self, key: str, mapping: dict[str, float]) -> int:
+                self.zsets.setdefault(key, {}).update(mapping)
+                return len(mapping)
+
+            async def zscore(self, key: str, member: str) -> float | None:
+                return self.zsets.get(key, {}).get(member)
+
+            async def zrange(self, key: str, start: int, end: int) -> list[str]:
+                items = sorted(self.zsets.get(key, {}).items(), key=lambda p: p[1])
+                members = [m for m, _s in items]
+                return members[start:] if end == -1 else members[start : end + 1]
+
+            async def zrangebyscore(self, key: str, min_s: Any, max_s: float) -> list[str]:
+                del min_s
+                items = sorted(self.zsets.get(key, {}).items(), key=lambda p: p[1])
+                return [m for m, score in items if score <= max_s]
+
+        monkeypatch.setattr(settings, "event_driven_wakeup_enabled", True, raising=False)
+        redis = _ZSetRedis()
+        c_busy = UUID("01964000-0000-7000-8000-0000000000c1")
+        c_new = UUID("01964000-0000-7000-8000-0000000000c2")
+
+        wakeup_ts = await schedule_character_wakeup(
+            redis, c_busy, duration_minutes=60, clock_multiplier=1 / 3, now_ts=1000.0
+        )
+        assert wakeup_ts is not None and wakeup_ts > 1050.0
+
+        due = await filter_due_characters(redis, [c_busy, c_new], now_ts=1010.0)
+        assert due == [c_new]
+
+        await trigger_immediate_wakeup(redis, c_busy)
+        due_after = await filter_due_characters(redis, [c_busy, c_new], now_ts=1010.0)
+        assert due_after == [c_busy, c_new]
+
+    def test_emergence_telemetry_calculations(self) -> None:
+        from src.observability.emergence import (
+            compute_action_entropy,
+            compute_commitment_fulfillment_rate,
+            compute_relation_dispersion,
+            compute_scene_gini,
+        )
+
+        uniform = compute_action_entropy({"move": 10, "chat_with": 10, "eat": 10, "read_book": 10})
+        assert uniform.normalized_entropy == 1.0
+        assert uniform.shannon_entropy == 2.0
+
+        monotone = compute_action_entropy({"relax": 50})
+        assert monotone.normalized_entropy == 0.0
+        assert monotone.dominant_action == "relax"
+
+        assert compute_scene_gini({"cafe": 4, "park": 4, "library": 4}) == 0.0
+        assert compute_scene_gini({"cafe": 12, "park": 0, "library": 0}) > 0.6
+
+        disp = compute_relation_dispersion([20, 45, 75, 95])
+        assert disp.total_edges == 4
+        assert disp.best_friend_ratio == 0.25
+        assert disp.std_strength > 20.0
+        assert compute_commitment_fulfillment_rate(4, 3) == 0.75
+        assert compute_commitment_fulfillment_rate(0, 0) == 1.0
+
+    async def test_media_tools_opt_in_and_a2a_feature_flag(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from starlette.requests import Request
+
+        import src.api.interop as interop_mod
+        from src.tools.registry import get_enabled_tools, invalidate_enabled_cache
+
+        invalidate_enabled_cache()
+        monkeypatch.setattr(settings, "media_tools_enabled", False, raising=False)
+        monkeypatch.setattr("src.tools.registry._get_redis", lambda: None)
+        tools_off = await get_enabled_tools()
+        assert "media.draw_image" not in tools_off
+        assert "shop.buy_item" in tools_off
+
+        invalidate_enabled_cache()
+        monkeypatch.setattr(settings, "media_tools_enabled", True, raising=False)
+        tools_on = await get_enabled_tools()
+        assert "media.draw_image" in tools_on
+
+        monkeypatch.setattr(settings, "a2a_enabled", False, raising=False)
+        req = Request(
+            {
+                "type": "http",
+                "method": "GET",
+                "path": "/.well-known/agent.json",
+                "scheme": "http",
+                "server": ("testserver", 80),
+                "headers": [],
+                "query_string": b"",
+            }
+        )
+        with pytest.raises(HTTPException) as exc_404:
+            await interop_mod.get_town_agent_card(req)
+        assert exc_404.value.status_code == 404
+
+    async def test_list_tool_servers_marks_partially_enabled_namespace_enabled(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.api.tools import list_tool_servers
+        from src.tools.registry import invalidate_enabled_cache
+
+        invalidate_enabled_cache()
+        monkeypatch.setattr(settings, "redundant_readonly_tools_enabled", False, raising=False)
+        monkeypatch.setattr(settings, "media_tools_enabled", False, raising=False)
+        monkeypatch.setattr("src.tools.registry._get_redis", lambda: None)
+
+        res = await list_tool_servers()
+        by_name = {item["name"]: item for item in res["data"]}
+        assert by_name["world"]["enabled"] is True
+        assert by_name["self_info"]["enabled"] is True
+        assert by_name["media"]["enabled"] is False
+        invalidate_enabled_cache()
+
+    async def test_has_daily_plan_on_applies_limit_one_for_multi_daily_plans(self) -> None:
+        from src.db.repositories.plan_repo import PlanRepository
+
+        captured_sql: list[str] = []
+
+        class _CaptureSession:
+            async def execute(self, stmt: Any) -> Any:
+                captured_sql.append(str(stmt))
+                return SimpleNamespace(scalar_one_or_none=lambda: UUID(int=1))
+
+        repo = PlanRepository(cast(Any, _CaptureSession()))
+        assert await repo.has_daily_plan_on(CHAR_ID, date(2026, 12, 22)) is True
+        assert "LIMIT" in captured_sql[0].upper()
+
+    async def test_shop_dynamic_market_pricing_and_limited_story_stock(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import src.tools.shop as shop_mod
+        from src.core.world.evolutions.event_evolution import EVENTS_KEY
+        from src.core.world.evolutions.resource_evolution import RESOURCES_KEY
+        from src.core.world.story_director import DEFAULT_STORY_EVENTS, story_stock_key
+
+        event_id = "story-2026-12-23-cafe_matcha_limited"
+        matcha_event = dict(DEFAULT_STORY_EVENTS[0], id=event_id)
+
+        class _MarketRedis:
+            def __init__(self) -> None:
+                self.hashes: dict[str, dict[str, str]] = {
+                    RESOURCES_KEY: {
+                        "coffee": json.dumps({"inventory": 2, "price": 50.0, "base_price": 25.0}),
+                    },
+                    EVENTS_KEY: {
+                        event_id: json.dumps(matcha_event, ensure_ascii=False),
+                    },
+                }
+                self.kv: dict[str, str] = {story_stock_key(event_id): "3"}
+
+            async def hgetall(self, key: str) -> dict[str, str]:
+                return dict(self.hashes.get(key, {}))
+
+            async def hget(self, key: str, field: str) -> str | None:
+                return self.hashes.get(key, {}).get(field)
+
+            async def hset(self, key: str, field: str, value: str) -> int:
+                self.hashes.setdefault(key, {})[field] = value
+                return 1
+
+            async def get(self, key: str) -> str | None:
+                return self.kv.get(key)
+
+            async def set(self, key: str, value: str, ex: int | None = None, nx: bool = False) -> bool:
+                del ex
+                if nx and key in self.kv:
+                    return False
+                self.kv[key] = value
+                return True
+
+        redis = _MarketRedis()
+        monkeypatch.setattr(shop_mod, "get_redis", lambda: redis)
+
+        # 1. 常规商品 coffee 联动 2.0x 宏观物价并同步扣减世界资源库存
+        buy_coffee = await shop_mod.buy_item("coffee", 2, current_money=300)
+        assert buy_coffee["success"] is True
+        assert buy_coffee["unit_price"] >= 45
+        assert buy_coffee["remaining_stock"] == 0
+        # 库存耗尽后再买必须被拒绝
+        sold_out_coffee = await shop_mod.buy_item("coffee", 1, current_money=300)
+        assert sold_out_coffee["success"] is False
+        assert "库存不足" in str(sold_out_coffee["error"])
+
+        # 2. Story Director 限量活动商品 matcha_basque 每日限量 3 份，售罄即拒
+        buy_lim_1 = await shop_mod.buy_item("matcha_basque", 2, current_money=500)
+        assert buy_lim_1["success"] is True
+        assert buy_lim_1["remaining_stock"] == 1
+
+        buy_lim_overflow = await shop_mod.buy_item("matcha_basque", 2, current_money=500)
+        assert buy_lim_overflow["success"] is False
+        assert "仅剩 1 份" in str(buy_lim_overflow["error"])
+
+        buy_lim_last = await shop_mod.buy_item("matcha_basque", 1, current_money=500)
+        assert buy_lim_last["success"] is True
+        assert buy_lim_last["remaining_stock"] == 0
+
+        buy_lim_empty = await shop_mod.buy_item("matcha_basque", 1, current_money=500)
+        assert buy_lim_empty["success"] is False
+        assert "已售罄" in str(buy_lim_empty["error"])

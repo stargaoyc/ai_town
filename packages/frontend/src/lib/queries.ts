@@ -262,6 +262,31 @@ export function useConfirmPersonMemoryEntry() {
   });
 }
 
+export function useCorrectPersonMemoryEntry() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      characterId,
+      entryId,
+      content,
+      userId,
+    }: {
+      characterId: string;
+      entryId: string;
+      content: string;
+      userId?: string;
+    }) => api.correctPersonMemoryEntry(characterId, entryId, content, userId),
+    onSuccess: (_data, vars) => {
+      qc.invalidateQueries({
+        queryKey: queryKeys.personMemoryEntries(vars.characterId, vars.userId),
+      });
+      if (vars.userId) {
+        qc.invalidateQueries({ queryKey: queryKeys.personMemory(vars.characterId, vars.userId) });
+      }
+    },
+  });
+}
+
 // ===== 人类远方笔友介入（广场公告板 + 远方礼物）=====
 
 export function useTownBulletin(limit = 10) {

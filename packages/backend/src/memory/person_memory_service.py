@@ -235,6 +235,79 @@ class PersonMemoryService:
             return True
         return False
 
+    async def correct_entry(
+        self,
+        character_id: UUID,
+        user_id: str,
+        entry_id: UUID,
+        new_content: str,
+    ) -> dict[str, Any] | None:
+        """用户原位纠正某条记忆事实：新建 user_confirmed 条目并使旧条目双时态失效（superseded_by）。"""
+        admitted, cleaned_content, _reason = admit_memory_text(
+            new_content,
+            trust_level=TrustLevel.USER_CONFIRMED.value,
+        )
+        if not admitted or not cleaned_content:
+            raise ValueError("修正后的记忆内容不合规或为空")
+
+        # 先在事务外生成向量，避免持数据库连接等待 Embedding HTTP RTT
+        vec = await self._embed_fact(cleaned_content)
+        now = datetime.now(UTC)
+
+        async with self.session_factory() as session:
+            existing_stmt = select(PersonMemoryEntry).where(
+                PersonMemoryEntry.id == entry_id,
+                PersonMemoryEntry.character_id == character_id,
+                PersonMemoryEntry.user_id == user_id,
+                PersonMemoryEntry.invalidated_at.is_(None),
+            )
+            old_entry = (await session.execute(existing_stmt)).scalar_one_or_none()
+            if old_entry is None:
+                return None
+
+            new_entry = PersonMemoryEntry(
+                character_id=character_id,
+                user_id=user_id,
+                platform=old_entry.platform or "web",
+                content=cleaned_content,
+                embedding=vec,
+                valid_from=now,
+                trust_level=TrustLevel.USER_CONFIRMED.value,
+            )
+            session.add(new_entry)
+            await session.flush()
+
+            await session.execute(
+                update(PersonMemoryEntry)
+                .where(
+                    PersonMemoryEntry.id == entry_id,
+                    PersonMemoryEntry.character_id == character_id,
+                    PersonMemoryEntry.user_id == user_id,
+                    PersonMemoryEntry.invalidated_at.is_(None),
+                )
+                .values(invalidated_at=now, superseded_by=new_entry.id)
+            )
+            await session.commit()
+
+            result = {
+                "id": str(new_entry.id),
+                "content": new_entry.content,
+                "platform": new_entry.platform,
+                "trust_level": new_entry.trust_level,
+                "valid_from": new_entry.valid_from.isoformat() if new_entry.valid_from else now.isoformat(),
+                "created_at": new_entry.created_at.isoformat() if new_entry.created_at else now.isoformat(),
+                "superseded_entry_id": str(entry_id),
+            }
+
+        logger.info(
+            "person_memory_entry_corrected_by_user",
+            character_id=str(character_id),
+            user_id=user_id,
+            old_entry_id=str(entry_id),
+            new_entry_id=result["id"],
+        )
+        return result
+
     async def update_memory(
         self,
         character_id: UUID,

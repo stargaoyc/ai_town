@@ -316,9 +316,12 @@ class DomainEventSubscriber:
                 return False
 
         if command == "world.reset_time":
+            from src.core.wakeup import clear_wakeup_schedule
+
             new_time = payload.get("new_time")
             await self.redis.delete(TIME_KEY)
             await self.redis.hdel("world:state", "world_time")
+            await clear_wakeup_schedule(self.redis)
             if isinstance(new_time, str) and new_time:
                 try:
                     parsed = datetime.fromisoformat(new_time)

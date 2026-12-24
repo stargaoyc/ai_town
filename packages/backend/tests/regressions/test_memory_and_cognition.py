@@ -1,0 +1,802 @@
+"""记忆系统、双时态事实账本、睡时整合与 LLM 网关审计回归测试。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any, cast
+from uuid import UUID
+
+import pytest
+from fastapi import HTTPException
+from redis.asyncio import Redis
+
+import src.memory.sleep_consolidation as sleep_module
+from src.config import settings
+from src.core.clock import WORLD_TIMEZONE
+from src.llm import LLMClient, PromptTemplates
+from src.llm.client import _parse_model_prices
+from src.memory.person_memory_service import PersonMemoryService
+from src.memory.sleep_consolidation import SleepConsolidationService
+from src.modules.schedule.system import ScheduleSystem
+from tests.regressions.helpers import CHAR_ID, async_val
+
+
+class TestSleepConsolidationRegressions:
+    async def test_window_seconds_and_newest_first_forwarded_to_repo(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        recorded_calls: list[dict[str, Any]] = []
+
+        class _FakeMemRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def get_by_character_and_time_range(
+                self,
+                character_id: UUID,
+                start_date: datetime,
+                end_date: datetime,
+                limit: int = 100,
+                *,
+                newest_first: bool = False,
+            ) -> list[Any]:
+                recorded_calls.append(
+                    {
+                        "character_id": character_id,
+                        "span_seconds": (end_date - start_date).total_seconds(),
+                        "limit": limit,
+                        "newest_first": newest_first,
+                    }
+                )
+                return []
+
+        class _FakeCharRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def get_active_characters(self) -> list[Any]:
+                return [SimpleNamespace(id=CHAR_ID, name="早睡君", traits={"schedule": "early_bird"})]
+
+        @asynccontextmanager
+        async def _factory() -> Any:
+            yield object()
+
+        monkeypatch.setattr(sleep_module, "MemoryRepository", _FakeMemRepo)
+        monkeypatch.setattr(sleep_module, "CharacterRepository", _FakeCharRepo)
+        monkeypatch.setattr(settings, "sleep_consolidation_enabled", True, raising=False)
+
+        svc = SleepConsolidationService(
+            session_factory=_factory,
+            redis=None,
+            llm=SimpleNamespace(),
+            prompts=PromptTemplates(),
+        )
+        await svc.consolidate_sleeping_characters(
+            world_now=datetime(2026, 7, 1, 23, 0, tzinfo=WORLD_TIMEZONE),
+            schedule_system=ScheduleSystem(),
+            window_seconds=4320.0,
+        )
+
+        assert len(recorded_calls) == 1
+        assert recorded_calls[0]["newest_first"] is True
+        assert 4315.0 <= recorded_calls[0]["span_seconds"] <= 4325.0
+
+    async def test_sleep_consolidation_newest_first_selects_latest_in_chronological_order(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured_prompts: list[str] = []
+
+        base_ts = datetime(2026, 12, 22, 8, 0, tzinfo=UTC)
+        episodes_asc = [
+            SimpleNamespace(
+                content=f"事件-{i}",
+                related_characters=[],
+                timestamp=base_ts.replace(hour=8 + i // 2, minute=(i % 2) * 30),
+            )
+            for i in range(20)
+        ]
+
+        class _FakeMemRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def get_by_character_and_time_range(
+                self, *args: Any, newest_first: bool = False, **kwargs: Any
+            ) -> list[Any]:
+                del args, kwargs
+                assert newest_first is True
+                return episodes_asc
+
+        class _SpyLLM:
+            async def chat(self, prompt: str, model: str = "utility") -> str:
+                del model
+                captured_prompts.append(prompt)
+                return '{"digest": "充实的一天", "partner_note": ""}'
+
+        class _FakeEpSvc:
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                del args, kwargs
+
+            async def create_episode(self, **kwargs: Any) -> Any:
+                del kwargs
+                return SimpleNamespace(id=UUID("01964000-0000-7000-8000-000000000601"))
+
+        @asynccontextmanager
+        async def _factory() -> Any:
+            yield object()
+
+        monkeypatch.setattr(sleep_module, "MemoryRepository", _FakeMemRepo)
+        monkeypatch.setattr(sleep_module, "EpisodeService", _FakeEpSvc)
+
+        svc = SleepConsolidationService(session_factory=_factory, redis=None, llm=_SpyLLM(), prompts=None)
+        res = await svc.consolidate_character(
+            CHAR_ID,
+            "小艾",
+            world_now=datetime(2026, 12, 22, 23, 30, tzinfo=WORLD_TIMEZONE),
+        )
+        assert res["consolidated"] is True
+        prompt = captured_prompts[0]
+        assert "事件-19" in prompt
+        assert "事件-5" in prompt
+        assert "事件-0" not in prompt
+        assert prompt.index("事件-5") < prompt.index("事件-19")
+
+
+class TestPersonMemoryAndFactsRegressions:
+    async def test_skips_embedding_when_no_rows_or_no_vectors(self) -> None:
+        embed_calls: list[str] = []
+
+        class _SpyLLM:
+            async def embed(self, text: str) -> list[float]:
+                embed_calls.append(text)
+                return [0.1, 0.2]
+
+        class _FakeResult:
+            def __init__(self, rows: list[tuple[Any, ...]]) -> None:
+                self._rows = rows
+
+            def scalars(self) -> Any:
+                return SimpleNamespace(first=lambda: None)
+
+            def all(self) -> list[tuple[Any, ...]]:
+                return self._rows
+
+        stored_rows: list[tuple[Any, ...]] = []
+
+        @asynccontextmanager
+        async def _factory() -> Any:
+            class _S:
+                async def execute(self, stmt: Any) -> _FakeResult:
+                    del stmt
+                    return _FakeResult(stored_rows)
+
+            yield _S()
+
+        svc = PersonMemoryService(session_factory=_factory, llm_client=_SpyLLM())
+
+        ctx_empty = await svc.get_relevant_context(CHAR_ID, "u1", query_hint="你好呀")
+        assert ctx_empty == "（初次与该用户交流）"
+        assert embed_calls == []
+
+        stored_rows = [("用户喜欢乌龙茶", None, "user_claimed")]
+        ctx_novec = await svc.get_relevant_context(CHAR_ID, "u1", query_hint="今天想喝乌龙茶")
+        assert "乌龙茶" in ctx_novec
+        assert embed_calls == []
+
+        stored_rows = [("用户喜欢乌龙茶", [0.1, 0.2], "user_claimed")]
+        ctx_vec = await svc.get_relevant_context(CHAR_ID, "u1", query_hint="乌龙茶")
+        assert "乌龙茶" in ctx_vec
+        assert embed_calls == ["乌龙茶"]
+
+    def test_commitment_parsing_and_deadline_resolution(self) -> None:
+        raw = (
+            '{"facts": ["用户喜欢诗集"], "invalidate_ids": [], "preferences": {}, '
+            '"commitments": [{"title": "去书店帮忙找旧诗集", "deadline_hint": "今晚"}]}'
+        )
+        facts, _prefs, _inv, commitments = PersonMemoryService._parse_memory_response_v3(raw)
+        assert facts == ["用户喜欢诗集"]
+        assert commitments == [{"title": "去书店帮忙找旧诗集", "description": "", "deadline_hint": "今晚"}]
+
+        world_now = datetime(2026, 7, 1, 14, 0, tzinfo=WORLD_TIMEZONE)
+        tonight = PersonMemoryService._resolve_commitment_deadline("今晚", world_now)
+        tomorrow = PersonMemoryService._resolve_commitment_deadline("明天", world_now)
+        assert tonight == "2026-07-01T23:00:00+08:00"
+        assert tomorrow == "2026-07-02T22:00:00+08:00"
+
+    async def test_gossip_exhausted_check_skips_cross_partition_refetch(self) -> None:
+        from src.db.models import MemoryEpisode
+        from src.memory.gossip_service import GossipService
+
+        class _NoExecuteSession:
+            def __init__(self) -> None:
+                self.scalar_calls = 0
+
+            async def execute(self, stmt: Any) -> Any:
+                del stmt
+                raise AssertionError("Should not re-query MemoryEpisode by id without partition key")
+
+            async def scalar(self, stmt: Any) -> int:
+                del stmt
+                self.scalar_calls += 1
+                return 0
+
+        sess = _NoExecuteSession()
+        svc = GossipService(cast(Any, sess), cast(Any, object()))
+        source = MemoryEpisode(character_id=CHAR_ID, content="重大事件", importance=8, timestamp=datetime.now(UTC))
+        exhausted = await svc._source_listeners_exhausted(source, datetime.now(UTC))
+        assert exhausted is False
+        assert sess.scalar_calls == 1
+
+    async def test_character_fact_service_bitemporal_supersede_and_graph_context(self) -> None:
+        from src.db.models import CharacterFact
+        from src.memory.fact_ledger_service import CharacterFactService
+
+        stored: list[CharacterFact] = []
+        superseded_calls: list[Any] = []
+
+        class _FakeFactSession:
+            def add(self, obj: Any) -> None:
+                if getattr(obj, "id", None) is None:
+                    obj.id = UUID(int=len(stored) + 1)
+                stored.append(obj)
+
+            async def flush(self) -> None:
+                pass
+
+            async def execute(self, stmt: Any) -> Any:
+                sql = str(stmt)
+                if sql.startswith("UPDATE"):
+                    superseded_calls.append(sql)
+                    for row in stored[:-1]:
+                        if row.invalidated_at is None:
+                            row.invalidated_at = datetime.now(UTC)
+                            row.superseded_by = stored[-1].id
+                    return SimpleNamespace(rowcount=1)
+                active = [r for r in stored if r.invalidated_at is None]
+                return SimpleNamespace(scalars=lambda: list(reversed(active)), all=lambda: [])
+
+        svc = CharacterFactService(cast(Any, _FakeFactSession()))
+        f1 = await svc.upsert_fact(
+            CHAR_ID, subject="咖啡店", predicate="营业状态", content="咖啡店今天推出限定抹茶蛋糕"
+        )
+        assert f1 is not None
+        f2 = await svc.upsert_fact(CHAR_ID, subject="咖啡店", predicate="营业状态", content="咖啡店今天装修临时停业")
+        assert f2 is not None and f2.id != f1.id
+        assert len(superseded_calls) == 1
+        assert f1.invalidated_at is not None and f1.superseded_by == f2.id
+
+        lines = await svc.build_graph_context(CHAR_ID, focus_names=["咖啡店"], limit=4)
+        assert any("装修临时停业" in ln for ln in lines)
+        assert all("抹茶蛋糕" not in ln for ln in lines)
+
+    async def test_character_fact_trust_guard_attribution_and_procedural_habit(self) -> None:
+        from src.db.models import CharacterFact
+        from src.memory.admission import TrustLevel
+        from src.memory.fact_ledger_service import PROCEDURAL_HABIT_PREDICATE, CharacterFactService
+
+        source_char_id = UUID("01964000-0000-7000-8000-000000000951")
+        stored: list[CharacterFact] = []
+
+        class _FakeFactSession:
+            def add(self, obj: Any) -> None:
+                if getattr(obj, "id", None) is None:
+                    obj.id = UUID(int=len(stored) + 1)
+                stored.append(obj)
+
+            async def flush(self) -> None:
+                pass
+
+            async def execute(self, stmt: Any) -> Any:
+                sql = str(stmt)
+                if "FROM characters" in sql:
+                    return SimpleNamespace(all=lambda: [(source_char_id, "林汐")])
+                if "FROM relations" in sql:
+                    return SimpleNamespace(all=lambda: [])
+                if sql.startswith("UPDATE"):
+                    return SimpleNamespace(rowcount=1)
+                active = [r for r in stored if r.invalidated_at is None]
+                if "character_facts.predicate =" in sql:
+                    compiled = stmt.compile()
+                    params = compiled.params
+                    subj = next((v for k, v in params.items() if "subject" in k), None)
+                    pred = next((v for k, v in params.items() if "predicate" in k), None)
+                    matched = [r for r in active if r.subject == subj and r.predicate == pred]
+                    return SimpleNamespace(scalars=lambda: list(reversed(matched)), all=lambda: [])
+                return SimpleNamespace(scalars=lambda: list(reversed(active)), all=lambda: [])
+
+        svc = CharacterFactService(cast(Any, _FakeFactSession()))
+        observed = await svc.upsert_fact(
+            CHAR_ID,
+            subject="咖啡店",
+            predicate="营业状态",
+            content="咖啡店今天照常营业",
+            trust_level=TrustLevel.AGENT_OBSERVED.value,
+            source_character_id=source_char_id,
+        )
+        assert observed is not None
+        rumor_res = await svc.upsert_fact(
+            CHAR_ID,
+            subject="咖啡店",
+            predicate="营业状态",
+            content="听说咖啡店倒闭了",
+            trust_level=TrustLevel.GOSSIP_HEARSAY.value,
+        )
+        assert rumor_res is observed
+        assert observed.invalidated_at is None
+
+        await svc.upsert_fact(
+            CHAR_ID,
+            subject="小艾·2026-12-22",
+            predicate=PROCEDURAL_HABIT_PREDICATE,
+            content="雨天傍晚咖啡店靠窗位置安静适合看书",
+        )
+        lines = await svc.build_graph_context(CHAR_ID, limit=6)
+        assert any("[习得习惯]" in ln and "雨天傍晚" in ln for ln in lines)
+        assert any("（来源：林汐）" in ln for ln in lines)
+
+    async def test_person_memory_debounce_merges_rapid_turns(self) -> None:
+        from src.memory.person_memory_service import (
+            _debounce_buffers,
+            _debounce_tasks,
+            schedule_debounced_person_memory_update,
+        )
+
+        calls: list[dict[str, Any]] = []
+
+        class _SpyPMService:
+            async def update_memory(self, **kwargs: Any) -> dict[str, int]:
+                calls.append(kwargs)
+                return {"appended": 1, "invalidated": 0, "commitments": 0}
+
+        svc = cast(Any, _SpyPMService())
+        _debounce_buffers.clear()
+        _debounce_tasks.clear()
+
+        schedule_debounced_person_memory_update(
+            service=svc,
+            character_id=CHAR_ID,
+            character_name="小艾",
+            user_id="resident",
+            platform="web",
+            user_message="我最近迷上乌龙茶",
+            character_reply="听起来很不错",
+            debounce_seconds=0.05,
+        )
+        t2 = schedule_debounced_person_memory_update(
+            service=svc,
+            character_id=CHAR_ID,
+            character_name="小艾",
+            user_id="resident",
+            platform="web",
+            user_message="周末还想去书店",
+            character_reply="我也常去那里",
+            debounce_seconds=0.05,
+        )
+        await asyncio.wait_for(t2, timeout=2.0)
+
+        assert len(calls) == 1
+        assert "乌龙茶" in calls[0]["user_message"] and "书店" in calls[0]["user_message"]
+
+    async def test_list_character_commitments_enforces_ownership(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import src.api.memory as mem_api
+
+        fake_plan = SimpleNamespace(
+            id=UUID("01964000-0000-7000-8000-000000000401"),
+            title="去书店找旧诗集",
+            description="回应约定",
+            status="active",
+            progress=40,
+            deadline=None,
+            created_at=datetime(2026, 12, 21, 10, 0, tzinfo=UTC),
+            updated_at=datetime(2026, 12, 21, 11, 0, tzinfo=UTC),
+        )
+
+        @asynccontextmanager
+        async def _fake_session() -> Any:
+            class _S:
+                async def execute(self, stmt: Any) -> Any:
+                    del stmt
+                    return SimpleNamespace(scalars=lambda: [fake_plan])
+
+            yield _S()
+
+        monkeypatch.setattr(mem_api.db, "session", _fake_session)
+
+        with pytest.raises(HTTPException) as exc_403:
+            await mem_api.list_character_commitments(
+                str(CHAR_ID),
+                {"user_id": "resident", "role": "viewer"},
+                user_id="someone_else",
+                limit=20,
+            )
+        assert exc_403.value.status_code == 403
+
+        res = await mem_api.list_character_commitments(
+            str(CHAR_ID),
+            {"user_id": "resident", "role": "viewer"},
+            user_id=None,
+            limit=20,
+        )
+        assert res["total"] == 1
+        assert res["data"][0]["title"] == "去书店找旧诗集"
+
+    async def test_person_memory_correct_entry_supersedes_old_and_enforces_ownership(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.api.memory as mem_api
+        from src.memory.admission import TrustLevel
+
+        old_id = UUID("01964000-0000-7000-8000-000000000911")
+        new_id = UUID("01964000-0000-7000-8000-000000000912")
+        added_entries: list[Any] = []
+        updated_sql: list[str] = []
+        active_sessions = 0
+        embed_outside_db = False
+
+        class _SpyLLM:
+            async def embed(self, text: str) -> list[float]:
+                nonlocal embed_outside_db
+                del text
+                embed_outside_db = active_sessions == 0
+                return [0.2, 0.8]
+
+        @asynccontextmanager
+        async def _factory() -> Any:
+            nonlocal active_sessions
+            active_sessions += 1
+            try:
+
+                class _S:
+                    def add(self, obj: Any) -> None:
+                        obj.id = new_id
+                        added_entries.append(obj)
+
+                    async def flush(self) -> None:
+                        pass
+
+                    async def commit(self) -> None:
+                        pass
+
+                    async def execute(self, stmt: Any) -> Any:
+                        sql = str(stmt)
+                        if sql.upper().startswith("UPDATE"):
+                            updated_sql.append(sql)
+                            return SimpleNamespace(rowcount=1)
+                        return SimpleNamespace(
+                            scalar_one_or_none=lambda: SimpleNamespace(id=old_id, platform="web", content="旧错误记忆")
+                        )
+
+                yield _S()
+            finally:
+                active_sessions -= 1
+
+        svc = PersonMemoryService(session_factory=_factory, llm_client=_SpyLLM())
+        corrected = await svc.correct_entry(CHAR_ID, "resident", old_id, "我其实更喜欢热焙茶")
+        assert corrected is not None
+        assert embed_outside_db is True
+        assert corrected["id"] == str(new_id)
+        assert corrected["trust_level"] == TrustLevel.USER_CONFIRMED.value
+        assert corrected["superseded_entry_id"] == str(old_id)
+        assert added_entries[0].content == "我其实更喜欢热焙茶"
+        assert len(updated_sql) == 1 and "superseded_by" in updated_sql[0]
+
+        # API 层严格校验归属权：普通用户不得纠正他人记忆
+        monkeypatch.setattr(mem_api, "_get_person_memory_service", lambda: svc)
+        with pytest.raises(HTTPException) as exc_403:
+            await mem_api.correct_person_memory_entry(
+                str(CHAR_ID),
+                str(old_id),
+                {"user_id": "resident", "role": "viewer"},
+                mem_api.CorrectMemoryEntryRequest(content="纠正为焙茶"),
+                user_id="other_user",
+            )
+        assert exc_403.value.status_code == 403
+
+
+class TestMemoryRetrievalWorkerAndLLMRegressions:
+    async def test_reflection_short_txn_executes_llm_outside_db_session(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import src.memory.reflection_service as ref_mod
+
+        active_sessions = 0
+        events: list[str] = []
+        ep_id = UUID("01964000-0000-7000-8000-000000000301")
+
+        @asynccontextmanager
+        async def _tracking_factory() -> Any:
+            nonlocal active_sessions
+            active_sessions += 1
+            events.append("db_open")
+            try:
+                yield SimpleNamespace(add=lambda _x: None, flush=lambda: async_val(None))
+            finally:
+                active_sessions -= 1
+                events.append("db_close")
+
+        class _FakeMemRepo:
+            def __init__(self, session: Any) -> None:
+                self.session = session
+
+            async def count_unreflected(self, cid: UUID) -> int:
+                del cid
+                return 25
+
+            async def fetch_unreflected(self, cid: UUID, limit: int = 20) -> list[Any]:
+                del limit
+                return [
+                    SimpleNamespace(id=ep_id, character_id=cid, timestamp=datetime.now(UTC), content="去咖啡店喝了拿铁")
+                ]
+
+            async def mark_reflected(self, ids: list[UUID]) -> None:
+                events.append(f"mark_reflected:{len(ids)}")
+
+        class _FakeRefRepo:
+            def __init__(self, session: Any) -> None:
+                self.session = session
+
+            async def find_paraphrase_duplicate(self, cid: UUID, emb: list[float]) -> bool:
+                del cid, emb
+                return False
+
+            async def add(self, obj: Any) -> Any:
+                obj.id = UUID("01964000-0000-7000-8000-000000000302")
+                events.append("ref_add")
+                return obj
+
+            async def count_recent(self, cid: UUID, since: datetime, tier: int | None = None) -> int:
+                del cid, since, tier
+                return 0
+
+        class _SpyLLM:
+            async def structured_output(self, prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
+                del prompt, schema
+                assert active_sessions == 0, "reflection structured_output must run outside DB session"
+                events.append("llm_reflect")
+                return {"reflections": [{"summary": "咖啡习惯", "detail": "偏爱静谧咖啡店", "memory_ids": [1]}]}
+
+            async def embed(self, text: str) -> list[float]:
+                del text
+                assert active_sessions == 0, "reflection embed must run outside DB session"
+                events.append("llm_embed")
+                return [0.1, 0.2]
+
+        monkeypatch.setattr(ref_mod, "MemoryRepository", _FakeMemRepo)
+        monkeypatch.setattr(ref_mod, "ReflectionRepository", _FakeRefRepo)
+        monkeypatch.setattr(settings, "reflection_threshold", 20, raising=False)
+
+        saved = await ref_mod.ReflectionService.run_reflection_short_txn(
+            session_factory=_tracking_factory,
+            llm=cast(Any, _SpyLLM()),
+            character_id=CHAR_ID,
+            prompts=SimpleNamespace(render=lambda *_a, **_k: "prompt"),
+            redis=None,
+        )
+        assert saved is not None
+        assert (
+            events.index("db_close") < events.index("llm_reflect") < events.index("llm_embed") < events.index("ref_add")
+        )
+
+    def test_memory_retention_conditions_protect_hot_accessed_episodes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from src.db.repositories.memory_repo import MemoryRepository
+
+        monkeypatch.setattr(settings, "memory_hot_access_threshold", 5, raising=False)
+        now = datetime(2026, 12, 22, 10, 0, tzinfo=UTC)
+        low_cond, mid_cond = MemoryRepository.retention_tier_conditions(now, now)
+        assert "access_count" in str(low_cond)
+        assert "access_count" in str(mid_cond)
+
+    async def test_embedding_worker_lease_runs_embed_batch_outside_db_session(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.memory.embedding_worker as ew_mod
+
+        active_sessions = 0
+        events: list[str] = []
+        ep_id = UUID("01964000-0000-7000-8000-000000000701")
+
+        @asynccontextmanager
+        async def _tracking_factory() -> Any:
+            nonlocal active_sessions
+            active_sessions += 1
+            events.append("db_open")
+            try:
+                yield SimpleNamespace(commit=lambda: async_val(None))
+            finally:
+                active_sessions -= 1
+                events.append("db_close")
+
+        class _LeaseRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def claim_unmaterialized(self, limit: int = 20) -> list[Any]:
+                del limit
+                events.append("claim")
+                return [
+                    SimpleNamespace(
+                        id=ep_id,
+                        character_id=CHAR_ID,
+                        content="午后在公园散步",
+                        timestamp=datetime(2026, 12, 22, 14, 0, tzinfo=UTC),
+                        fail_count=0,
+                    )
+                ]
+
+            async def find_paraphrase_duplicate(self, **kwargs: Any) -> bool:
+                del kwargs
+                return False
+
+            async def update_embedding(self, **kwargs: Any) -> None:
+                del kwargs
+                events.append("write_emb")
+
+        class _SpyEmbedLLM:
+            async def embed_batch(self, texts: list[str]) -> list[list[float]]:
+                assert active_sessions == 0, "embed_batch must run outside DB session"
+                events.append(f"embed:{len(texts)}")
+                return [[0.1, 0.2]]
+
+        monkeypatch.setattr(ew_mod, "MemoryRepository", _LeaseRepo)
+        worker = ew_mod.EmbeddingWorker(session_factory=_tracking_factory, llm_client=cast(Any, _SpyEmbedLLM()))
+        count = await worker._process_batch()
+        assert count == 1
+        assert events.index("claim") < events.index("db_close") < events.index("embed:1") < events.index("write_emb")
+
+    async def test_claim_unmaterialized_batches_lease_into_single_update(self) -> None:
+        from src.db.repositories.memory_repo import MemoryRepository
+
+        executed_sql: list[str] = []
+        fake_eps = [SimpleNamespace(id=UUID(int=100 + i), character_id=CHAR_ID) for i in range(5)]
+
+        class _FakeSession:
+            async def execute(self, stmt: Any) -> Any:
+                executed_sql.append(str(stmt))
+                return SimpleNamespace(scalars=lambda: fake_eps)
+
+            async def flush(self) -> None:
+                pass
+
+        repo = MemoryRepository(cast(Any, _FakeSession()))
+        claimed = await repo.claim_unmaterialized(limit=20, lease_seconds=90)
+        assert len(claimed) == 5
+        assert len(executed_sql) == 2
+        assert executed_sql[1].upper().startswith("UPDATE")
+
+    async def test_search_hybrid_global_rejects_false_allow_flag(self) -> None:
+        from src.db.repositories.memory_repo import MemoryRepository
+
+        repo = MemoryRepository(cast(Any, object()))
+        with pytest.raises(ValueError, match="allow_cross_character"):
+            await repo.search_hybrid_global([0.1, 0.2], top_k=5, allow_cross_character=False)
+
+    async def test_embed_multimodal_mock_and_heavy_ops_default_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from src.config import Settings
+
+        defaults = Settings.model_fields
+        assert defaults["partition_scheduler_enabled"].default is False
+        assert defaults["hnsw_reindex_enabled"].default is False
+        assert defaults["media_tools_enabled"].default is False
+        assert defaults["redundant_readonly_tools_enabled"].default is False
+        assert defaults["a2a_enabled"].default is False
+
+        monkeypatch.setattr(settings, "llm_mock_enabled", True, raising=False)
+        client = LLMClient()
+        try:
+            vec = await client.embed_multimodal("樱花树下的咖啡店", image_url="https://example.invalid/a.png")
+            assert len(vec) == settings.embedding_dim
+        finally:
+            await client.close()
+
+    async def test_llm_embed_uses_cross_replica_redis_cache(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        kv: dict[str, str] = {}
+
+        class _EmbedCacheRedis:
+            async def get(self, key: str) -> str | None:
+                return kv.get(key)
+
+            async def set(self, key: str, value: str, ex: int | None = None) -> bool:
+                del ex
+                kv[key] = value
+                return True
+
+        monkeypatch.setattr(settings, "llm_mock_enabled", False, raising=False)
+        monkeypatch.setattr("src.runtime.get_redis", lambda: _EmbedCacheRedis())
+
+        client_a = LLMClient()
+        client_b = LLMClient()
+        try:
+            vec = [0.25] * settings.embedding_dim
+            kv[client_a._redis_embed_key("樱花小镇午后")] = json.dumps(vec)
+            got = await client_b.embed("樱花小镇午后")
+            assert len(got) == settings.embedding_dim
+            assert got[0] == pytest.approx(0.25)
+        finally:
+            await client_a.close()
+            await client_b.close()
+
+    def test_mock_structured_payload_supports_asymmetric_chat_quality(self) -> None:
+        schema = {
+            "type": "object",
+            "properties": {
+                "delta_a": {"type": "integer"},
+                "delta_b": {"type": "integer"},
+                "reason": {"type": "string"},
+                "note_a": {"type": "string"},
+                "note_b": {"type": "string"},
+            },
+        }
+        payload = LLMClient._mock_structured_payload(schema)
+        assert payload["delta_a"] == 2
+        assert payload["delta_b"] == 2
+        assert payload["note_a"] != "mock"
+        assert payload["note_b"] != "mock"
+
+    def test_parse_model_prices_uses_lru_cache(self) -> None:
+        _parse_model_prices.cache_clear()
+        raw = '{"demo-m": {"input": 1.0, "output": 2.0}}'
+        first = _parse_model_prices(raw)
+        second = _parse_model_prices(raw)
+        assert first == second == {"demo-m": {"input": 1.0, "output": 2.0}}
+        assert _parse_model_prices.cache_info().hits >= 1
+
+    async def test_multimodal_structured_output_honors_mock_mode(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(settings, "llm_mock_enabled", True, raising=False)
+        client = LLMClient()
+        try:
+            out = await client.multimodal_structured_output(
+                "describe",
+                {"type": "object", "properties": {"delta_a": {"type": "integer"}, "delta_b": {"type": "integer"}}},
+            )
+            assert out == {"delta_a": 2, "delta_b": 2}
+        finally:
+            await client.close()
+
+    async def test_structured_output_does_not_retry_non_parse_runtime_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.llm.client as llm_mod
+
+        calls = 0
+
+        async def _boom(pool: Any, fn: Any) -> Any:
+            nonlocal calls
+            del pool, fn
+            calls += 1
+            raise RuntimeError("all_sources_exhausted")
+
+        monkeypatch.setattr(settings, "llm_mock_enabled", False, raising=False)
+        monkeypatch.setattr(llm_mod, "invoke_with_fallback", _boom)
+
+        client = LLMClient()
+        try:
+            with pytest.raises(RuntimeError, match="all_sources_exhausted"):
+                await client.structured_output_with_usage(
+                    "hi",
+                    {"type": "object", "properties": {"action": {"type": "string"}}},
+                )
+            assert calls == 1
+        finally:
+            await client.close()
+
+    async def test_budget_settle_avoids_extra_hgetall_rtt(self) -> None:
+        from src.cost_control.budget_manager import BudgetManager
+
+        class _SpyBudgetRedis:
+            def __init__(self) -> None:
+                self.hgetall_calls = 0
+
+            async def eval(self, *args: Any) -> list[Any]:
+                del args
+                return [0, 0.035]
+
+            async def hgetall(self, key: str) -> dict[str, str]:
+                del key
+                self.hgetall_calls += 1
+                return {}
+
+        redis = _SpyBudgetRedis()
+        mgr = BudgetManager(cast(Redis, redis), daily_budget_usd=10.0)
+        res = await mgr.settle(0.02, 0.015, 300)
+        assert res["cost"] == pytest.approx(0.035)
+        assert redis.hgetall_calls == 0

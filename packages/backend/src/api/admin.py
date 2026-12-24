@@ -236,10 +236,13 @@ async def reset_world_time(
     old_state = await redis.hgetall("world:state:time")
     old_time = old_state.get("world_time", "unknown") if old_state else "none"
 
-    # 清除时间状态
+    # 清除时间状态与事件驱动唤醒队列（时钟跳跃后让所有在途角色立即按新时钟重新计算唤醒）
+    from src.core.wakeup import clear_wakeup_schedule
+
     await redis.delete("world:state:time")
     # 同时清除主哈希中的 world_time 字段
     await redis.hdel("world:state", "world_time")
+    await clear_wakeup_schedule(redis)
 
     # 如果指定了新时间，直接写入（保留单调递增的 world_engine.tick_id，避免重置为 0 引发事件唯一键冲突）
     if new_time:

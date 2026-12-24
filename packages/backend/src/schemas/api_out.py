@@ -526,6 +526,12 @@ class PersonMemoryEntryConfirmedOut(BaseModel):
     trust_level: str
 
 
+class PersonMemoryEntryCorrectedOut(BaseModel):
+    success: bool
+    superseded_entry_id: str
+    entry: PersonMemoryEntryOut
+
+
 class KeepsakeOut(BaseModel):
     character_id: str
     character_name: str

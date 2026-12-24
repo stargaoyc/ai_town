@@ -16,7 +16,12 @@ from src.config import settings
 from src.core.clock import parse_world_time
 from src.core.world.evolutions.base import WorldEvolution
 from src.core.world.evolutions.time_evolution import TIME_KEY
-from src.core.world.story_director import load_story_event_pool, select_story_event_for_day
+from src.core.world.story_director import (
+    init_story_event_stock,
+    load_story_event_pool,
+    select_story_event_for_day,
+    story_stock_key,
+)
 from src.paths import find_project_root
 
 logger = get_logger(__name__)
@@ -150,6 +155,11 @@ class EventEvolution(WorldEvolution):
         for eid in ended:
             logger.info("event_ended", event_id=eid, tick_id=tick_id)
             current.pop(eid, None)
+            if hasattr(redis, "delete"):
+                try:
+                    await redis.delete(story_stock_key(eid))
+                except Exception:
+                    pass
             changed = True
 
         # 2.5 轻量 Story Director：无活跃节日时按虚拟日周期投放一条小镇生活微事件，打破日常同质化
@@ -163,6 +173,7 @@ class EventEvolution(WorldEvolution):
             if picked is not None:
                 story_id, story_payload = picked
                 current[story_id] = story_payload
+                await init_story_event_stock(redis, story_id, story_payload)
                 changed = True
                 logger.info(
                     "story_director_event_triggered",

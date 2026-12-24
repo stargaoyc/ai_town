@@ -874,6 +874,84 @@
             }
           }
         }
+      },
+      "put": {
+        "tags": [
+          "memory-extension"
+        ],
+        "summary": "Correct Person Memory Entry",
+        "description": "原位纠正某条记忆事实：生成高可信 `user_confirmed` 新条目并自动使旧条目双时态失效（仅本人或 admin/operator）。",
+        "operationId": "correct_person_memory_entry_api_v1_characters__character_id__person_memory_entries__entry_id__put",
+        "parameters": [
+          {
+            "name": "character_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Character Id"
+            }
+          },
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Entry Id"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "用户标识（缺省为当前登录用户）",
+              "title": "User Id"
+            },
+            "description": "用户标识（缺省为当前登录用户）"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CorrectMemoryEntryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonMemoryEntryCorrectedOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/characters/{character_id}/person-memory/entries/{entry_id}/confirm": {
@@ -2295,157 +2373,6 @@
         }
       }
     },
-    "/api/v1/town/scenes": {
-      "get": {
-        "tags": [
-          "town"
-        ],
-        "summary": "List Scenes",
-        "description": "获取所有场景及其当前拥挤度与在场角色列表。",
-        "operationId": "list_scenes_api_v1_town_scenes_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ScenesListOut"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/town/map": {
-      "get": {
-        "tags": [
-          "town"
-        ],
-        "summary": "Get Town Map",
-        "description": "获取可交互 2D 小镇地图实时快照（12 场景状态 + 连通道路 + 全部活跃角色位置与动作）。",
-        "operationId": "get_town_map_api_v1_town_map_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TownMapOut"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/town/scenes/{scene_id}": {
-      "get": {
-        "tags": [
-          "town"
-        ],
-        "summary": "Get Scene Detail",
-        "description": "获取单个场景详情（含实时拥挤度与在场角色）。",
-        "operationId": "get_scene_detail_api_v1_town_scenes__scene_id__get",
-        "parameters": [
-          {
-            "name": "scene_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Scene Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SceneOut"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/town/replay": {
-      "get": {
-        "tags": [
-          "town"
-        ],
-        "summary": "Get Town Replay",
-        "description": "2D 小镇时间轴回放接口：按时间桶降采样返回过去 N 小时的角色轨迹与天气事件帧。",
-        "operationId": "get_town_replay_api_v1_town_replay_get",
-        "parameters": [
-          {
-            "name": "hours",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "default": 24,
-              "title": "Hours"
-            }
-          },
-          {
-            "name": "bucket_minutes",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "default": 15,
-              "title": "Bucket Minutes"
-            }
-          },
-          {
-            "name": "max_frames",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "default": 96,
-              "title": "Max Frames"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TownReplayOut"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/town/bulletin": {
       "get": {
         "tags": [
@@ -2643,6 +2570,157 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/RecommendedCharactersOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/town/scenes": {
+      "get": {
+        "tags": [
+          "town"
+        ],
+        "summary": "List Scenes",
+        "description": "获取所有场景及其当前拥挤度与在场角色列表。",
+        "operationId": "list_scenes_api_v1_town_scenes_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScenesListOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/town/map": {
+      "get": {
+        "tags": [
+          "town"
+        ],
+        "summary": "Get Town Map",
+        "description": "获取可交互 2D 小镇地图实时快照（12 场景状态 + 连通道路 + 全部活跃角色位置与动作）。",
+        "operationId": "get_town_map_api_v1_town_map_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TownMapOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/town/scenes/{scene_id}": {
+      "get": {
+        "tags": [
+          "town"
+        ],
+        "summary": "Get Scene Detail",
+        "description": "获取单个场景详情（含实时拥挤度与在场角色）。",
+        "operationId": "get_scene_detail_api_v1_town_scenes__scene_id__get",
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SceneOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/town/replay": {
+      "get": {
+        "tags": [
+          "town"
+        ],
+        "summary": "Get Town Replay",
+        "description": "2D 小镇时间轴回放接口：按时间桶降采样返回过去 N 小时的角色轨迹与天气事件帧。",
+        "operationId": "get_town_replay_api_v1_town_replay_get",
+        "parameters": [
+          {
+            "name": "hours",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 24,
+              "title": "Hours"
+            }
+          },
+          {
+            "name": "bucket_minutes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 15,
+              "title": "Bucket Minutes"
+            }
+          },
+          {
+            "name": "max_frames",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 96,
+              "title": "Max Frames"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TownReplayOut"
                 }
               }
             }
@@ -4707,6 +4785,23 @@
         ],
         "title": "ConversationsListOut"
       },
+      "CorrectMemoryEntryRequest": {
+        "properties": {
+          "content": {
+            "type": "string",
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Content",
+            "description": "纠正后的事实内容"
+          }
+        },
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "title": "CorrectMemoryEntryRequest",
+        "description": "用户原位纠正单条记忆事实请求体。"
+      },
       "DiariesListOut": {
         "properties": {
           "data": {
@@ -6021,6 +6116,28 @@
           "trust_level"
         ],
         "title": "PersonMemoryEntryConfirmedOut"
+      },
+      "PersonMemoryEntryCorrectedOut": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "superseded_entry_id": {
+            "type": "string",
+            "title": "Superseded Entry Id"
+          },
+          "entry": {
+            "$ref": "#/components/schemas/PersonMemoryEntryOut"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "superseded_entry_id",
+          "entry"
+        ],
+        "title": "PersonMemoryEntryCorrectedOut"
       },
       "PersonMemoryEntryForgottenOut": {
         "properties": {

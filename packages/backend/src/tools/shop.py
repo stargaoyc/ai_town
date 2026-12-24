@@ -36,7 +36,13 @@ from typing import Any
 import structlog
 from pydantic import BaseModel, Field
 
+from src.core.world.evolutions.event_evolution import EVENTS_KEY
 from src.core.world.evolutions.resource_evolution import RESOURCES_KEY
+from src.core.world.story_director import (
+    get_story_event_stock,
+    init_story_event_stock,
+    try_consume_story_stock,
+)
 from src.runtime import get_redis
 
 logger = structlog.get_logger()
@@ -130,8 +136,8 @@ def _get_catalog_dict() -> dict[str, ShopItem]:
     return {item.item_id: item for item in DEFAULT_CATALOG}
 
 
-async def _load_market_multipliers() -> dict[str, float]:
-    """从 Redis `world:state:resources` 读取宏观供需价格倍率（price / base_price）。"""
+async def _load_market_resources() -> dict[str, dict[str, Any]]:
+    """从 Redis `world:state:resources` 读取宏观供需价格与库存快照。"""
     redis = get_redis()
     if redis is None:
         return {}
@@ -139,19 +145,103 @@ async def _load_market_multipliers() -> dict[str, float]:
         raw_map = await redis.hgetall(RESOURCES_KEY)
     except Exception:
         return {}
-    multipliers: dict[str, float] = {}
+    resources: dict[str, dict[str, Any]] = {}
     for key, raw in (raw_map or {}).items():
         k = key.decode("utf-8") if isinstance(key, bytes | bytearray) else str(key)
         try:
             text = raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)
             data = json.loads(text)
+            if isinstance(data, dict):
+                resources[k] = data
+        except (ValueError, TypeError, json.JSONDecodeError):
+            continue
+    return resources
+
+
+def _multipliers_from_resources(resources: dict[str, dict[str, Any]]) -> dict[str, float]:
+    """从已加载的资源快照提取宏观供需价格倍率（price / base_price）。"""
+    multipliers: dict[str, float] = {}
+    for k, data in resources.items():
+        try:
             base_price = float(data.get("base_price") or 0)
             price = float(data.get("price") or 0)
             if base_price > 0 and price > 0:
                 multipliers[k] = max(0.5, min(2.0, price / base_price))
-        except (ValueError, TypeError, json.JSONDecodeError):
+        except (ValueError, TypeError):
             continue
     return multipliers
+
+
+async def _load_market_multipliers() -> dict[str, float]:
+    """从 Redis `world:state:resources` 读取宏观供需价格倍率（price / base_price）。"""
+    return _multipliers_from_resources(await _load_market_resources())
+
+
+def _resource_key_for_item(item: ShopItem, resources: dict[str, dict[str, Any]]) -> str | None:
+    if item.item_id in resources:
+        return item.item_id
+    res_key = _CATEGORY_TO_RESOURCE_KEY.get(item.category)
+    if res_key and res_key in resources:
+        return res_key
+    return None
+
+
+async def _deduct_market_resource_inventory(resource_key: str, quantity: int) -> None:
+    """购买常规商品后同步扣减 `world:state:resources` 对应库存（非阻塞，失败不影响交易）。"""
+    redis = get_redis()
+    if redis is None or not hasattr(redis, "hget") or not hasattr(redis, "hset"):
+        return
+    try:
+        raw = await redis.hget(RESOURCES_KEY, resource_key)
+        if not raw:
+            return
+        text = raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)
+        data = json.loads(text)
+        if not isinstance(data, dict) or data.get("inventory") is None:
+            return
+        data["inventory"] = max(0, int(data["inventory"]) - quantity)
+        await redis.hset(RESOURCES_KEY, resource_key, json.dumps(data, ensure_ascii=False))
+    except Exception:
+        pass
+
+
+async def _load_active_limited_items() -> dict[str, tuple[str, ShopItem, int]]:
+    """加载当前进行中 Story Director 限量微事件商品：`item_id -> (event_id, ShopItem, remaining_stock)`。"""
+    redis = get_redis()
+    if redis is None or not hasattr(redis, "hgetall"):
+        return {}
+    try:
+        raw_events = await redis.hgetall(EVENTS_KEY)
+    except Exception:
+        return {}
+    result: dict[str, tuple[str, ShopItem, int]] = {}
+    for raw_eid, raw_ev in (raw_events or {}).items():
+        eid = raw_eid.decode("utf-8") if isinstance(raw_eid, bytes | bytearray) else str(raw_eid)
+        try:
+            text = raw_ev.decode("utf-8") if isinstance(raw_ev, bytes | bytearray) else str(raw_ev)
+            ev = json.loads(text)
+        except (ValueError, TypeError, json.JSONDecodeError):
+            continue
+        if not isinstance(ev, dict):
+            continue
+        lim = ev.get("limited_item")
+        if not isinstance(lim, dict) or not lim.get("item_id") or not lim.get("name"):
+            continue
+        daily_stock = max(1, int(lim.get("daily_stock", 3)))
+        remaining = await get_story_event_stock(redis, eid, fallback=None)
+        if remaining is None:
+            await init_story_event_stock(redis, eid, ev)
+            remaining = await get_story_event_stock(redis, eid, fallback=daily_stock)
+        item = ShopItem(
+            item_id=str(lim["item_id"]),
+            name=str(lim["name"]),
+            category=str(lim.get("category") or "food"),
+            base_price=max(1, int(lim.get("base_price", 50))),
+            description=str(lim.get("description") or ev.get("description") or ""),
+            sellable=False,
+        )
+        result[item.item_id] = (eid, item, max(0, int(remaining if remaining is not None else daily_stock)))
+    return result
 
 
 def _compute_current_price(item: ShopItem, market_multipliers: dict[str, float] | None = None) -> int:
@@ -196,21 +286,47 @@ async def list_items(category: str | None = None) -> dict[str, Any]:
             "total": int,
         }
     """
-    market_multipliers = await _load_market_multipliers()
+    market_resources = await _load_market_resources()
+    market_multipliers = _multipliers_from_resources(market_resources)
+    limited_items = await _load_active_limited_items()
     items = []
     for item in DEFAULT_CATALOG:
         if category and item.category != category:
             continue
         current_price = _compute_current_price(item, market_multipliers)
+        res_key = _resource_key_for_item(item, market_resources)
+        stock_val = (
+            int(market_resources[res_key]["inventory"])
+            if res_key and market_resources[res_key].get("inventory") is not None
+            else None
+        )
+        entry: dict[str, Any] = {
+            "item_id": item.item_id,
+            "name": item.name,
+            "category": item.category,
+            "current_price": current_price,
+            "base_price": item.base_price,
+            "description": item.description,
+            "sellable": item.sellable,
+        }
+        if stock_val is not None:
+            entry["stock"] = max(0, stock_val)
+        items.append(entry)
+
+    for _event_id, lim_item, remaining in limited_items.values():
+        if category and lim_item.category != category:
+            continue
         items.append(
             {
-                "item_id": item.item_id,
-                "name": item.name,
-                "category": item.category,
-                "current_price": current_price,
-                "base_price": item.base_price,
-                "description": item.description,
-                "sellable": item.sellable,
+                "item_id": lim_item.item_id,
+                "name": lim_item.name,
+                "category": lim_item.category,
+                "current_price": lim_item.base_price,
+                "base_price": lim_item.base_price,
+                "description": f"{lim_item.description}（今日限量剩余 {remaining} 份）",
+                "sellable": False,
+                "is_limited": True,
+                "stock": remaining,
             }
         )
 
@@ -237,6 +353,27 @@ async def get_item_details(item_id: str) -> dict[str, Any]:
     """
     catalog = _get_catalog_dict()
     item = catalog.get(item_id)
+    limited_items = await _load_active_limited_items()
+    if item is None and item_id in limited_items:
+        _event_id, lim_item, remaining = limited_items[item_id]
+        return {
+            "success": True,
+            "error": None,
+            "item": {
+                "item_id": lim_item.item_id,
+                "name": lim_item.name,
+                "category": lim_item.category,
+                "current_price": lim_item.base_price,
+                "base_price": lim_item.base_price,
+                "sell_price": 0,
+                "description": lim_item.description,
+                "sellable": False,
+                "stackable": True,
+                "sell_back_ratio": 0.0,
+                "is_limited": True,
+                "stock": remaining,
+            },
+        }
     if item is None:
         return {
             "success": False,
@@ -244,25 +381,36 @@ async def get_item_details(item_id: str) -> dict[str, Any]:
             "item": None,
         }
 
-    market_multipliers = await _load_market_multipliers()
+    market_resources = await _load_market_resources()
+    market_multipliers = _multipliers_from_resources(market_resources)
     current_price = _compute_current_price(item, market_multipliers)
     sell_price = int(current_price * item.sell_back_ratio) if item.sellable else 0
+    res_key = _resource_key_for_item(item, market_resources)
+    stock_val = (
+        max(0, int(market_resources[res_key]["inventory"]))
+        if res_key and market_resources[res_key].get("inventory") is not None
+        else None
+    )
+
+    item_out: dict[str, Any] = {
+        "item_id": item.item_id,
+        "name": item.name,
+        "category": item.category,
+        "current_price": current_price,
+        "base_price": item.base_price,
+        "sell_price": sell_price,
+        "description": item.description,
+        "sellable": item.sellable,
+        "stackable": item.stackable,
+        "sell_back_ratio": item.sell_back_ratio,
+    }
+    if stock_val is not None:
+        item_out["stock"] = stock_val
 
     return {
         "success": True,
         "error": None,
-        "item": {
-            "item_id": item.item_id,
-            "name": item.name,
-            "category": item.category,
-            "current_price": current_price,
-            "base_price": item.base_price,
-            "sell_price": sell_price,
-            "description": item.description,
-            "sellable": item.sellable,
-            "stackable": item.stackable,
-            "sell_back_ratio": item.sell_back_ratio,
-        },
+        "item": item_out,
     }
 
 
@@ -307,15 +455,25 @@ async def buy_item(
     if quantity > 99:
         return _error_result("buy", item_id, quantity, "Quantity exceeds limit (99)")
 
-    # 校验商品存在
+    # 校验商品存在（支持常规目录 + 当前进行中的 Story Director 限量微事件商品）
     catalog = _get_catalog_dict()
     item = catalog.get(item_id)
+    limited_entry: tuple[str, ShopItem, int] | None = None
+    if item is None:
+        limited_items = await _load_active_limited_items()
+        limited_entry = limited_items.get(item_id)
+        if limited_entry is not None:
+            item = limited_entry[1]
     if item is None:
         return _error_result("buy", item_id, quantity, f"Item not found: {item_id}")
 
-    # 计算总价（联动世界市场价格倍率）
-    market_multipliers = await _load_market_multipliers()
-    unit_price = _compute_current_price(item, market_multipliers)
+    # 计算总价（限量商品按活动定价，常规商品复用已加载的 ResourceEvolution 宏观供需倍率，避免重复读 Redis）
+    market_resources = await _load_market_resources()
+    if limited_entry is not None:
+        unit_price = item.base_price
+    else:
+        market_multipliers = _multipliers_from_resources(market_resources)
+        unit_price = _compute_current_price(item, market_multipliers)
     total_price = unit_price * quantity
 
     # 校验金钱
@@ -328,6 +486,33 @@ async def buy_item(
             unit_price=unit_price,
         )
 
+    # 稀缺性校验与扣减：限量活动商品走 Redis Lua 原子计数；常规商品在世界资源追踪库存时校验并扣减
+    remaining_stock: int | None = None
+    if limited_entry is not None:
+        event_id = limited_entry[0]
+        ok, left = await try_consume_story_stock(get_redis(), event_id, quantity)
+        if not ok:
+            if left <= 0:
+                msg = f"今日限量「{item.name}」已售罄"
+            else:
+                msg = f"今日限量「{item.name}」库存不足（仅剩 {left} 份）"
+            return _error_result("buy", item_id, quantity, msg, unit_price=unit_price)
+        remaining_stock = left
+    else:
+        res_key = _resource_key_for_item(item, market_resources)
+        if res_key is not None and market_resources[res_key].get("inventory") is not None:
+            avail = max(0, int(market_resources[res_key]["inventory"]))
+            if avail < quantity:
+                return _error_result(
+                    "buy",
+                    item_id,
+                    quantity,
+                    f"商店「{item.name}」库存不足（当前仅剩 {avail} 件，请等待补货）",
+                    unit_price=unit_price,
+                )
+            await _deduct_market_resource_inventory(res_key, quantity)
+            remaining_stock = max(0, avail - quantity)
+
     # 计算 deltas
     money_delta = -total_price
     inventory_delta = {item_id: quantity}
@@ -339,9 +524,10 @@ async def buy_item(
         unit_price=unit_price,
         total_price=total_price,
         money_delta=money_delta,
+        remaining_stock=remaining_stock,
     )
 
-    return {
+    out: dict[str, Any] = {
         "success": True,
         "action": "buy",
         "item_id": item_id,
@@ -354,6 +540,9 @@ async def buy_item(
         "new_money": current_money + money_delta,
         "error": None,
     }
+    if remaining_stock is not None:
+        out["remaining_stock"] = remaining_stock
+    return out
 
 
 async def sell_item(

@@ -1,10 +1,21 @@
 import { useState } from "react";
-import { BookHeart, Brain, CalendarCheck2, CheckCircle2, Eraser, Sparkles, X } from "lucide-react";
+import {
+  BookHeart,
+  Brain,
+  CalendarCheck2,
+  Check,
+  CheckCircle2,
+  Eraser,
+  Pencil,
+  Sparkles,
+  X,
+} from "lucide-react";
 import { EmptyState, GlassCard, LoadingSpinner } from "@/components/ui";
 import { api } from "@/lib/api";
 import {
   useCharacterCommitments,
   useConfirmPersonMemoryEntry,
+  useCorrectPersonMemoryEntry,
   useForgetPersonMemoryEntry,
   usePersonMemory,
   usePersonMemoryEntries,
@@ -30,7 +41,10 @@ export function UserMemoryDrawer({ open, characterId, userId, onClose }: UserMem
   const { data: commitmentsData } = useCharacterCommitments(characterId, userId, open);
   const forgetMutation = useForgetPersonMemoryEntry();
   const confirmMutation = useConfirmPersonMemoryEntry();
+  const correctMutation = useCorrectPersonMemoryEntry();
   const [exporting, setExporting] = useState(false);
+  const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
+  const [editingText, setEditingText] = useState("");
 
   if (!open) return null;
 
@@ -54,6 +68,30 @@ export function UserMemoryDrawer({ open, characterId, userId, onClose }: UserMem
       {
         onSuccess: () => toast.success("已确认为长期记忆"),
         onError: (err) => toast.error(err instanceof Error ? err.message : "确认失败"),
+      },
+    );
+  };
+
+  const handleStartEdit = (entryId: string, currentContent: string) => {
+    setEditingEntryId(entryId);
+    setEditingText(currentContent);
+  };
+
+  const handleSaveEdit = (entryId: string) => {
+    const trimmed = editingText.trim();
+    if (!trimmed) {
+      toast.error("记忆内容不能为空");
+      return;
+    }
+    correctMutation.mutate(
+      { characterId, entryId, content: trimmed, userId },
+      {
+        onSuccess: () => {
+          toast.success("已纠正并标记为高可信长期记忆");
+          setEditingEntryId(null);
+          setEditingText("");
+        },
+        onError: (err) => toast.error(err instanceof Error ? err.message : "纠正失败"),
       },
     );
   };
@@ -176,13 +214,47 @@ export function UserMemoryDrawer({ open, characterId, userId, onClose }: UserMem
           {entries.map((entry) => {
             const isConfirmed = entry.trust_level === "user_confirmed";
             const isTentative = entry.trust_level === "user_tentative";
+            const isEditing = editingEntryId === entry.id;
             return (
               <div
                 key={entry.id}
                 className="flex items-start justify-between gap-3 rounded-xl bg-white/75 border border-white/60 px-3 py-2 text-xs"
               >
-                <div className="space-y-0.5 min-w-0">
-                  <p className="text-twilight-600 leading-relaxed">{entry.content}</p>
+                <div className="space-y-1 min-w-0 flex-1">
+                  {isEditing ? (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={editingText}
+                        onChange={(e) => setEditingText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") handleSaveEdit(entry.id);
+                          if (e.key === "Escape") setEditingEntryId(null);
+                        }}
+                        maxLength={240}
+                        className="flex-1 px-2.5 py-1 rounded-lg bg-white border border-sakura-300 text-xs text-twilight-700 focus:outline-none focus:border-sakura-400"
+                        placeholder="输入纠正后的准确事实..."
+                      />
+                      <button
+                        type="button"
+                        disabled={correctMutation.isPending}
+                        onClick={() => handleSaveEdit(entry.id)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-sakura-500 text-white hover:bg-sakura-600 transition-colors disabled:opacity-50"
+                      >
+                        <Check className="w-3 h-3" />
+                        保存
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingEntryId(null)}
+                        className="px-2 py-1 rounded-lg bg-twilight-50 text-twilight-500 hover:bg-twilight-100 transition-colors"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="text-twilight-600 leading-relaxed">{entry.content}</p>
+                  )}
                   <div className="flex items-center gap-1.5 text-[10px] text-twilight-300 flex-wrap">
                     <span>来源：{entry.platform}</span>
                     {entry.created_at && <span>· {entry.created_at.slice(0, 10)}</span>}
@@ -198,30 +270,42 @@ export function UserMemoryDrawer({ open, characterId, userId, onClose }: UserMem
                     )}
                   </div>
                 </div>
-                <div className="shrink-0 flex items-center gap-1.5">
-                  {!isConfirmed && (
+                {!isEditing && (
+                  <div className="shrink-0 flex items-center gap-1.5">
+                    {!isConfirmed && (
+                      <button
+                        type="button"
+                        disabled={confirmMutation.isPending}
+                        onClick={() => handleConfirm(entry.id)}
+                        title="确认为准确长期事实"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 text-emerald-600 border border-emerald-200/60 hover:bg-emerald-100 transition-colors disabled:opacity-50"
+                      >
+                        <CheckCircle2 className="w-3 h-3" />
+                        确认
+                      </button>
+                    )}
                     <button
                       type="button"
-                      disabled={confirmMutation.isPending}
-                      onClick={() => handleConfirm(entry.id)}
-                      title="确认为准确长期事实"
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 text-emerald-600 border border-emerald-200/60 hover:bg-emerald-100 transition-colors disabled:opacity-50"
+                      disabled={correctMutation.isPending}
+                      onClick={() => handleStartEdit(entry.id, entry.content)}
+                      title="原位纠正这条记忆，旧记录将自动双时态失效"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-soft-50 text-sky-soft-600 border border-sky-soft-200/60 hover:bg-sky-soft-100 transition-colors disabled:opacity-50"
                     >
-                      <CheckCircle2 className="w-3 h-3" />
-                      确认
+                      <Pencil className="w-3 h-3" />
+                      纠正
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={forgetMutation.isPending}
-                    onClick={() => handleForget(entry.id)}
-                    title="标记该事实已失效，后续对话不再召回"
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 text-rose-500 border border-rose-200/60 hover:bg-rose-100 transition-colors disabled:opacity-50"
-                  >
-                    <Eraser className="w-3 h-3" />
-                    忘掉
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      disabled={forgetMutation.isPending}
+                      onClick={() => handleForget(entry.id)}
+                      title="标记该事实已失效，后续对话不再召回"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 text-rose-500 border border-rose-200/60 hover:bg-rose-100 transition-colors disabled:opacity-50"
+                    >
+                      <Eraser className="w-3 h-3" />
+                      忘掉
+                    </button>
+                  </div>
+                )}
               </div>
             );
           })}

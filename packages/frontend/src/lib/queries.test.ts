@@ -68,11 +68,8 @@ describe("queryKeys", () => {
     expect(queryKeys.logs(100)).toEqual(["logs", 100, undefined]);
     expect(queryKeys.logs(100, "error")).toEqual(["logs", 100, "error"]);
     expect(queryKeys.onebotMessages(50)).toEqual(["onebotMessages", 50]);
-    expect(queryKeys.proactiveShares(50)).toEqual(["proactiveShares", 50]);
-    expect(queryKeys.worldSnapshots(20)).toEqual(["worldSnapshots", 20]);
     expect(queryKeys.notifications(50)).toEqual(["notifications", 50]);
     expect(queryKeys.worldEvents({ start_tick: 1 })).toEqual(["worldEvents", { start_tick: 1 }]);
-    expect(queryKeys.messageStats()).toEqual(["messageStats", undefined]);
   });
 
   it("前缀失效锚点必须比参数化 key 少一层元素", () => {

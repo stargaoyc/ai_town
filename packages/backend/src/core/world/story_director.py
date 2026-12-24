@@ -20,7 +20,24 @@ from src.actions.world_pack import resolve_world_pack_paths
 
 logger = get_logger(__name__)
 
-# 默认小镇微事件池（生活化、有轻量稀缺性与社交话题张力）
+STORY_STOCK_KEY_PREFIX = "world:story:stock:"
+_STORY_STOCK_TTL_SECONDS = 3 * 86400
+
+# 原子扣减限量活动库存：库存不足时拒绝扣减并返回 {-1, current}，成功返回 {remaining, 1}
+_LUA_CONSUME_STORY_STOCK = """
+local cur = tonumber(redis.call('GET', KEYS[1]))
+if not cur then
+  return {-2, 0}
+end
+local qty = tonumber(ARGV[1])
+if cur < qty then
+  return {-1, cur}
+end
+local left = redis.call('DECRBY', KEYS[1], qty)
+return {left, 1}
+"""
+
+# 默认小镇微事件池（生活化、有轻量稀缺性与社交话题张力；含限量商品的事件自动绑定真实 Redis 库存）
 DEFAULT_STORY_EVENTS: tuple[dict[str, Any], ...] = (
     {
         "id": "cafe_matcha_limited",
@@ -28,6 +45,14 @@ DEFAULT_STORY_EVENTS: tuple[dict[str, Any], ...] = (
         "description": "咖啡店推出限时限量供应的宇治抹茶巴斯克，每天限量 3 份，很快成了街坊话题。",
         "duration_days": 2,
         "scene": "cafe",
+        "limited_item": {
+            "item_id": "matcha_basque",
+            "name": "限定宇治抹茶巴斯克",
+            "category": "food",
+            "base_price": 58,
+            "daily_stock": 3,
+            "description": "咖啡店限时限量供应的宇治抹茶巴斯克，先到先得。",
+        },
     },
     {
         "id": "bookstore_mystery_letter",
@@ -77,6 +102,14 @@ DEFAULT_STORY_EVENTS: tuple[dict[str, Any], ...] = (
         "description": "商业街转角出现了一辆香气四溢的手工可丽饼快闪餐车，吸引了晚归的人。",
         "duration_days": 1,
         "scene": "shopping_street",
+        "limited_item": {
+            "item_id": "popup_crepe",
+            "name": "快闪手工可丽饼",
+            "category": "food",
+            "base_price": 38,
+            "daily_stock": 5,
+            "description": "商业街夜间快闪餐车限定供应的手工可丽饼。",
+        },
     },
     {
         "id": "forest_firefly_trail",
@@ -91,6 +124,14 @@ DEFAULT_STORY_EVENTS: tuple[dict[str, Any], ...] = (
         "description": "便利店上架了限定季节便当与热饮组合，大家都在讨论哪款最好吃。",
         "duration_days": 1,
         "scene": "convenience_store",
+        "limited_item": {
+            "item_id": "seasonal_bento",
+            "name": "季节限定便当",
+            "category": "food",
+            "base_price": 42,
+            "daily_stock": 4,
+            "description": "便利店每日限量上架的季节限定便当与热饮组合。",
+        },
     },
 )
 
@@ -117,6 +158,11 @@ def load_story_event_pool(path: Path | None = None) -> list[dict[str, Any]]:
                     "description": str(item.get("description") or ""),
                     "duration_days": max(1, min(7, int(item.get("duration_days", 1)))),
                     "scene": str(item.get("scene") or "plaza"),
+                    **(
+                        {"limited_item": dict(item["limited_item"])}
+                        if isinstance(item.get("limited_item"), dict)
+                        else {}
+                    ),
                 }
                 for item in items
                 if isinstance(item, dict) and item.get("id") and item.get("name")
@@ -157,7 +203,7 @@ def select_story_event_for_day(
     chosen = candidates[idx]
     duration = max(1, int(chosen.get("duration_days", 1)))
     event_id = f"story-{today.isoformat()}-{chosen['id']}"
-    payload = {
+    payload: dict[str, Any] = {
         "id": event_id,
         "name": chosen["name"],
         "description": chosen.get("description", ""),
@@ -166,4 +212,82 @@ def select_story_event_for_day(
         "start_date": today.isoformat(),
         "end_date": (today + timedelta(days=duration - 1)).isoformat(),
     }
+    if isinstance(chosen.get("limited_item"), dict):
+        payload["limited_item"] = dict(chosen["limited_item"])
     return event_id, payload
+
+
+def story_stock_key(event_id: str) -> str:
+    """限量微事件库存 Redis Key。"""
+    return f"{STORY_STOCK_KEY_PREFIX}{event_id}"
+
+
+async def init_story_event_stock(redis: Any | None, event_id: str, payload: dict[str, Any]) -> int | None:
+    """为携带 limited_item 的微事件幂等初始化真实 Redis 限量库存计数器（SET NX）。"""
+    if redis is None or not isinstance(payload, dict):
+        return None
+    limited = payload.get("limited_item")
+    if not isinstance(limited, dict):
+        return None
+    daily_stock = max(1, int(limited.get("daily_stock", 3)))
+    key = story_stock_key(event_id)
+    if hasattr(redis, "set"):
+        try:
+            await redis.set(key, str(daily_stock), ex=_STORY_STOCK_TTL_SECONDS, nx=True)
+            return daily_stock
+        except TypeError:
+            # 兼容不接受 nx/ex 的轻量测试替身
+            existing = await redis.get(key) if hasattr(redis, "get") else None
+            if existing is None:
+                await redis.set(key, str(daily_stock))
+            return daily_stock
+        except Exception as exc:
+            logger.debug("story_stock_init_failed", event_id=event_id, error=str(exc))
+    return None
+
+
+async def get_story_event_stock(redis: Any | None, event_id: str, fallback: int | None = None) -> int | None:
+    """读取限量微事件当前剩余库存；键缺失时返回 fallback。"""
+    if redis is None or not hasattr(redis, "get"):
+        return fallback
+    try:
+        raw = await redis.get(story_stock_key(event_id))
+        if raw is None:
+            return fallback
+        text = raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)
+        return max(0, int(text))
+    except Exception:
+        return fallback
+
+
+async def try_consume_story_stock(redis: Any | None, event_id: str, quantity: int = 1) -> tuple[bool, int]:
+    """原子扣减限量微事件库存，返回 `(是否成功, 扣减后剩余库存)`。"""
+    if quantity <= 0:
+        return False, 0
+    if redis is None:
+        return False, 0
+    key = story_stock_key(event_id)
+    if hasattr(redis, "eval"):
+        try:
+            res = await redis.eval(_LUA_CONSUME_STORY_STOCK, 1, key, int(quantity))
+            if isinstance(res, list | tuple) and len(res) >= 2:
+                status_or_left = int(res[0])
+                ok_or_cur = int(res[1])
+                if status_or_left >= 0 and ok_or_cur == 1:
+                    return True, status_or_left
+                return False, max(0, ok_or_cur)
+        except Exception as exc:
+            logger.debug("story_stock_lua_failed", event_id=event_id, error=str(exc))
+            return False, 0
+    # 轻量测试替身回退（无 eval）
+    if hasattr(redis, "get") and hasattr(redis, "set"):
+        raw = await redis.get(key)
+        if raw is None:
+            return False, 0
+        cur = max(0, int(raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)))
+        if cur < quantity:
+            return False, cur
+        left = cur - quantity
+        await redis.set(key, str(left))
+        return True, left
+    return False, 0

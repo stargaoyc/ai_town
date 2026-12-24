@@ -101,6 +101,7 @@ function ChatPage() {
   const {
     status: wsStatus,
     send: wsSend,
+    cancel: wsCancel,
     streamingContent,
   } = useChatSocket(characterId, {
     onError: (msg) => setErrorBanner(msg),
@@ -144,6 +145,13 @@ function ChatPage() {
   };
 
   const handleSend = () => sendContent(input);
+
+  const handleCancelGeneration = () => {
+    if (wsCancel()) {
+      setWsPending(false);
+      setOptimisticText(null);
+    }
+  };
 
   const icebreakers = buildIcebreakers(
     character?.name ?? "你",
@@ -415,13 +423,26 @@ function ChatPage() {
             {voiceInput.listening ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
           </button>
         )}
-        <button
-          onClick={handleSend}
-          disabled={!input.trim() || !userId || isSending}
-          className="p-3 rounded-2xl bg-gradient-to-r from-sakura-400 to-sakura-500 text-white disabled:opacity-40 disabled:cursor-not-allowed hover:shadow-lg hover:shadow-sakura-400/30 transition-all"
-        >
-          <Send className="w-5 h-5" />
-        </button>
+        {wsPending || streamingContent !== null ? (
+          <button
+            type="button"
+            onClick={handleCancelGeneration}
+            title="停止生成"
+            aria-label="停止生成"
+            className="inline-flex items-center gap-1.5 px-3.5 py-3 rounded-2xl bg-gradient-to-r from-rose-400 to-rose-500 text-white text-xs font-semibold hover:shadow-lg hover:shadow-rose-400/30 transition-all shrink-0"
+          >
+            <Square className="w-4 h-4 fill-current" />
+            <span>停止生成</span>
+          </button>
+        ) : (
+          <button
+            onClick={handleSend}
+            disabled={!input.trim() || !userId || isSending}
+            className="p-3 rounded-2xl bg-gradient-to-r from-sakura-400 to-sakura-500 text-white disabled:opacity-40 disabled:cursor-not-allowed hover:shadow-lg hover:shadow-sakura-400/30 transition-all"
+          >
+            <Send className="w-5 h-5" />
+          </button>
+        )}
       </div>
     </div>
   );

@@ -51,10 +51,8 @@ export const queryKeys = {
   characterCommitments: (characterId: string, userId?: string) =>
     ["characterCommitments", characterId, userId] as const,
 
-  // ===== 会话与消息统计 =====
+  // ===== 会话 =====
   conversations: ["conversations"] as const,
-  messageStats: (params?: { character_id?: string; start_date?: string; end_date?: string }) =>
-    ["messageStats", params] as const,
 
   // ===== 世界 =====
   worldEvents: (params: {
@@ -63,12 +61,10 @@ export const queryKeys = {
     event_type?: string;
     limit?: number;
   }) => ["worldEvents", params] as const,
-  worldSnapshots: (limit: number) => ["worldSnapshots", limit] as const,
 
   // ===== 运维与平台集成 =====
   logs: (lines: number, level?: string) => ["logs", lines, level] as const,
   onebotMessages: (limit: number) => ["onebotMessages", limit] as const,
-  proactiveShares: (limit: number) => ["proactiveShares", limit] as const,
   mcpServers: ["mcpServers"] as const,
   mcpTools: ["mcpTools"] as const,
   mcpServersHealth: ["mcpServersHealth"] as const,

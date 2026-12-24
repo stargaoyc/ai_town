@@ -23,8 +23,8 @@ from redis.asyncio import Redis
 from structlog import get_logger
 
 from src.actions import Action, ActionRegistry, DecisionResult
-from src.actions.base import apply_cost_fields
 from src.config import settings
+from src.core.character.action_runner import ActionExecutionMixin
 from src.core.character.actor import ActorEvent
 from src.core.character.decision_builder import (
     _ACTIVITY_LABELS,
@@ -48,42 +48,61 @@ from src.core.character.perception import (
     _world_hour,
     _world_time_from_world,
 )
-from src.core.character.plan_applier import PlanChangeApplier
+from src.core.character.plan_applier import PlanChangeApplier as PlanChangeApplier
 from src.core.character.react import _TOOL_MEMORY_IMPORTANCE, ReactMixin
 from src.core.character.social import SocialMixin
 from src.core.character.system1 import DecisionPath, evaluate_fast_path
-from src.core.clock import compute_action_end_time
 from src.core.clock import parse_world_hour as _parse_world_hour
 from src.core.locks import release_lock, watch_locks
-from src.core.state_codec import encode_state_mapping
-from src.core.world.evolutions.scene_evolution import VISITORS_KEY
 from src.core.world.evolutions.weather_evolution import WEATHER_IMPACT
 from src.cost_control import CircuitOpen
-from src.db.models import ActionRecord, Character, CharacterStateHistory, OutboxEvent
+from src.db.models import Character
 from src.db.repositories import (
-    ActionRepository,
-    CharacterRepository,
-    MemoryRepository,
-    PlanRepository,
+    ActionRepository as ActionRepository,
 )
-from src.db.session import db
+from src.db.repositories import (
+    CharacterRepository as CharacterRepository,
+)
+from src.db.repositories import (
+    MemoryRepository as MemoryRepository,
+)
+from src.db.repositories import (
+    PlanRepository as PlanRepository,
+)
+from src.db.session import db as db
 from src.llm import LLMClient, PromptTemplates
 from src.llm.client import bind_cost_scope, clear_cost_scope
 from src.memory import EpisodeService, ReflectionService
 from src.modules.relation.graph import RelationGraph
-from src.modules.town.schema import SceneType
 from src.observability.langfuse_tracing import end_tick_trace, start_tick_trace
 from src.observability.metrics import (
-    ACTION_EXECUTION_DURATION,
-    ACTION_EXECUTION_TOTAL,
+    ACTION_EXECUTION_DURATION as ACTION_EXECUTION_DURATION,
+)
+from src.observability.metrics import (
+    ACTION_EXECUTION_TOTAL as ACTION_EXECUTION_TOTAL,
+)
+from src.observability.metrics import (
     CHARACTER_TICK_DURATION,
     CHARACTER_TICK_TOTAL,
     DECISION_PATH_TOTAL,
     MEMORY_WRITE_GATED_TOTAL,
-    OUTBOX_EVENTS_TOTAL,
+)
+from src.observability.metrics import (
+    OUTBOX_EVENTS_TOTAL as OUTBOX_EVENTS_TOTAL,
 )
 from src.observability.tracing import trace_span
-from src.runtime import get_duration_calculator, get_movement_system, get_scene_loader, get_schedule_system
+from src.runtime import (
+    get_duration_calculator as get_duration_calculator,
+)
+from src.runtime import (
+    get_movement_system as get_movement_system,
+)
+from src.runtime import (
+    get_scene_loader as get_scene_loader,
+)
+from src.runtime import (
+    get_schedule_system as get_schedule_system,
+)
 from src.tools import ToolRegistry
 
 logger = get_logger(__name__)
@@ -91,11 +110,16 @@ logger = get_logger(__name__)
 
 # Re-export 保持既有导入路径与测试 monkeypatch 目标兼容
 __all__ = [
+    "ACTION_EXECUTION_DURATION",
+    "ACTION_EXECUTION_TOTAL",
     "ActionRepository",
     "CharacterRepository",
     "CharacterTickEngine",
     "EpisodeService",
     "MemoryRepository",
+    "OUTBOX_EVENTS_TOTAL",
+    "PlanChangeApplier",
+    "PlanRepository",
     "RelationGraph",
     "ToolRegistry",
     "_ACTIVITY_LABELS",
@@ -106,11 +130,15 @@ __all__ = [
     "_clamp_dynamic_duration",
     "_resolve_action_id",
     "_schema_example",
+    "db",
+    "get_duration_calculator",
+    "get_movement_system",
+    "get_scene_loader",
     "get_schedule_system",
 ]
 
 
-class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin):
+class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin, ActionExecutionMixin):
     """角色 Tick 引擎 - 管理所有角色的行为闭环"""
 
     SEMAPHORE: asyncio.Semaphore | None = None  # 并发控制信号量
@@ -560,519 +588,6 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin):
         weather = str(context.get("world", {}).get("weather") or "")
         impact = WEATHER_IMPACT.get(weather)
         return impact["move_multiplier"] if impact else 1.0
-
-    async def _apply_duration_modifiers(self, context: dict[str, Any], base_duration: int) -> int:
-        """非移动动作的动态耗时修正（天气、拥挤度、体力、情绪），结果钳制在 [1, _MAX_DYNAMIC_DURATION]。"""
-        calculator = get_duration_calculator()
-        scene_loader = get_scene_loader()
-        if calculator is None or scene_loader is None:
-            return base_duration
-
-        state = context["state"]
-        location = str(state.get("location") or "")
-        scene = scene_loader.get_scene(location)
-        adjusted = calculator.calculate_duration(
-            base_duration,
-            weather=str(context.get("world", {}).get("weather") or "sunny"),
-            is_outdoor=scene is not None and scene.type == SceneType.OUTDOOR,
-            crowdedness=await scene_loader.get_crowdedness(location),
-            stamina=int(state.get("stamina", 100)),
-            mood=str(state.get("mood") or "calm"),
-        )
-        return max(1, min(_MAX_DYNAMIC_DURATION, adjusted))
-
-    @trace_span("action.execute")
-    async def _execute_action(
-        self,
-        character_id: UUID,
-        decision: DecisionResult,
-        context: dict[str, Any],
-        *,
-        lock_lost: asyncio.Event | None = None,
-        lock_key: str | None = None,
-        lock_token: str | None = None,
-    ) -> None:
-        """执行 Action - 事务化
-
-        流程：
-        1. 获取 Action 定义
-        2. 计算状态变更
-        3. 单一事务：写入 ActionRecord + 更新 PG 状态 + 写入 MemoryEpisode
-        4. 更新 Redis 实时状态（持有锁时走 fencing 原子写）
-
-        Args:
-            character_id: 角色 ID
-            decision: 决策结果
-            context: 感知环境结果
-            lock_lost: 看门狗失锁信号；缺省时视为未启用失锁闸口（保持既有直接调用方兼容）。
-            lock_key: 保护本角色的锁键；与 lock_token 同时给出时 Redis 状态写入
-                走 fencing CAS，锁易主即拒绝写入。缺省表示无锁场景（单测直接调用），
-                此时不存在并发持有者，直接写入。
-            lock_token: 锁持有者令牌（语义同上，须与 lock_key 成对给出）
-                置位后在入口、chat_with 关系/记忆写入前、PG 事务前与 Redis 镜像写入前
-                四处中止，保证失锁后不再发生任何 PG/Redis 状态写入——含 chat_with 的
-                关系/记忆写入与工具暂存记忆
-        """
-        lost = lock_lost if lock_lost is not None else asyncio.Event()
-        if lost.is_set():
-            logger.warning("character_tick_aborted_lock_lost", character_id=str(character_id))
-            return
-
-        start_perf = time.perf_counter()
-        action_def = self.registry.get(decision.action)
-        if not action_def:
-            logger.error("action_not_found", action=decision.action)
-
-            ACTION_EXECUTION_TOTAL.labels(action_id=decision.action, status="failed").inc()
-            return
-
-        # 多智能体交互：chat_with 需要生成对话、更新关系、为双方写记忆
-        # 在状态变更前执行，确保对话内容能写入 ActionRecord.result
-        chat_dialogue: str | None = None
-        if decision.action == "chat_with":
-            chat_dialogue = await self._handle_character_chat(character_id, decision, context, lock_lost=lost)
-            # 失败时降级为 wait，不阻塞 Tick
-            if chat_dialogue is None:
-                logger.warning(
-                    "chat_with_failed_fallback_to_wait",
-                    character_id=str(character_id),
-                )
-                decision = decision.model_copy(update={"action": "wait", "params": {}})
-                action_def = self.registry.get(decision.action)
-                if action_def is None:
-                    logger.error("fallback_wait_action_not_found", character_id=str(character_id))
-
-                    ACTION_EXECUTION_TOTAL.labels(action_id="chat_with", status="failed").inc()
-                    return
-
-        # 群体动力学·群活动：生成集体叙事并为所有参与者写共同经历记忆
-        group_narrative: str | None = None
-        if decision.action == "group_activity":
-            group_narrative = await self._handle_group_activity(character_id, decision, context, lock_lost=lost)
-            if group_narrative is None:
-                logger.warning(
-                    "group_activity_failed_fallback_to_wait",
-                    character_id=str(character_id),
-                )
-                decision = decision.model_copy(update={"action": "wait", "params": {}})
-                action_def = self.registry.get(decision.action)
-                if action_def is None:
-                    logger.error("fallback_wait_action_not_found", character_id=str(character_id))
-
-                    ACTION_EXECUTION_TOTAL.labels(action_id="group_activity", status="failed").inc()
-                    return
-
-        # move 决策先经 MovementSystem 校验（目标存在且连通、场景开放），失败降级为 wait。
-        # LLM 幻觉的不存在场景在此被拦截，不再直接写入位置
-        move_total_minutes: int | None = None
-        if decision.action == "move":
-            movement_system = get_movement_system()
-            if movement_system is None:
-                logger.warning(
-                    "move_rejected_fallback_to_wait",
-                    character_id=str(character_id),
-                    reason="movement_system_not_initialized",
-                )
-                decision = decision.model_copy(update={"action": "wait", "params": {}})
-                action_def = self.registry.get(decision.action)
-                if action_def is None:
-                    logger.error("fallback_wait_action_not_found", character_id=str(character_id))
-
-                    ACTION_EXECUTION_TOTAL.labels(action_id="move", status="failed").inc()
-                    return
-            else:
-                target = str(decision.params.get("target_scene") or "")
-                current_location = str(context["state"].get("location") or "")
-                move_result = await movement_system.calculate_move(
-                    current_location,
-                    target,
-                    hour=self._current_world_hour(context),
-                    is_workday=self._current_is_workday(context),
-                    weather_move_multiplier=self._weather_move_multiplier(context),
-                )
-                if not move_result.success:
-                    logger.warning(
-                        "move_rejected_fallback_to_wait",
-                        character_id=str(character_id),
-                        from_scene=current_location,
-                        to_scene=target,
-                        reason=move_result.reason,
-                    )
-                    decision = decision.model_copy(update={"action": "wait", "params": {}})
-                    action_def = self.registry.get(decision.action)
-                    if action_def is None:
-                        logger.error("fallback_wait_action_not_found", character_id=str(character_id))
-
-                        ACTION_EXECUTION_TOTAL.labels(action_id="move", status="failed").inc()
-                        return
-                else:
-                    move_total_minutes = move_result.total_minutes
-
-        # 计算状态变更：
-        # - move 使用移动矩阵的真实耗时（已在 MovementSystem 内乘天气移动倍率，
-        #   不再经 DurationCalculator 二次修正——天气对移动只计费一次）
-        # - 其余动作在基础/动态耗时之上叠加天气、拥挤度、体力与情绪修正
-        # - LLM 动态时长仅在 Action 声明 allow_dynamic_duration 时生效，防止任意改时长
-        if move_total_minutes is not None:
-            duration = move_total_minutes
-        else:
-            if action_def.allow_dynamic_duration and decision.duration:
-                duration = decision.duration
-            else:
-                duration = action_def.duration_minutes
-            duration = await self._apply_duration_modifiers(context, duration)
-        new_state = context["state"].copy()
-        if isinstance(new_state.get("inventory"), dict):
-            new_state["inventory"] = dict(new_state["inventory"])
-
-        # 应用资源变更（使用 apply_cost_fields 辅助函数）
-
-        changes = apply_cost_fields(new_state, action_def)
-        new_state.update(changes)
-
-        # executor 计算动作特有状态变更（如 move 的位置更新），返回值优先覆盖默认成本字段
-        if action_def.executor is not None:
-            executor_changes = action_def.executor(new_state, decision.params)
-            if executor_changes:
-                new_state.update(executor_changes)
-
-        # 连续二维情绪演化（Valence-Arousal）：赋予情绪惯性与自然回落（零额外 LLM 调用）
-        if settings.continuous_emotion_enabled:
-            from src.core.character.emotion import evolve_emotion, mood_to_vector, personality_baseline
-
-            character_obj = context.get("character")
-            baseline = personality_baseline(getattr(character_obj, "traits", None))
-            cur_v_raw = new_state.get("mood_valence")
-            cur_a_raw = new_state.get("mood_arousal")
-            if cur_v_raw is None or cur_a_raw is None:
-                cur_v, cur_a = mood_to_vector(new_state.get("mood"))
-            else:
-                cur_v, cur_a = float(cur_v_raw), float(cur_a_raw)
-
-            # 若本轮工具或动作 executor 已显式改写 mood，则先将向量锚定到该 mood 再叠加自然演进
-            tool_mood_override = context.pop("tool_mood_override", None)
-            if tool_mood_override or new_state.get("mood") != context["state"].get("mood"):
-                cur_v, cur_a = mood_to_vector(tool_mood_override or new_state.get("mood"))
-
-            next_v, next_a, next_mood = evolve_emotion(
-                cur_v,
-                cur_a,
-                baseline=baseline,
-                action_id=decision.action,
-                stamina=int(new_state.get("stamina", 80) or 0),
-                satiety=int(new_state.get("satiety", 60) or 0),
-                relation_delta=int(context.get("last_relation_delta", 0) or 0),
-            )
-            new_state["mood_valence"] = next_v
-            new_state["mood_arousal"] = next_a
-            new_state["mood"] = next_mood
-
-        # 动作截止时刻严格锚定在虚拟时钟轴上，供后续忙碌门控使用
-        world_now = self._world_time_from_context(context) or datetime.now(UTC)
-        action_end = compute_action_end_time(world_now, duration)
-        new_state["current_action"] = {
-            "action_id": decision.action,
-            "action_name": action_def.name,
-            "params": decision.params,
-            "reason": decision.reason,
-            "end_time": action_end.isoformat(),
-            "virtual_end_time": action_end.isoformat(),
-        }
-
-        # 写 PG 前校验锁仍有效，避免决策/对话耗时超过 TTL 后双写
-        if lost.is_set():
-            logger.warning("character_tick_aborted_lock_lost", character_id=str(character_id))
-            return
-
-        # 事务化执行
-        try:
-            async with db.session() as session:
-                action_repo = ActionRepository(session)
-                char_repo = CharacterRepository(session)
-
-                # 写入行为记录
-                # chat_with 时附带对话内容与对方角色 ID（供回放与关系溯源）
-                related_ids: list[UUID] = []
-                if decision.action == "chat_with":
-                    target_id = decision.params.get("target_character_id")
-                    if target_id:
-                        related_ids = [UUID(str(target_id))]
-
-                record = ActionRecord(
-                    character_id=character_id,
-                    action_id=action_def.id,
-                    action_name=action_def.name,
-                    params=decision.params,
-                    reason=decision.reason,
-                    result=chat_dialogue or group_narrative,
-                    duration_minutes=duration,
-                    location=new_state.get("location", "unknown"),
-                    related_characters=related_ids,
-                    timestamp=datetime.now(UTC),
-                )
-                await action_repo.add(record)
-
-                await char_repo.update_state(
-                    character_id,
-                    stamina=int(new_state["stamina"]) if new_state.get("stamina") is not None else None,
-                    satiety=int(new_state["satiety"]) if new_state.get("satiety") is not None else None,
-                    mood=new_state.get("mood"),
-                    mood_valence=float(new_state["mood_valence"])
-                    if new_state.get("mood_valence") is not None
-                    else None,
-                    mood_arousal=float(new_state["mood_arousal"])
-                    if new_state.get("mood_arousal") is not None
-                    else None,
-                    money=int(new_state["money"]) if new_state.get("money") is not None else None,
-                    phone_battery=int(new_state["phone_battery"])
-                    if new_state.get("phone_battery") is not None
-                    else None,
-                    social_energy=int(new_state["social_energy"])
-                    if new_state.get("social_energy") is not None
-                    else None,
-                    location=new_state.get("location"),
-                    current_action=new_state.get("current_action"),
-                    action_ends_at=action_end,
-                    inventory=new_state.get("inventory"),
-                )
-
-                # 同事务写入领域事件 Outbox，供跨平面异步消费
-                session.add(
-                    OutboxEvent(
-                        event_type="character.action_executed",
-                        aggregate_type="character",
-                        aggregate_id=str(character_id),
-                        payload={
-                            "action_id": action_def.id,
-                            "location": new_state.get("location"),
-                            "duration_minutes": duration,
-                            "action_ends_at": action_end.isoformat(),
-                        },
-                    )
-                )
-                OUTBOX_EVENTS_TOTAL.labels(event_type="character.action_executed", status="recorded").inc()
-
-                # 写入状态历史快照（支持前端状态趋势图表）
-
-                history = CharacterStateHistory(
-                    character_id=character_id,
-                    location=new_state.get("location"),
-                    stamina=int(new_state.get("stamina", 0) or 0),
-                    satiety=int(new_state.get("satiety", 0) or 0),
-                    mood=new_state.get("mood"),
-                    money=int(new_state.get("money", 0) or 0),
-                    phone_battery=int(new_state.get("phone_battery", 0) or 0),
-                    social_energy=int(new_state.get("social_energy", 0) or 0),
-                    action_id=decision.action,
-                    recorded_at=datetime.now(UTC),
-                )
-                session.add(history)
-
-                completed_plans: list[tuple[UUID, str]] = []
-                plan_repo = PlanRepository(session)
-                # 应用 LLM 返回的计划变更
-                if decision.plan_changes:
-                    await PlanChangeApplier.apply_changes(
-                        plan_repo, character_id, decision.plan_changes, completed_out=completed_plans
-                    )
-
-                plan_world_now = self._world_time_from_context(context)
-
-                # 启发式计划进度推进与事件型计划自动完成（wait 不作为行动证据）
-                if settings.plan_auto_progress_enabled and decision.action != "wait":
-                    try:
-                        await PlanChangeApplier.auto_progress(
-                            plan_repo,
-                            character_id,
-                            decision,
-                            world_time=plan_world_now,
-                        )
-                    except Exception as e:
-                        logger.warning(
-                            "plan_auto_progress_failed",
-                            character_id=str(character_id),
-                            error=str(e),
-                        )
-
-                try:
-                    if decision.action != "wait" and plan_world_now is not None:
-                        await PlanChangeApplier.auto_complete(
-                            plan_repo,
-                            character_id,
-                            decision,
-                            location=new_state.get("location"),
-                            world_time=plan_world_now,
-                            completed_out=completed_plans,
-                        )
-                except Exception as e:
-                    logger.warning(
-                        "plan_auto_complete_failed",
-                        character_id=str(character_id),
-                        error=str(e),
-                    )
-
-                # 应用 LLM 新建计划（character_id 服务端绑定，防止跨角色写入）
-                if decision.create_plan_changes:
-                    await PlanChangeApplier.create_plans(
-                        plan_repo,
-                        character_id,
-                        decision.create_plan_changes,
-                        world_time=plan_world_now,
-                    )
-
-                # 应用 ReAct 阶段暂存的工具产物（关系增量 / 工具记忆）：
-                # 与 ActionRecord 同事务提交，任一失败整体回滚
-                await self._apply_pending_artifacts(session, character_id, context)
-
-            # 写 Redis 缓存前复核锁状态，失锁时放弃写入并交由后台对账收敛
-            if lost.is_set():
-                logger.warning("character_tick_aborted_lock_lost", character_id=str(character_id))
-                return
-
-            await self._write_redis_state_with_repair(
-                self.redis,
-                character_id,
-                new_state,
-                lock_key=lock_key,
-                lock_token=lock_token,
-                lock_lost=lost,
-            )
-
-            # 主 PG 事务提交后再统一刷新延迟暂存的 Redis 关系缓存，杜绝事务回滚留下脏关系缓存
-            for deferred_graph in context.pop("post_commit_relation_graphs", []):
-                try:
-                    await deferred_graph.flush_cache()
-                except Exception as exc:
-                    logger.warning("post_commit_relation_cache_flush_failed", error=str(exc))
-
-            # 主 PG 事务提交后再刷新双向送礼收礼方的 Redis 背包缓存，避免事务回滚产生幽灵缓存
-            for recipient_id, target_inv in context.pop("post_commit_recipient_inventories", []):
-                if self.redis is not None:
-                    try:
-                        await self.redis.hset(
-                            f"char:{recipient_id}:state",
-                            mapping=encode_state_mapping({"inventory": target_inv}),  # type: ignore[arg-type]
-                        )
-                    except Exception:
-                        from src.core.reconcile import request_character_repair
-
-                        await request_character_repair(self.redis, recipient_id)
-
-            # 按本次动作虚拟耗时登记事件驱动精确唤醒时刻，减少未到期角色空转扫描
-            if decision.action != "wait" and self.redis is not None:
-                from src.core.wakeup import compute_clock_multiplier_from_world, schedule_character_wakeup
-
-                await schedule_character_wakeup(
-                    self.redis,
-                    character_id,
-                    duration_minutes=duration,
-                    clock_multiplier=compute_clock_multiplier_from_world(context.get("world")),
-                )
-
-            # 若本轮有完成的计划绑定了用户聊天承诺，后台异步发送定向履约回信
-            if completed_plans and self.redis is not None:
-                from src.core.background import spawn_background
-                from src.messaging.proactive_sharing import run_commitment_followup_if_any
-
-                spawn_background(
-                    run_commitment_followup_if_any(
-                        character_id=character_id,
-                        completed_plans=list(completed_plans),
-                        action_summary=str(decision.reason or action_def.name),
-                    ),
-                    name=f"commitment_followup:{character_id}",
-                )
-
-            # 记录执行后状态供记忆沉淀使用
-            context["post_state"] = new_state
-
-            # 位置变化时经 SceneLoader 单一入口记账（成员名单 + 在场计数缓存）
-            old_location = context["state"].get("location")
-            new_location = new_state.get("location")
-            scene_loader = get_scene_loader()
-            if decision.action == "move" and new_location and old_location != new_location:
-                if scene_loader is not None:
-                    await scene_loader.record_movement(str(character_id), str(old_location), str(new_location))
-                else:
-                    # loader 缺失时退化为仅维护计数缓存（防负值漂移）
-                    if old_location:
-                        remaining = await self.redis.hincrby(VISITORS_KEY, str(old_location), -1)
-                        if remaining <= 0:
-                            await self.redis.hdel(VISITORS_KEY, str(old_location))
-                    await self.redis.hincrby(VISITORS_KEY, str(new_location), 1)
-
-            ACTION_EXECUTION_TOTAL.labels(action_id=decision.action, status="success").inc()
-            ACTION_EXECUTION_DURATION.labels(action_id=decision.action).observe(time.perf_counter() - start_perf)
-
-            logger.info(
-                "action_executed",
-                character_id=str(character_id),
-                action=decision.action,
-                duration=duration,
-            )
-        except Exception:
-            ACTION_EXECUTION_TOTAL.labels(action_id=decision.action, status="failed").inc()
-            raise
-
-    @staticmethod
-    async def _write_redis_state_with_repair(
-        redis: Any,
-        character_id: UUID,
-        new_state: dict[str, Any],
-        *,
-        lock_key: str | None,
-        lock_token: str | None,
-        lock_lost: asyncio.Event,
-    ) -> bool:
-        """写入 Redis 实时状态缓存（持锁时走 fencing CAS，失败重试一次后入优先修复队列）。"""
-        from src.core.locks import fenced_state_write
-        from src.core.reconcile import request_character_repair
-
-        mapping = encode_state_mapping(new_state)
-        state_key = f"char:{character_id}:state"
-
-        # 无锁场景（单测直接调用 _execute_action）：不存在并发持有者，无需 fencing
-        if lock_key is None or lock_token is None:
-            try:
-                await redis.hset(state_key, mapping=mapping)
-            except Exception as unfenced_error:
-                logger.warning(
-                    "redis_state_write_failed_unfenced",
-                    character_id=str(character_id),
-                    error=str(unfenced_error),
-                )
-                return False
-            return True
-
-        try:
-            written = await fenced_state_write(redis, lock_key, lock_token, state_key, mapping)
-        except Exception as first_error:
-            logger.warning(
-                "redis_state_write_failed_retrying",
-                character_id=str(character_id),
-                error=str(first_error),
-            )
-            await asyncio.sleep(1.0)
-            try:
-                written = await fenced_state_write(redis, lock_key, lock_token, state_key, mapping)
-                if written:
-                    logger.info("redis_state_write_recovered", character_id=str(character_id))
-            except Exception as second_error:
-                logger.error(
-                    "redis_state_write_failed_enqueued_repair",
-                    character_id=str(character_id),
-                    error=str(second_error),
-                    exc_info=True,
-                )
-                await request_character_repair(redis, character_id)
-                return False
-        if not written:
-            # fencing 拒绝 = 锁已易主，另一实例正在推进同一角色。
-            # 置位后本 Tick 的后续所有状态写入（含记忆）都会随之中止。
-            logger.warning("redis_state_write_fenced_rejected", character_id=str(character_id))
-            lock_lost.set()
-            return False
-        return True
 
     @staticmethod
     def _build_memory_content(character_name: str, state: dict[str, Any], decision: DecisionResult) -> str:

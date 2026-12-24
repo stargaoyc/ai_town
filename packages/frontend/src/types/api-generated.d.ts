@@ -359,7 +359,11 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        put?: never;
+        /**
+         * Correct Person Memory Entry
+         * @description 原位纠正某条记忆事实：生成高可信 `user_confirmed` 新条目并自动使旧条目双时态失效（仅本人或 admin/operator）。
+         */
+        put: operations["correct_person_memory_entry_api_v1_characters__character_id__person_memory_entries__entry_id__put"];
         post?: never;
         /**
          * Forget Person Memory Entry
@@ -1065,86 +1069,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/town/scenes": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Scenes
-         * @description 获取所有场景及其当前拥挤度与在场角色列表。
-         */
-        get: operations["list_scenes_api_v1_town_scenes_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/town/map": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Town Map
-         * @description 获取可交互 2D 小镇地图实时快照（12 场景状态 + 连通道路 + 全部活跃角色位置与动作）。
-         */
-        get: operations["get_town_map_api_v1_town_map_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/town/scenes/{scene_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Scene Detail
-         * @description 获取单个场景详情（含实时拥挤度与在场角色）。
-         */
-        get: operations["get_scene_detail_api_v1_town_scenes__scene_id__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/town/replay": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Town Replay
-         * @description 2D 小镇时间轴回放接口：按时间桶降采样返回过去 N 小时的角色轨迹与天气事件帧。
-         */
-        get: operations["get_town_replay_api_v1_town_replay_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/town/bulletin": {
         parameters: {
             query?: never;
@@ -1221,6 +1145,86 @@ export interface paths {
          * @description 首页「今日初见推荐」：按熟人引荐 + 未结识优先 + 性格/职业互补，精选 3-4 位居民降低 24 人冷启动门槛。
          */
         get: operations["get_recommended_characters_api_v1_town_recommended_characters_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/town/scenes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Scenes
+         * @description 获取所有场景及其当前拥挤度与在场角色列表。
+         */
+        get: operations["list_scenes_api_v1_town_scenes_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/town/map": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Town Map
+         * @description 获取可交互 2D 小镇地图实时快照（12 场景状态 + 连通道路 + 全部活跃角色位置与动作）。
+         */
+        get: operations["get_town_map_api_v1_town_map_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/town/scenes/{scene_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Scene Detail
+         * @description 获取单个场景详情（含实时拥挤度与在场角色）。
+         */
+        get: operations["get_scene_detail_api_v1_town_scenes__scene_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/town/replay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Town Replay
+         * @description 2D 小镇时间轴回放接口：按时间桶降采样返回过去 N 小时的角色轨迹与天气事件帧。
+         */
+        get: operations["get_town_replay_api_v1_town_replay_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2114,6 +2118,17 @@ export interface components {
             /** Total */
             total: number;
         };
+        /**
+         * CorrectMemoryEntryRequest
+         * @description 用户原位纠正单条记忆事实请求体。
+         */
+        CorrectMemoryEntryRequest: {
+            /**
+             * Content
+             * @description 纠正后的事实内容
+             */
+            content: string;
+        };
         /** DiariesListOut */
         DiariesListOut: {
             /** Data */
@@ -2591,6 +2606,14 @@ export interface components {
             entry_id: string;
             /** Trust Level */
             trust_level: string;
+        };
+        /** PersonMemoryEntryCorrectedOut */
+        PersonMemoryEntryCorrectedOut: {
+            /** Success */
+            success: boolean;
+            /** Superseded Entry Id */
+            superseded_entry_id: string;
+            entry: components["schemas"]["PersonMemoryEntryOut"];
         };
         /** PersonMemoryEntryForgottenOut */
         PersonMemoryEntryForgottenOut: {
@@ -3845,6 +3868,45 @@ export interface operations {
             };
         };
     };
+    correct_person_memory_entry_api_v1_characters__character_id__person_memory_entries__entry_id__put: {
+        parameters: {
+            query?: {
+                /** @description 用户标识（缺省为当前登录用户） */
+                user_id?: string | null;
+            };
+            header?: never;
+            path: {
+                character_id: string;
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorrectMemoryEntryRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonMemoryEntryCorrectedOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     forget_person_memory_entry_api_v1_characters__character_id__person_memory_entries__entry_id__delete: {
         parameters: {
             query?: {
@@ -4734,110 +4796,6 @@ export interface operations {
             };
         };
     };
-    list_scenes_api_v1_town_scenes_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ScenesListOut"];
-                };
-            };
-        };
-    };
-    get_town_map_api_v1_town_map_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TownMapOut"];
-                };
-            };
-        };
-    };
-    get_scene_detail_api_v1_town_scenes__scene_id__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                scene_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SceneOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_town_replay_api_v1_town_replay_get: {
-        parameters: {
-            query?: {
-                hours?: number;
-                bucket_minutes?: number;
-                max_frames?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TownReplayOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     list_town_bulletin_api_v1_town_bulletin_get: {
         parameters: {
             query?: {
@@ -4984,6 +4942,110 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RecommendedCharactersOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_scenes_api_v1_town_scenes_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScenesListOut"];
+                };
+            };
+        };
+    };
+    get_town_map_api_v1_town_map_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TownMapOut"];
+                };
+            };
+        };
+    };
+    get_scene_detail_api_v1_town_scenes__scene_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scene_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SceneOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_town_replay_api_v1_town_replay_get: {
+        parameters: {
+            query?: {
+                hours?: number;
+                bucket_minutes?: number;
+                max_frames?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TownReplayOut"];
                 };
             };
             /** @description Validation Error */

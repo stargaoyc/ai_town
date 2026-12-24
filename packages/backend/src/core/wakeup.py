@@ -71,6 +71,19 @@ async def trigger_broadcast_wakeup(redis: Any | None, character_ids: list[UUID |
         logger.debug("wakeup_broadcast_trigger_failed", count=len(character_ids), error=str(exc))
 
 
+async def clear_wakeup_schedule(redis: Any | None) -> bool:
+    """清空事件驱动唤醒队列（时钟重置或倍速/模式热切换时调用，使所有在途角色立即按新时钟重算唤醒）。"""
+    if redis is None or not hasattr(redis, "delete"):
+        return False
+    try:
+        await redis.delete(WAKEUP_SCHEDULE_KEY)
+        logger.info("wakeup_schedule_cleared")
+        return True
+    except Exception as exc:
+        logger.debug("wakeup_schedule_clear_failed", error=str(exc))
+        return False
+
+
 async def filter_due_characters(
     redis: Any | None,
     character_ids: list[UUID],

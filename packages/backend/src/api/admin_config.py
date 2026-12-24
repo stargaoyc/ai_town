@@ -60,6 +60,7 @@ _CONFIG_LABELS = {
     "share_probability_routine": "日常行为分享概率",
     "memory_llm_scoring_enabled": "LLM 记忆评分",
     "world_tick_seconds": "世界 Tick 间隔（秒）",
+    "world_tick_minutes": "每 World Tick 推进虚拟分钟数",
     "character_tick_seconds": "角色 Tick 间隔（秒）",
     "character_max_concurrent": "角色并发上限",
     "llm_daily_budget_usd": "LLM 日预算（美元）",

@@ -26,6 +26,11 @@ interface ReplyFrame {
   error?: string | null;
 }
 
+interface ReplyCancelledFrame {
+  type: "reply_cancelled";
+  character_id: string;
+}
+
 interface ShareFrame {
   type: "share";
   content: string;
@@ -43,6 +48,7 @@ type IncomingFrame =
   | ReplyStartFrame
   | ReplyDeltaFrame
   | ReplyFrame
+  | ReplyCancelledFrame
   | ShareFrame
   | ErrorFrame
   | { type: "connected"; character_id: string };
@@ -122,6 +128,10 @@ export function useChatSocket(
               optionsRef.current?.onReply?.(frame);
               optionsRef.current?.onSettled?.();
             }
+          } else if (frame.type === "reply_cancelled") {
+            setStreamingContent(null);
+            qcRef.current.invalidateQueries({ queryKey: queryKeys.messages(characterId) });
+            optionsRef.current?.onSettled?.();
           } else if (frame.type === "error") {
             setStreamingContent(null);
             optionsRef.current?.onError?.(frame.message);
@@ -170,7 +180,15 @@ export function useChatSocket(
     return true;
   };
 
-  return { status, send, streamingContent };
+  const cancel = (): boolean => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify({ type: "cancel" }));
+    setStreamingContent(null);
+    return true;
+  };
+
+  return { status, send, cancel, streamingContent };
 }
 
 function isAuthenticatedReady(token: string | null, userId: string | null): boolean {

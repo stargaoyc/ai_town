@@ -1,4 +1,4 @@
-// 相对时间文案的唯一实现：conversations / notifications / qq-monitor / shares 共用
+// 相对时间文案的唯一实现：notifications / qq-monitor 等页面共用
 export function formatRelativeTime(dateStr?: string | null): string {
   if (!dateStr) return "—";
   const date = new Date(dateStr);

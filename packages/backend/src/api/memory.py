@@ -9,7 +9,8 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from structlog import get_logger
 
@@ -34,6 +35,7 @@ from src.schemas.api_out import (
     PersonMemoriesListOut,
     PersonMemoryEntriesListOut,
     PersonMemoryEntryConfirmedOut,
+    PersonMemoryEntryCorrectedOut,
     PersonMemoryEntryForgottenOut,
     PersonMemoryGetOut,
 )
@@ -228,6 +230,44 @@ async def confirm_person_memory_entry(
     if not confirmed:
         raise HTTPException(status_code=404, detail="Memory entry not found or already invalidated")
     return {"success": True, "entry_id": str(eid), "trust_level": "user_confirmed"}
+
+
+class CorrectMemoryEntryRequest(BaseModel):
+    """用户原位纠正单条记忆事实请求体。"""
+
+    content: str = Field(..., min_length=1, max_length=240, description="纠正后的事实内容")
+
+
+@router.put(
+    "/characters/{character_id}/person-memory/entries/{entry_id}",
+    response_model=PersonMemoryEntryCorrectedOut,
+)
+async def correct_person_memory_entry(
+    character_id: str,
+    entry_id: str,
+    user: PrincipalWithRole,
+    body: Annotated[CorrectMemoryEntryRequest, Body(...)],
+    user_id: Annotated[str | None, Query(description="用户标识（缺省为当前登录用户）")] = None,
+) -> dict[str, Any]:
+    """原位纠正某条记忆事实：生成高可信 `user_confirmed` 新条目并自动使旧条目双时态失效（仅本人或 admin/operator）。"""
+    target_user_id = (user_id or user["user_id"]).strip()
+    assert_owner_or_privileged(user, target_user_id)
+
+    try:
+        cid = UUID(character_id)
+        eid = UUID(entry_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid UUID format") from None
+
+    service = _get_person_memory_service()
+    try:
+        corrected = await service.correct_entry(cid, target_user_id, eid, body.content)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    if corrected is None:
+        raise HTTPException(status_code=404, detail="Memory entry not found or already invalidated")
+    superseded_id = corrected.pop("superseded_entry_id", str(eid))
+    return {"success": True, "superseded_entry_id": superseded_id, "entry": corrected}
 
 
 @router.get("/characters/{character_id}/commitments", response_model=CharacterCommitmentsListOut)

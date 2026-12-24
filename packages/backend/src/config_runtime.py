@@ -15,6 +15,8 @@ logger = get_logger(__name__)
 
 # Redis 中存储运行时覆盖的 Key
 _CONFIG_OVERRIDES_KEY = "config:overrides"
+# 涉及世界时钟推进节奏的配置键：热更新或重置时需清空 char:wakeup:schedule 立即重算唤醒
+_CLOCK_PACE_CONFIG_KEYS = frozenset({"world_tick_seconds", "world_tick_minutes", "world_clock_mode"})
 
 
 class RuntimeConfig(BaseModel):
@@ -35,6 +37,7 @@ class RuntimeConfig(BaseModel):
     share_probability_routine: float | None = Field(default=None, description="日常行为分享概率")
     memory_llm_scoring_enabled: bool | None = Field(default=None, description="LLM 记忆评分")
     world_tick_seconds: int | None = Field(default=None, description="世界 Tick 间隔（秒）")
+    world_tick_minutes: int | None = Field(default=None, description="每 World Tick 推进虚拟分钟数")
     character_tick_seconds: int | None = Field(default=None, description="角色 Tick 间隔（秒）")
     character_max_concurrent: int | None = Field(default=None, description="角色并发上限")
     llm_daily_budget_usd: float | None = Field(default=None, description="LLM 日预算（美元）")
@@ -61,6 +64,8 @@ class RuntimeConfig(BaseModel):
                 raise ValueError(f"{prob_key} 必须在 0-1 之间")
         if self.world_tick_seconds is not None and self.world_tick_seconds < 5:
             raise ValueError("world_tick_seconds 不能小于 5 秒")
+        if self.world_tick_minutes is not None and not 1 <= self.world_tick_minutes <= 120:
+            raise ValueError("world_tick_minutes 必须在 1-120 分钟之间")
         if self.character_tick_seconds is not None and self.character_tick_seconds < 5:
             raise ValueError("character_tick_seconds 不能小于 5 秒")
         if self.character_max_concurrent is not None and self.character_max_concurrent < 1:
@@ -231,10 +236,14 @@ async def update_runtime_config(
     overrides = new_config.to_overrides_dict()
     await redis.set(_CONFIG_OVERRIDES_KEY, json.dumps(overrides))
 
-    # 更新全局单例 + 同步到 settings + 广播其余副本刷新
+    # 更新全局单例 + 同步到 settings + 时钟节奏变更时清空唤醒队列 + 广播其余副本刷新
     global _instance
     _instance = new_config
     new_config.apply_to_settings(settings)
+    if any(k in _CLOCK_PACE_CONFIG_KEYS for k in updates):
+        from src.core.wakeup import clear_wakeup_schedule
+
+        await clear_wakeup_schedule(redis)
     await _broadcast_config_updated(redis, list(updates.keys()))
 
     result = {k: v for k, v in merged.items() if k in updates}
@@ -278,11 +287,15 @@ async def reset_runtime_config(
     overrides = new_config.to_overrides_dict()
     await redis.set(_CONFIG_OVERRIDES_KEY, json.dumps(overrides))
 
-    # 更新全局单例 + 恢复 settings 属性与运行期组件 + 广播其余副本刷新
+    # 更新全局单例 + 恢复 settings 属性与运行期组件 + 时钟节奏重置时清空唤醒队列 + 广播其余副本刷新
     global _instance
     _instance = new_config
     setattr(settings, key, default_val)
     RuntimeConfig._apply_component(key, default_val)
+    if key in _CLOCK_PACE_CONFIG_KEYS:
+        from src.core.wakeup import clear_wakeup_schedule
+
+        await clear_wakeup_schedule(redis)
     await _broadcast_config_updated(redis, [key])
 
     logger.info("runtime_config_reset", key=key, value=default_val)
