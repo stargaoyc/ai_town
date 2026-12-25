@@ -13,9 +13,7 @@ from src.messaging.share_preferences import (
     save_user_share_preferences,
 )
 from src.runtime import (
-    create_notification as create_notification_record,
-)
-from src.runtime import (
+    count_unread_notifications,
     fetch_notifications,
     get_redis,
     notification_index_key,
@@ -23,6 +21,9 @@ from src.runtime import (
     notification_key,
     notification_unread_key,
     notification_unread_ready_key,
+)
+from src.runtime import (
+    create_notification as create_notification_record,
 )
 from src.schemas.api_out import (
     NotificationCreatedOut,
@@ -55,7 +56,10 @@ async def list_notifications(
         raise HTTPException(503, "Redis not available")
 
     notifications = await fetch_notifications(redis, user_id, limit=limit, unread_only=unread_only)
-    unread_count = sum(1 for n in notifications if not n.get("read"))
+    if hasattr(redis, "scard") and hasattr(redis, "exists"):
+        unread_count = await count_unread_notifications(redis, user_id)
+    else:
+        unread_count = sum(1 for n in notifications if not n.get("read"))
     return {
         "data": notifications,
         "total": len(notifications),

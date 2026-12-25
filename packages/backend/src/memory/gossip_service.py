@@ -19,6 +19,7 @@ from structlog import get_logger
 
 from src.config import settings
 from src.db.models import Character, MemoryEpisode, Relation
+from src.memory.admission import TrustLevel
 from src.memory.episode_service import EpisodeService
 
 logger = get_logger()
@@ -87,7 +88,7 @@ class GossipService:
         return [row[0] for row in result.all()]
 
     async def _notable_episodes(self, friend_ids: list[UUID], cutoff: datetime) -> list[MemoryEpisode]:
-        """好友近窗内达到重要性门槛的经历，按重要性降序"""
+        """好友近窗内达到重要性门槛的一手亲历事件（排除二手传闻、低可信听闻与重复记忆）。"""
         stmt = (
             select(MemoryEpisode)
             .join(Character, Character.id == MemoryEpisode.character_id)
@@ -95,8 +96,10 @@ class GossipService:
                 MemoryEpisode.character_id.in_(friend_ids),
                 MemoryEpisode.timestamp >= cutoff,
                 MemoryEpisode.importance >= settings.gossip_importance_threshold,
-                # 传闻不再二次传播：防止 A 听说的八卦被 B 当亲身经历继续扩散失真
+                # 传闻不再二次传播且阻断低可信听闻洗白：仅允许一手亲身经历外传
                 MemoryEpisode.source_type == "action",
+                MemoryEpisode.trust_level != TrustLevel.GOSSIP_HEARSAY.value,
+                MemoryEpisode.is_duplicate.is_(False),
                 Character.is_active.is_(True),
             )
             .order_by(MemoryEpisode.importance.desc(), MemoryEpisode.timestamp.desc())
@@ -148,15 +151,46 @@ class GossipService:
     async def _create_second_hand(
         self, character_id: UUID, source: MemoryEpisode, importance: int
     ) -> MemoryEpisode | None:
+        # 纵深防御：即使绕过 _notable_episodes 直接调用，也坚决阻断二手传闻经两跳洗白成事实
+        if (
+            getattr(source, "source_type", None) == "gossip"
+            or getattr(source, "trust_level", None) == TrustLevel.GOSSIP_HEARSAY.value
+        ):
+            logger.debug(
+                "gossip_second_hop_blocked",
+                listener_id=str(character_id),
+                source_character_id=str(source.character_id),
+            )
+            return None
+
         friend_name = await self.session.scalar(select(Character.name).where(Character.id == source.character_id))
         if not friend_name:
             return None
-        content = f"听{friend_name}说：{source.content[:_GOSSIP_CONTENT_MAX_CHARS]}"
-        return await self.episode_service.create_episode(
+        snippet = source.content[:_GOSSIP_CONTENT_MAX_CHARS]
+        content = f"听{friend_name}说：{snippet}"
+        created = await self.episode_service.create_episode(
             character_id,
             content,
             importance=importance,
             location=None,
             related_characters=[source.character_id],
             source_type="gossip",
+            trust_level=TrustLevel.GOSSIP_HEARSAY.value,
+            skip_llm_scoring=True,
         )
+        # 同步沉淀带 source_character_id 与低可信标签的传闻事实（CharacterFactService 自动拦截覆写一手观察）
+        if created is not None and hasattr(self.session, "execute") and hasattr(self.session, "add"):
+            try:
+                from src.memory.fact_ledger_service import CharacterFactService
+
+                await CharacterFactService(self.session).upsert_fact(
+                    character_id,
+                    subject=str(friend_name),
+                    predicate="邻里传闻",
+                    content=snippet,
+                    trust_level=TrustLevel.GOSSIP_HEARSAY.value,
+                    source_character_id=source.character_id,
+                )
+            except Exception as exc:
+                logger.debug("gossip_fact_ledger_sync_skipped", error=str(exc))
+        return created

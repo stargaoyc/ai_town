@@ -871,3 +871,184 @@ class TestMemoryRetrievalWorkerAndLLMRegressions:
         await svc.search_with_vec(CHAR_ID, [0.1, 0.9], top_k=5, query_text="海岸日落")
         assert db_calls == 2
         invalidate_retrieval_cache()
+
+    async def test_procedural_habits_capped_at_max_active(self) -> None:
+        from datetime import timedelta
+
+        from src.db.models import CharacterFact
+        from src.memory.fact_ledger_service import (
+            MAX_ACTIVE_PROCEDURAL_HABITS,
+            PROCEDURAL_HABIT_PREDICATE,
+            CharacterFactService,
+        )
+
+        stored: list[CharacterFact] = []
+        pruned_updates = 0
+
+        class _HabitSession:
+            def add(self, obj: Any) -> None:
+                if getattr(obj, "id", None) is None:
+                    obj.id = UUID(int=len(stored) + 1)
+                stored.append(obj)
+
+            async def flush(self) -> None:
+                pass
+
+            async def execute(self, stmt: Any) -> Any:
+                nonlocal pruned_updates
+                sql = str(stmt)
+                if sql.upper().startswith("UPDATE"):
+                    pruned_updates += 1
+                    compiled = stmt.compile()
+                    overflow_ids: set[Any] = set()
+                    for val in compiled.params.values():
+                        if isinstance(val, list | tuple | set):
+                            overflow_ids.update(val)
+                    for row in stored:
+                        if row.id in overflow_ids:
+                            row.invalidated_at = datetime.now(UTC)
+                    return SimpleNamespace(rowcount=len(overflow_ids))
+                active = [r for r in stored if r.invalidated_at is None and r.predicate == PROCEDURAL_HABIT_PREDICATE]
+                active.sort(key=lambda r: r.valid_from, reverse=True)
+                if "character_facts.subject =" in sql:
+                    compiled = stmt.compile()
+                    subj = next((v for k, v in compiled.params.items() if "subject" in k), None)
+                    matched = [r for r in active if r.subject == subj]
+                    return SimpleNamespace(scalars=lambda: matched)
+                return SimpleNamespace(scalars=lambda: active)
+
+        svc = CharacterFactService(cast(Any, _HabitSession()))
+        base = datetime(2026, 12, 1, 23, 0, tzinfo=UTC)
+        for day in range(MAX_ACTIVE_PROCEDURAL_HABITS + 2):
+            await svc.upsert_fact(
+                CHAR_ID,
+                subject=f"小艾·2026-12-{day + 1:02d}",
+                predicate=PROCEDURAL_HABIT_PREDICATE,
+                content=f"习惯规律-{day}",
+                valid_from=base + timedelta(days=day),
+            )
+
+        still_active = [r for r in stored if r.invalidated_at is None]
+        assert len(still_active) == MAX_ACTIVE_PROCEDURAL_HABITS
+        assert pruned_updates == 2
+        assert {r.content for r in still_active} == {
+            f"习惯规律-{i}" for i in range(2, MAX_ACTIVE_PROCEDURAL_HABITS + 2)
+        }
+
+    async def test_diary_batch_idempotency_sql_uses_explicit_world_timezone_and_night_shift(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.memory.diary_service import DiaryService
+
+        captured_sqls: list[str] = []
+
+        class _FakeCharRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def get_active_characters(self) -> list[Any]:
+                return [SimpleNamespace(id=CHAR_ID, name="小铃")]
+
+        @asynccontextmanager
+        async def _factory() -> Any:
+            class _S:
+                async def execute(self, stmt: Any, params: Any = None) -> Any:
+                    del params
+                    captured_sqls.append(str(stmt))
+                    return SimpleNamespace(fetchone=lambda: (1,))
+
+            yield _S()
+
+        monkeypatch.setattr("src.db.repositories.CharacterRepository", _FakeCharRepo)
+        svc = DiaryService(session_factory=_factory)
+        now = datetime(2026, 12, 24, 1, 30, tzinfo=WORLD_TIMEZONE)
+        await svc.generate_diaries_for_all_characters("day", world_now=now, window_start=now)
+        await svc.generate_diaries_for_all_characters("week", world_now=now, window_start=now)
+
+        assert len(captured_sqls) == 2
+        assert "Asia/Shanghai" in captured_sqls[0] and "INTERVAL '6 hours'" in captured_sqls[0]
+        assert "Asia/Shanghai" in captured_sqls[1] and "INTERVAL '6 hours'" not in captured_sqls[1]
+
+    def test_three_signal_rrf_boosts_present_entity_memories(self) -> None:
+        from src.db.repositories.memory_repo import MemoryRepository
+
+        friend_id = UUID("01964000-0000-7000-8000-000000000999")
+        other_id = UUID("01964000-0000-7000-8000-000000000998")
+        candidates = [
+            {"id": UUID(int=1), "content": "上午一个人在家整理书架", "related_characters": []},
+            {"id": UUID(int=2), "content": "下午在公园独自散步听风", "related_characters": [other_id]},
+            {"id": UUID(int=3), "content": "昨天在咖啡店偶然碰面聊了很久", "related_characters": [friend_id]},
+        ]
+        # 即使语义初始排名第 3，在场实体 friend_id 命中 + 词汇信号应将其拉升至首位
+        fused = MemoryRepository.rerank_with_rrf(
+            candidates,
+            query_text="咖啡店聊了很久",
+            top_k=3,
+            entity_ids=[friend_id],
+        )
+        assert fused[0]["id"] == UUID(int=3)
+
+        # 纯实体信号（无 query_text）同样能将关联该在场邻里的记忆提升排名
+        entity_only = MemoryRepository.rerank_with_rrf(
+            [
+                {"id": UUID(int=10), "content": "常规事件A", "related_characters": []},
+                {"id": UUID(int=11), "content": "与林汐一起看海", "related_characters": [friend_id]},
+            ],
+            query_text=None,
+            top_k=2,
+            entity_ids=[friend_id],
+        )
+        assert entity_only[0]["id"] == UUID(int=11)
+
+    async def test_build_graph_context_reserves_slots_for_semantic_facts_against_habits(self) -> None:
+        from src.db.models import CharacterFact
+        from src.memory.fact_ledger_service import PROCEDURAL_HABIT_PREDICATE, CharacterFactService
+
+        base = datetime(2026, 12, 20, 23, 0, tzinfo=UTC)
+        rows = [
+            CharacterFact(
+                id=UUID(int=1),
+                character_id=CHAR_ID,
+                subject="小艾·2026-12-24",
+                predicate=PROCEDURAL_HABIT_PREDICATE,
+                content="习惯-最新1",
+                valid_from=base,
+            ),
+            CharacterFact(
+                id=UUID(int=2),
+                character_id=CHAR_ID,
+                subject="小艾·2026-12-23",
+                predicate=PROCEDURAL_HABIT_PREDICATE,
+                content="习惯-最新2",
+                valid_from=base,
+            ),
+            CharacterFact(
+                id=UUID(int=3),
+                character_id=CHAR_ID,
+                subject="小艾·2026-12-22",
+                predicate=PROCEDURAL_HABIT_PREDICATE,
+                content="习惯-最新3",
+                valid_from=base,
+            ),
+            CharacterFact(
+                id=UUID(int=4),
+                character_id=CHAR_ID,
+                subject="咖啡店",
+                predicate="营业状态",
+                content="咖啡店今日推出限定抹茶巴斯克",
+                valid_from=base,
+            ),
+        ]
+
+        class _MixedSession:
+            async def execute(self, stmt: Any) -> Any:
+                sql = str(stmt)
+                if "FROM characters" in sql or "FROM relations" in sql:
+                    return SimpleNamespace(all=lambda: [])
+                return SimpleNamespace(scalars=lambda: rows)
+
+        svc = CharacterFactService(cast(Any, _MixedSession()))
+        lines = await svc.build_graph_context(CHAR_ID, limit=4)
+        # limit=4 -> slot_budget=2，习惯最多占 1 槽，必须为语义事实留出至少 1 槽
+        assert any("限定抹茶巴斯克" in ln for ln in lines)
+        assert sum(1 for ln in lines if "[习得习惯]" in ln) == 1

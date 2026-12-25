@@ -608,3 +608,154 @@ class TestTownEndpointsRegressions:
         assert res["data"][0]["id"] == str(c_referred)
         assert res["data"][0]["referred_by"] == "小春"
         assert "小春" in res["data"][0]["reason"]
+
+    async def test_drop_old_partitions_cleans_both_action_and_history_default_partitions(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.scheduler.partition_scheduler import drop_old_partitions
+
+        executed_sql: list[str] = []
+
+        class _SpySession:
+            async def execute(self, stmt: Any, params: Any = None) -> Any:
+                del params
+                sql = str(stmt)
+                executed_sql.append(sql)
+                if "pg_inherits" in sql:
+                    return []
+                return SimpleNamespace(rowcount=2)
+
+        monkeypatch.setattr(settings, "action_records_retention_months", 12, raising=False)
+        monkeypatch.setattr(settings, "state_history_retention_months", 6, raising=False)
+
+        dropped, deleted_default = await drop_old_partitions(cast(Any, _SpySession()))
+        assert dropped == 0
+        assert deleted_default == 4
+        assert any("DELETE FROM action_records_default" in s for s in executed_sql)
+        assert any("DELETE FROM character_state_history_default" in s for s in executed_sql)
+
+    async def test_scene_loader_get_all_scenes_runtime_uses_single_pipeline(self) -> None:
+        from src.modules.town.loader import SceneLoader
+        from src.modules.town.schema import Scene, SceneType
+
+        pipe_exec_count = 0
+
+        class _Pipe:
+            def __init__(self) -> None:
+                self._ops: list[tuple[str, str]] = []
+
+            def hget(self, key: str, field: str) -> None:
+                del field
+                self._ops.append(("hget", key))
+
+            def smembers(self, key: str) -> None:
+                self._ops.append(("smembers", key))
+
+            async def execute(self) -> list[Any]:
+                nonlocal pipe_exec_count
+                pipe_exec_count += 1
+                out: list[Any] = []
+                for op, key in self._ops:
+                    if op == "hget":
+                        out.append("2" if "cafe" in key else "0")
+                    else:
+                        out.append({"c1", "c2"} if "cafe" in key else set())
+                return out
+
+        class _PipeRedis:
+            def pipeline(self, transaction: bool = False) -> _Pipe:
+                del transaction
+                return _Pipe()
+
+        loader = SceneLoader(cast(Redis, _PipeRedis()))
+        loader._scenes = {
+            "cafe": Scene(id="cafe", name="咖啡店", type=SceneType.INDOOR, open_hours=(7, 22), capacity=10),
+            "park": Scene(id="park", name="公园", type=SceneType.OUTDOOR, open_hours=(0, 24), capacity=20),
+        }
+        runtime = await loader.get_all_scenes_runtime()
+        assert pipe_exec_count == 1
+        assert runtime["cafe"][0] == pytest.approx(0.2)
+        assert set(runtime["cafe"][1]) == {"c1", "c2"}
+        assert runtime["park"] == (0.0, [])
+
+    async def test_admin_metrics_tail_reader_and_retrieval_cache_snapshot(
+        self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.api.admin_metrics as am_mod
+        from src.observability.metrics import MEMORY_RETRIEVE_CACHE_TOTAL
+
+        log_file = tmp_path / "backend.log"
+        # 写入 >128KB 日志验证反向分块 seek 跨越多个 64KB 块仍精确返回末尾行
+        lines = [json.dumps({"event": f"evt_{i}", "level": "info", "pad": "x" * 200}) for i in range(800)]
+        log_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        monkeypatch.setattr(am_mod, "_ensure_log_dir", lambda: tmp_path)
+
+        res = await am_mod.read_recent_log_entries(lines=5, level="info")
+        assert res["total"] == 5
+        assert [row["event"] for row in res["data"]] == ["evt_799", "evt_798", "evt_797", "evt_796", "evt_795"]
+
+        MEMORY_RETRIEVE_CACHE_TOTAL.labels(outcome="hit_local").inc()
+        snap = am_mod.parse_prometheus_snapshot()
+        assert snap["memory"]["retrieval_cache"]["hit_local"] >= 1
+
+    async def test_world_engine_leader_failover_syncs_latest_tick_id_from_redis(self) -> None:
+        import asyncio
+
+        from src.core.world.engine import FENCE_EPOCH_KEY, WorldEngine
+
+        class _FailoverRedis:
+            def __init__(self) -> None:
+                self.epoch = 5
+
+            async def set(self, key: str, value: str, ex: int | None = None, nx: bool = False) -> bool:
+                del key, value, ex, nx
+                return True
+
+            async def hget(self, key: str, field: str) -> str | None:
+                if key == "world:state" and field == "tick_id":
+                    return "500"
+                return None
+
+            async def hgetall(self, key: str) -> dict[str, str]:
+                if key == WorldEngine.BASELINE_KEY:
+                    return {"time": "2026-12-25T08:00:00+08:00", "weather": "sunny"}
+                return {}
+
+            async def incr(self, key: str) -> int:
+                assert key == FENCE_EPOCH_KEY
+                self.epoch += 1
+                return self.epoch
+
+            async def hset(self, key: str, *args: Any, **kwargs: Any) -> int:
+                del key, args, kwargs
+                return 1
+
+            async def eval(self, *args: Any) -> int:
+                del args
+                return 1
+
+        engine = WorldEngine(cast(Redis, _FailoverRedis()))
+        assert engine.tick_id == 0
+        engine.LOCK_RENEW_INTERVAL = 3600
+        task = asyncio.create_task(engine._leader_loop())
+        await asyncio.sleep(0.05)
+        engine._stop_event.set()
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+        assert engine.is_leader is True
+        assert engine.tick_id == 500
+        assert engine._last_persisted_state["weather"] == "sunny"
+
+    def test_daily_plan_poll_interval_strictly_shorter_than_morning_window(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.scheduler.loops import DAILY_PLAN_POLL_INTERVAL_SECONDS
+
+        monkeypatch.setattr(settings, "world_tick_seconds", 30, raising=False)
+        monkeypatch.setattr(settings, "world_tick_minutes", 10.0, raising=False)
+        morning_window_real_seconds = 3 * 60 * settings.world_tick_seconds / settings.world_tick_minutes
+        assert DAILY_PLAN_POLL_INTERVAL_SECONDS < morning_window_real_seconds

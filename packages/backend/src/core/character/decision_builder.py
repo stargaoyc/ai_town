@@ -239,7 +239,7 @@ def format_decision_sections(
         for a in candidates
     )
 
-    memories = context.get("memories") or []
+    memories = (context.get("memories") or [])[:10]
     memories_text = (
         "\n".join(
             m.get("content", str(m))[:_DECISION_ITEM_MAX_CHARS]

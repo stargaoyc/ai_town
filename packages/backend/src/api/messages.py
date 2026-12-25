@@ -202,6 +202,8 @@ async def send_message_stream(
                 ensure_ascii=False,
             )
             await queue.put(f"event: done\ndata: {done_payload}\n\n")
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
             logger.error(
                 "message_stream_failed",
@@ -211,9 +213,17 @@ async def send_message_stream(
                 exc_info=True,
             )
             err_payload = json.dumps({"message": "Internal server error"}, ensure_ascii=False)
-            await queue.put(f"event: error\ndata: {err_payload}\n\n")
+            with suppress(asyncio.QueueFull):
+                queue.put_nowait(f"event: error\ndata: {err_payload}\n\n")
         finally:
-            await queue.put(None)
+            # 非阻塞投递结束哨兵：若客户端断连导致队列已满，先腾出 1 个槽位避免 await queue.put(None) 永久死锁
+            try:
+                queue.put_nowait(None)
+            except asyncio.QueueFull:
+                with suppress(asyncio.QueueEmpty):
+                    queue.get_nowait()
+                with suppress(asyncio.QueueFull):
+                    queue.put_nowait(None)
 
     async def _event_stream() -> AsyncIterator[str]:
         task = asyncio.create_task(_producer())

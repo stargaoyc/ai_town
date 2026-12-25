@@ -190,14 +190,15 @@ async def run_worker() -> None:
     finally:
         logger.info("ai_town_worker_shutting_down")
         flush_langfuse()
-        await event_subscriber.stop()
-        await shutdown_background_tasks()
+        # 先停生产侧（WorldEngine / 分区调度器），再停消费侧与后台循环，确保停机窗口零事件遗漏
+        if world_engine:
+            await world_engine.stop()
         if partition_scheduler:
             await partition_scheduler.stop()
         await outbox_relay.stop()
         await embedding_worker.stop()
-        if world_engine:
-            await world_engine.stop()
+        await event_subscriber.stop()
+        await shutdown_background_tasks()
         await llm.close()
         await db.engine.dispose()
         await redis.close()

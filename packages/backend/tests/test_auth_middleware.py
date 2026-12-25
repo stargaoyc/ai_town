@@ -77,3 +77,24 @@ async def test_invalid_bearer_still_rejected_on_private_path() -> None:
         headers=[(b"authorization", b"Bearer not-a-jwt")],
     )
     assert called is False
+
+
+async def test_lowercase_bearer_scheme_accepted_per_rfc7235() -> None:
+    from src.auth.jwt_handler import create_token
+
+    token = create_token("resident", claims={"role": "viewer"})
+    called = await _passthrough(
+        f"/api/v1/memories/{_CHARACTER_UUID}",
+        headers=[(b"authorization", f"bearer {token}".encode())],
+    )
+    assert called is True
+
+
+async def test_public_rate_limiter_failure_fails_open(monkeypatch: Any) -> None:
+    class _BrokenLimiter:
+        async def check(self, key: str, max_requests: int, window_seconds: int) -> bool:
+            del key, max_requests, window_seconds
+            raise RuntimeError("redis unavailable")
+
+    monkeypatch.setattr("src.runtime.get_rate_limiter", lambda: _BrokenLimiter())
+    assert await _passthrough("/api/v1/world/state") is True

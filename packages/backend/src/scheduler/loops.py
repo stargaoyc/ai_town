@@ -61,8 +61,11 @@ from src.scheduler.retention import (  # noqa: F401
 
 logger = get_logger(__name__)
 
-# 日记轮询间隔（真实秒）：需严格小于 8 虚拟小时对应的真实窗口长度
+# 日记轮询间隔（真实秒）：需严格小于 8 虚拟小时对应的真实窗口长度（默认 20x 下为 1440s）
 DIARY_POLL_INTERVAL_SECONDS = 600
+# 每日计划轮询间隔（真实秒）：需严格小于清晨 06:00-09:00（3 虚拟小时，默认 20x 下为 540s）窗口长度，
+# 防止轮询相位错开导致整日跳过当日计划生成
+DAILY_PLAN_POLL_INTERVAL_SECONDS = 240
 
 
 def _is_rate_limit_error(exc: BaseException) -> bool:
@@ -307,7 +310,7 @@ async def diary_scheduler_loop() -> None:
 
 async def daily_plan_loop() -> None:
     """清晨世界时间窗口（06:00-09:00）幂等生成各活跃角色的当日计划。"""
-    interval = DIARY_POLL_INTERVAL_SECONDS
+    interval = DAILY_PLAN_POLL_INTERVAL_SECONDS
     logger.info("daily_plan_loop_started", interval=interval)
 
     while True:

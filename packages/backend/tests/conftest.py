@@ -24,11 +24,15 @@ class FakeRedis:
 
 @pytest.fixture(autouse=True)
 def _reset_structlog_defaults() -> Any:
-    """隔离部分单测对 setup_logging() 的全局配置修改，避免污染后续 capture_logs() 断言。"""
+    """隔离部分单测对 setup_logging() 的全局配置与进程内记忆检索缓存，避免跨测试污染。"""
     import structlog
 
+    from src.memory.retrieval_service import invalidate_retrieval_cache
+
     structlog.reset_defaults()
+    invalidate_retrieval_cache()
     yield
+    invalidate_retrieval_cache()
     structlog.reset_defaults()
 
 

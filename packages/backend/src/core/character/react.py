@@ -12,7 +12,7 @@ from structlog import get_logger
 
 from src.actions import Action, DecisionResult
 from src.llm import LLMClient, PromptTemplates
-from src.observability.tracing import trace_span
+from src.observability.tracing import set_agent_handoff_span_attributes, trace_span
 
 logger = get_logger(__name__)
 
@@ -130,6 +130,12 @@ class ReactMixin:
 
         registry = tick_mod.ToolRegistry()
         result = await registry.call_tool_with_context(tool_name, tool_args, tool_context)
+        set_agent_handoff_span_attributes(
+            agent_id=str(character_id),
+            agent_name=getattr(character, "name", None),
+            tool_name=tool_name,
+            outcome="success" if result.get("success") else "failed",
+        )
 
         if result.get("success"):
             tool_result = result.get("result", {})

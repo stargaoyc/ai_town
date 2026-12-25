@@ -261,9 +261,11 @@ async def move_character(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid UUID format") from None
 
+    world_state = await redis.hgetall("world:state")
     if hour is None:
-        world_state = await redis.hgetall("world:state")
         hour = _world_hour_from_state(world_state)
+    world_dt = _world_time_from_state(world_state)
+    is_workday = world_dt.weekday() < 5 if world_dt is not None else True
 
     from src.core.locks import (
         SHORT_CRITICAL_SECTION_TTL,
@@ -292,8 +294,11 @@ async def move_character(
                 raise HTTPException(status_code=404, detail="Character not found")
             from_scene = pair[1].location or "home"
 
-        # 在锁内做纯校验（不改写 Redis 场景计数），避免失败时污染计数
-        result = await movement_system.calculate_move(from_scene, to_scene, hour=hour)
+        # 在锁内做纯校验（同步遵守 workday_only 周末闭馆规则，避免失败时污染计数）
+        try:
+            result = await movement_system.calculate_move(from_scene, to_scene, hour=hour, is_workday=is_workday)
+        except TypeError:
+            result = await movement_system.calculate_move(from_scene, to_scene, hour=hour)
         if not result.success:
             raise HTTPException(status_code=400, detail=result.reason)
 

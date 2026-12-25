@@ -4,6 +4,7 @@ memory_episodes 按 character_id 分为 16 个 HASH 分区，单角色查询触�
 HNSW 索引创建在父表并自动传播到各子分区。
 """
 
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -457,32 +458,72 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
             return 0.0
         return len(q_grams & c_grams) / len(q_grams)
 
+    @staticmethod
+    def _entity_overlap_count(row: dict[str, Any], entity_id_strs: set[str]) -> int:
+        """统计候选记忆的 related_characters 与当前关注实体集合的命中数量。"""
+        if not entity_id_strs:
+            return 0
+        raw_related = row.get("related_characters")
+        if not raw_related:
+            return 0
+        return sum(1 for item in raw_related if str(item) in entity_id_strs)
+
     @classmethod
     def rerank_with_rrf(
         cls,
         candidates: list[dict[str, Any]],
-        query_text: str,
+        query_text: str | None,
         top_k: int,
+        *,
+        entity_ids: Sequence[UUID | str] | None = None,
     ) -> list[dict[str, Any]]:
-        """对语义混合候选池执行 Reciprocal Rank Fusion，兼顾专有名词与语义召回。"""
-        if not candidates or not query_text.strip():
+        """三信号 Reciprocal Rank Fusion：语义混合秩 + 词汇重叠秩 + 实体关联秩（related_characters）。"""
+        if not candidates:
+            return []
+        has_text = bool(query_text and query_text.strip())
+        entity_set = {str(eid) for eid in (entity_ids or ()) if eid is not None}
+        has_entities = bool(entity_set)
+        if not has_text and not has_entities:
             return candidates[:top_k]
 
         semantic_rank = {id(row): rank for rank, row in enumerate(candidates, start=1)}
-        lexical_scores = {id(row): cls._lexical_overlap(query_text, str(row.get("content", ""))) for row in candidates}
-        # 仅对存在真实词汇重叠的候选分配词汇倒排秩（零重叠条目不获得词汇加分）
-        lexical_hits = sorted(
-            (r for r in candidates if lexical_scores[id(r)] > 0.0),
-            key=lambda r: lexical_scores[id(r)],
-            reverse=True,
-        )
-        lexical_rank = {id(row): rank for rank, row in enumerate(lexical_hits, start=1)}
+
+        lexical_rank: dict[int, int] = {}
+        if has_text and query_text is not None:
+            lexical_scores = {
+                id(row): cls._lexical_overlap(query_text, str(row.get("content", ""))) for row in candidates
+            }
+            # 仅对存在真实词汇重叠的候选分配词汇倒排秩（零重叠条目不获得词汇加分）
+            lexical_hits = sorted(
+                (r for r in candidates if lexical_scores[id(r)] > 0.0),
+                key=lambda r: lexical_scores[id(r)],
+                reverse=True,
+            )
+            lexical_rank = {id(row): rank for rank, row in enumerate(lexical_hits, start=1)}
+
+        entity_rank: dict[int, int] = {}
+        if has_entities:
+            entity_scores = {id(row): cls._entity_overlap_count(row, entity_set) for row in candidates}
+            entity_hits = sorted(
+                (r for r in candidates if entity_scores[id(r)] > 0),
+                key=lambda r: (entity_scores[id(r)], -semantic_rank[id(r)]),
+                reverse=True,
+            )
+            entity_rank = {id(row): rank for rank, row in enumerate(entity_hits, start=1)}
+
+        if has_text and has_entities:
+            w_sem, w_lex, w_ent = 0.55, 0.25, 0.20
+        elif has_text:
+            w_sem, w_lex, w_ent = 0.70, 0.30, 0.0
+        else:
+            w_sem, w_lex, w_ent = 0.75, 0.0, 0.25
 
         fused = sorted(
             candidates,
             key=lambda r: (
-                0.7 / (_RRF_K + semantic_rank[id(r)])
-                + (0.3 / (_RRF_K + lexical_rank[id(r)]) if id(r) in lexical_rank else 0.0)
+                w_sem / (_RRF_K + semantic_rank[id(r)])
+                + (w_lex / (_RRF_K + lexical_rank[id(r)]) if id(r) in lexical_rank else 0.0)
+                + (w_ent / (_RRF_K + entity_rank[id(r)]) if id(r) in entity_rank else 0.0)
             ),
             reverse=True,
         )
@@ -512,8 +553,9 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         top_k: int = 10,
         *,
         query_text: str | None = None,
+        entity_ids: Sequence[UUID | str] | None = None,
     ) -> list[dict[str, Any]]:
-        """混合检索：单分区 HNSW 向量召回 + 重要性/引用抗衰减/时间衰减 + 可选 RRF 词汇重排。"""
+        """三信号混合检索：单分区 HNSW 向量召回 + 重要性/引用抗衰减/时间衰减 + 词汇/实体三路 RRF 重排。"""
         connection = await self.session.connection()
         raw_conn = await connection.get_raw_connection()
         dbapi_conn = raw_conn.driver_connection
@@ -522,10 +564,12 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         await dbapi_conn.execute(f"SET LOCAL hnsw.ef_search = {int(settings.hnsw_ef_search)}")
 
         pool_limit = top_k * settings.retrieval_candidate_multiplier
-        fetch_limit = pool_limit if query_text else top_k
+        use_rrf = bool((query_text and query_text.strip()) or entity_ids)
+        fetch_limit = pool_limit if use_rrf else top_k
         query_sql = f"""
             WITH candidates AS (
                 SELECT id, content, importance, timestamp, source_type, is_reflected,
+                       related_characters,
                        COALESCE(access_count, 0) AS access_count,
                        1 - (embedding <=> $2::halfvec) AS sim_score
                 FROM memory_episodes
@@ -534,7 +578,8 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
                 ORDER BY embedding <=> $2::halfvec
                 LIMIT $3
             )
-            SELECT id, content, importance, timestamp, source_type, is_reflected, sim_score,
+            SELECT id, content, importance, timestamp, source_type, is_reflected,
+                   related_characters, sim_score,
                    {_HYBRID_SCORE_SQL} AS final_score
             FROM candidates
             ORDER BY final_score DESC
@@ -549,8 +594,8 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
             fetch_limit,
         )
         rows = [dict(row) for row in result]
-        if query_text:
-            rows = self.rerank_with_rrf(rows, query_text, top_k)
+        if use_rrf:
+            rows = self.rerank_with_rrf(rows, query_text, top_k, entity_ids=entity_ids)
         if rows:
             try:
                 hit_ids = [row["id"] for row in rows if row.get("id") is not None]

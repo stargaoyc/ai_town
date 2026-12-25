@@ -12,6 +12,7 @@ import json
 import struct
 import time
 from collections import OrderedDict
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -47,16 +48,23 @@ def retrieval_cache_key(
     top_k: int,
     *,
     query_text: str | None = None,
+    entity_ids: Sequence[UUID | str] | None = None,
 ) -> str:
-    """构造分层检索缓存键（包含角色分区、top_k、归一化文本与向量指纹）。"""
+    """构造分层检索缓存键（包含角色分区、top_k、归一化文本、关注实体集合与向量指纹）。"""
     vec_fp = _vector_fingerprint(query_vec)
     norm_text = " ".join((query_text or "").strip().lower().split())[:160]
     text_fp = hashlib.blake2b(norm_text.encode("utf-8"), digest_size=6).hexdigest() if norm_text else "0"
-    return f"{_CACHE_KEY_PREFIX}{character_id}:{top_k}:{text_fp}:{vec_fp}"
+    if entity_ids:
+        norm_entities = ",".join(sorted({str(eid) for eid in entity_ids if eid is not None}))
+        ent_fp = hashlib.blake2b(norm_entities.encode("utf-8"), digest_size=4).hexdigest() if norm_entities else ""
+    else:
+        ent_fp = ""
+    suffix = f":{ent_fp}" if ent_fp else ""
+    return f"{_CACHE_KEY_PREFIX}{character_id}:{top_k}:{text_fp}:{vec_fp}{suffix}"
 
 
 def _serialize_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """将检索行转为纯 JSON 可序列化副本（UUID / datetime 归一化）。"""
+    """将检索行转为纯 JSON 可序列化副本（UUID / UUID 列表 / datetime 归一化）。"""
     out: list[dict[str, Any]] = []
     for row in rows:
         item: dict[str, Any] = {}
@@ -65,6 +73,8 @@ def _serialize_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 item[k] = str(v)
             elif isinstance(v, datetime):
                 item[k] = v.isoformat()
+            elif isinstance(v, list | tuple) and any(isinstance(x, UUID) for x in v):
+                item[k] = [str(x) if isinstance(x, UUID) else x for x in v]
             else:
                 item[k] = v
         out.append(item)
@@ -125,6 +135,14 @@ def _put_local_cache(key: str, serialized_rows: list[dict[str, Any]], ttl_second
         _local_retrieval_cache.popitem(last=False)
 
 
+def put_local_retrieval_cache(key: str, rows: list[dict[str, Any]]) -> None:
+    """将外部（如 L2 Redis pipeline）命中的结果回填 L1 进程内短 TTL LRU 缓存。"""
+    ttl = int(settings.memory_retrieval_cache_ttl_seconds)
+    if ttl <= 0:
+        return
+    _put_local_cache(key, _serialize_rows(rows), ttl)
+
+
 def get_local_retrieval_cache(key: str) -> list[dict[str, Any]] | None:
     """仅查进程内 L1 有界 LRU 短 TTL 缓存（零网络 RTT）。"""
     entry = _local_retrieval_cache.get(key)
@@ -158,13 +176,14 @@ async def get_cached_retrieval_results(
     top_k: int = 10,
     *,
     query_text: str | None = None,
+    entity_ids: Sequence[UUID | str] | None = None,
 ) -> list[dict[str, Any]] | None:
     """查询两级短 TTL 记忆检索缓存（先 L1 进程内 LRU，再 L2 跨副本 Redis）。"""
     ttl = int(settings.memory_retrieval_cache_ttl_seconds)
     if ttl <= 0 or not query_vec:
         return None
 
-    key = retrieval_cache_key(character_id, query_vec, top_k, query_text=query_text)
+    key = retrieval_cache_key(character_id, query_vec, top_k, query_text=query_text, entity_ids=entity_ids)
     local_hit = get_local_retrieval_cache(key)
     if local_hit is not None:
         MEMORY_RETRIEVE_CACHE_TOTAL.labels(outcome="hit_local").inc()
@@ -192,12 +211,13 @@ async def set_cached_retrieval_results(
     results: list[dict[str, Any]],
     *,
     query_text: str | None = None,
+    entity_ids: Sequence[UUID | str] | None = None,
 ) -> None:
     """将检索结果写入 L1 进程内 LRU 与 L2 跨副本 Redis 短 TTL 缓存。"""
     ttl = int(settings.memory_retrieval_cache_ttl_seconds)
     if ttl <= 0 or not query_vec:
         return
-    key = retrieval_cache_key(character_id, query_vec, top_k, query_text=query_text)
+    key = retrieval_cache_key(character_id, query_vec, top_k, query_text=query_text, entity_ids=entity_ids)
     serialized = _serialize_rows(results)
     _put_local_cache(key, serialized, ttl)
     if redis is not None and hasattr(redis, "set"):
@@ -232,9 +252,10 @@ class RetrievalService:
         top_k: int = 10,
         *,
         query_text: str | None = None,
+        entity_ids: Sequence[UUID | str] | None = None,
         use_cache: bool = True,
     ) -> list[dict[str, Any]]:
-        """以现成查询向量执行混合检索，支持两级短 TTL 缓存命中并统一采集检索延迟指标。"""
+        """以现成查询向量执行三信号混合检索，支持两级短 TTL 缓存命中并统一采集检索延迟指标。"""
         start_perf = time.perf_counter()
         ttl = int(settings.memory_retrieval_cache_ttl_seconds)
         should_cache = use_cache and ttl > 0 and bool(query_vec)
@@ -245,16 +266,24 @@ class RetrievalService:
                 query_vec,
                 top_k,
                 query_text=query_text,
+                entity_ids=entity_ids,
             )
             if cached is not None:
                 MEMORY_RETRIEVE_LATENCY.observe(time.perf_counter() - start_perf)
                 return cached
             MEMORY_RETRIEVE_CACHE_TOTAL.labels(outcome="miss").inc()
 
+        search_kwargs: dict[str, Any] = {}
         if query_text:
-            results = await self.repo.search_hybrid(character_id, query_vec, top_k, query_text=query_text)
-        else:
-            results = await self.repo.search_hybrid(character_id, query_vec, top_k)
+            search_kwargs["query_text"] = query_text
+        if entity_ids:
+            search_kwargs["entity_ids"] = entity_ids
+        try:
+            results = await self.repo.search_hybrid(character_id, query_vec, top_k, **search_kwargs)
+        except TypeError:
+            # 兼容只接收旧签名的轻量测试替身
+            search_kwargs.pop("entity_ids", None)
+            results = await self.repo.search_hybrid(character_id, query_vec, top_k, **search_kwargs)
         MEMORY_RETRIEVE_LATENCY.observe(time.perf_counter() - start_perf)
 
         if should_cache:
@@ -265,6 +294,7 @@ class RetrievalService:
                 top_k,
                 results,
                 query_text=query_text,
+                entity_ids=entity_ids,
             )
 
         logger.debug(

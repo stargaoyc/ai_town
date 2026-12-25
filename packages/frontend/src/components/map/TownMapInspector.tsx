@@ -4,6 +4,13 @@ import { CharacterAvatar } from "@/components/CharacterAvatar";
 import { GlassCard, ProgressBar, StatusBadge } from "@/components/ui";
 import type { MapCharacter, MapScene } from "@/lib/api-types";
 import { useAuthStore } from "@/stores/auth";
+import { useEffectiveViewMode } from "@/stores/viewMode";
+import {
+  describeEmotionAtmosphere,
+  describeMood,
+  describeSatiety,
+  describeStamina,
+} from "@/lib/companionStatus";
 import { MOOD_EMOJI, SCENE_LAYOUT } from "./mapConstants";
 
 interface TownMapInspectorProps {
@@ -32,6 +39,14 @@ export function TownMapInspector({
   onQuickMove,
 }: TownMapInspectorProps) {
   const canAccessDirector = useAuthStore((s) => s.canAccessDirector);
+  const viewMode = useEffectiveViewMode();
+  const isDirectorView = viewMode === "director";
+
+  const selectedStamina = selectedCharacter ? describeStamina(selectedCharacter.stamina) : null;
+  const selectedSatiety = selectedCharacter ? describeSatiety(selectedCharacter.satiety) : null;
+  const selectedAtmosphere = selectedCharacter
+    ? describeEmotionAtmosphere(selectedCharacter.mood_valence, selectedCharacter.mood_arousal)
+    : null;
 
   return (
     <div className="space-y-4">
@@ -54,32 +69,55 @@ export function TownMapInspector({
                 {selectedCharacter.occupation ?? "小镇居民"} ·{" "}
                 {selectedCharacter.current_action_name ?? "自由活动中"}
               </div>
-              {selectedCharacter.mood_valence != null && selectedCharacter.mood_arousal != null && (
-                <div className="text-[11px] text-twilight-400 mt-0.5">
-                  心境效价 {selectedCharacter.mood_valence >= 0 ? "+" : ""}
-                  {selectedCharacter.mood_valence.toFixed(2)} · 唤醒度{" "}
-                  {Math.round(selectedCharacter.mood_arousal * 100)}%
-                </div>
-              )}
+              {selectedCharacter.mood_valence != null &&
+                selectedCharacter.mood_arousal != null &&
+                (isDirectorView ? (
+                  <div className="text-[11px] text-twilight-400 mt-0.5">
+                    心境效价 {selectedCharacter.mood_valence >= 0 ? "+" : ""}
+                    {selectedCharacter.mood_valence.toFixed(2)} · 唤醒度{" "}
+                    {Math.round(selectedCharacter.mood_arousal * 100)}%
+                  </div>
+                ) : (
+                  selectedAtmosphere && (
+                    <div className="text-[11px] text-twilight-400 mt-0.5">
+                      此刻心境：{selectedAtmosphere}
+                    </div>
+                  )
+                ))}
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 text-xs">
-            <div>
-              <div className="flex justify-between text-twilight-400 mb-1">
-                <span>精力</span>
-                <span>{selectedCharacter.stamina}/100</span>
+          {isDirectorView ? (
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <div className="flex justify-between text-twilight-400 mb-1">
+                  <span>精力</span>
+                  <span>{selectedCharacter.stamina}/100</span>
+                </div>
+                <ProgressBar value={selectedCharacter.stamina} color="sakura" />
               </div>
-              <ProgressBar value={selectedCharacter.stamina} color="sakura" />
-            </div>
-            <div>
-              <div className="flex justify-between text-twilight-400 mb-1">
-                <span>饱腹度</span>
-                <span>{selectedCharacter.satiety}/100</span>
+              <div>
+                <div className="flex justify-between text-twilight-400 mb-1">
+                  <span>饱腹度</span>
+                  <span>{selectedCharacter.satiety}/100</span>
+                </div>
+                <ProgressBar value={selectedCharacter.satiety} color="sky" />
               </div>
-              <ProgressBar value={selectedCharacter.satiety} color="sky" />
             </div>
-          </div>
+          ) : (
+            <div className="flex flex-wrap gap-1.5 text-[11px]">
+              <span className="px-2.5 py-1 rounded-xl bg-sakura-50/80 text-sakura-600 border border-sakura-200/60">
+                ✨ {selectedStamina?.label ?? "精力不错"}
+              </span>
+              <span className="px-2.5 py-1 rounded-xl bg-sky-soft-50/80 text-sky-soft-600 border border-sky-soft-200/60">
+                🍽️ {selectedSatiety?.label ?? "刚刚好"}
+              </span>
+              <span className="px-2.5 py-1 rounded-xl bg-white/75 text-twilight-500 border border-white/60">
+                {MOOD_EMOJI[selectedCharacter.mood ?? ""] ?? "😌"}{" "}
+                {describeMood(selectedCharacter.mood)}
+              </span>
+            </div>
+          )}
 
           <div className="flex items-center gap-2 pt-1">
             <Link
@@ -100,7 +138,7 @@ export function TownMapInspector({
             </Link>
           </div>
 
-          {canAccessDirector && (
+          {canAccessDirector && isDirectorView && (
             <div className="pt-2 border-t border-white/40">
               <label className="text-[11px] text-twilight-400 flex items-center gap-1 mb-1.5">
                 <Navigation className="w-3 h-3" />

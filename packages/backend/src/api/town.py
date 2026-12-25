@@ -90,10 +90,15 @@ async def list_scenes() -> dict[str, Any]:
         raise HTTPException(status_code=503, detail="Scene loader not initialized")
 
     scenes = list(scene_loader.get_all_scenes().values())
-    crowded_list, present_list = await asyncio.gather(
-        asyncio.gather(*(scene_loader.get_crowdedness(s.id) for s in scenes)),
-        asyncio.gather(*(scene_loader.get_present_characters(s.id) for s in scenes)),
-    )
+    if hasattr(scene_loader, "get_all_scenes_runtime"):
+        runtime_map = await scene_loader.get_all_scenes_runtime()
+        crowded_list = [runtime_map.get(s.id, (0.0, []))[0] for s in scenes]
+        present_list = [runtime_map.get(s.id, (0.0, []))[1] for s in scenes]
+    else:
+        crowded_list, present_list = await asyncio.gather(
+            asyncio.gather(*(scene_loader.get_crowdedness(s.id) for s in scenes)),
+            asyncio.gather(*(scene_loader.get_present_characters(s.id) for s in scenes)),
+        )
 
     return {
         "data": [

@@ -283,17 +283,31 @@ class DiaryService:
         skipped = 0
         failed = 0
 
+        # 幂等 SQL：显式锚定 Asia/Shanghai 虚拟墙钟时区，杜绝 UTC 云库偏移 8 小时；
+        # 对于夜间窗口（22:00-次日 06:00）的日报，统一减 6 小时归属同一“虚拟夜班日”，防止跨 00:00 一晚写两篇
+        if period == "day":
+            idempotency_sql = """
+                SELECT 1 FROM character_diaries
+                WHERE character_id = :cid AND period = :period
+                  AND ((diary_date - INTERVAL '6 hours') AT TIME ZONE 'Asia/Shanghai')::date
+                    = (((:world_date) - INTERVAL '6 hours') AT TIME ZONE 'Asia/Shanghai')::date
+                LIMIT 1
+            """
+        else:
+            idempotency_sql = """
+                SELECT 1 FROM character_diaries
+                WHERE character_id = :cid AND period = :period
+                  AND (diary_date AT TIME ZONE 'Asia/Shanghai')::date
+                    = ((:world_date) AT TIME ZONE 'Asia/Shanghai')::date
+                LIMIT 1
+            """
+
         for char in characters:
             try:
                 # 幂等检查：当前「世界日」该周期日记已存在则跳过
                 async with self.session_factory() as session:
                     exists = await session.execute(
-                        text("""
-                            SELECT 1 FROM character_diaries
-                            WHERE character_id = :cid AND period = :period
-                              AND diary_date::date = (:world_date)::date
-                            LIMIT 1
-                        """),
+                        text(idempotency_sql),
                         {
                             "cid": str(char.id),
                             "period": period,

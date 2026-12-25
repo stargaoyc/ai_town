@@ -550,7 +550,7 @@ class TestAuditClosureRegressions:
         from src.llm.prompts import REQUIRED_TEMPLATES
 
         prompts = PromptTemplates()
-        assert len(REQUIRED_TEMPLATES) == 21
+        assert len(REQUIRED_TEMPLATES) == 20
         assert REQUIRED_TEMPLATES.issubset(set(prompts.templates))
 
     def test_json_field_stream_extractor_handles_splits_and_escapes(self) -> None:

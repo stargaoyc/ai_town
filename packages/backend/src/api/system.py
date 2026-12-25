@@ -63,17 +63,25 @@ async def health() -> HealthOut:
         try:
             await redis.ping()
             redis_alive = True
-            # API-only 模式下由独立 Worker 推进世界，直接从 Redis world:state 读取全局时钟
-            ws = await redis.hgetall("world:state")
-            if ws:
-                if not world_tick and ws.get("tick_id"):
-                    world_tick = int(ws["tick_id"])
-                current_world_time = {
-                    "world_time": str(ws.get("world_time", "")),
-                    "weather": str(ws.get("weather", "sunny")),
-                }
         except Exception:
             redis_alive = False
+
+        if redis_alive:
+            try:
+                # API-only 模式下由独立 Worker 推进世界，直接从 Redis world:state 读取全局时钟
+                ws = await redis.hgetall("world:state")
+                if ws:
+                    if not world_tick and ws.get("tick_id"):
+                        try:
+                            world_tick = int(str(ws["tick_id"]).strip().strip('"'))
+                        except (TypeError, ValueError):
+                            pass
+                    current_world_time = {
+                        "world_time": str(ws.get("world_time", "")),
+                        "weather": str(ws.get("weather", "sunny")),
+                    }
+            except Exception as exc:
+                logger.debug("health_world_state_read_failed", error=str(exc))
 
     must_modules: dict[str, bool] = {
         "redis": redis_alive,
@@ -203,7 +211,8 @@ async def receive_alerts(request: Request) -> Response:
         raise HTTPException(status_code=403, detail="alert webhook token not configured")
 
     auth_header = request.headers.get("Authorization", "")
-    provided = auth_header[7:] if auth_header.startswith("Bearer ") else ""
+    auth_parts = auth_header.split(" ", 1)
+    provided = auth_parts[1].strip() if len(auth_parts) == 2 and auth_parts[0].lower() == "bearer" else ""
     if not provided or not secrets.compare_digest(provided, settings.alert_webhook_token):
         logger.warning("alert_webhook_auth_failed")
         raise HTTPException(status_code=403, detail="Invalid alert webhook token")

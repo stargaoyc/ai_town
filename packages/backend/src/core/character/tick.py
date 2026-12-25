@@ -178,14 +178,12 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin, ActionExecut
         lock_key = f"{self.LOCK_PREFIX}{character_id}"
         lock_token = uuid4().hex
 
-        bind_cost_scope(character_id=str(character_id))
-
         acquired = await self.redis.set(lock_key, lock_token, ex=self.LOCK_TTL, nx=True)
         if not acquired:
             logger.debug("character_tick_skipped", character_id=str(character_id))
-            clear_cost_scope()
             return
 
+        bind_cost_scope(character_id=str(character_id))
         renew_stop = asyncio.Event()
         lock_lost = asyncio.Event()
         watchdog = asyncio.create_task(

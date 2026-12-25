@@ -295,13 +295,18 @@ class ChatContextMixin:
 
         world: dict[str, Any] = world_state if world_state is not None else await self._read_world_state()
 
+        from src.config import settings
         from src.memory.retrieval_service import get_cached_retrieval_results, set_cached_retrieval_results
+        from src.observability.metrics import MEMORY_RETRIEVE_CACHE_TOTAL
 
         cached_memories: list[dict[str, Any]] | None = None
-        if query_vec is not None and self.redis is not None:
+        cache_enabled = query_vec is not None and int(settings.memory_retrieval_cache_ttl_seconds) > 0
+        if cache_enabled and query_vec is not None:
             cached_memories = await get_cached_retrieval_results(
                 self.redis, character_id, query_vec, 12, query_text=query
             )
+            if cached_memories is None:
+                MEMORY_RETRIEVE_CACHE_TOTAL.labels(outcome="miss").inc()
         fetched_memories: list[dict[str, Any]] = []
 
         try:
@@ -400,7 +405,7 @@ class ChatContextMixin:
                 error=str(e),
             )
 
-        if fetched_memories and query_vec is not None and self.redis is not None:
+        if fetched_memories and query_vec is not None and cache_enabled:
             await set_cached_retrieval_results(
                 self.redis, character_id, query_vec, 12, fetched_memories, query_text=query
             )
@@ -480,8 +485,13 @@ class ChatContextMixin:
             except TypeError:
                 summary = await self.llm.chat(compress_prompt)
 
+            # 水位线必须锚定到「实际被压缩的最晚一条消息」时间，而非 datetime.now(UTC)：
+            # 否则保留未压缩的近期 COMPRESSED_HISTORY_LIMIT 条消息会永远小于水位线，滑出历史窗后丢失摘要
+            compressed_times = [m.created_at for m in to_compress if getattr(m, "created_at", None) is not None]
+            watermark = max(compressed_times) if compressed_times else datetime.now(UTC)
+
             existing_context["summary"] = summary
-            existing_context["compressed_at"] = datetime.now(UTC).isoformat()
+            existing_context["compressed_at"] = watermark.isoformat()
             existing_context["compressed_count"] = len(to_compress)
 
             await self.conversation_repo.update_context(

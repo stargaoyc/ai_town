@@ -2,6 +2,12 @@ import { useState } from "react";
 import { BookOpen, Brain, ClipboardList, HeartHandshake, Sparkles, TrendingUp } from "lucide-react";
 import { EmptyState, GlassCard, ProgressBar } from "@/components/ui";
 import {
+  describeMood,
+  describeRelationCloseness,
+  describeSatiety,
+  describeStamina,
+} from "@/lib/companionStatus";
+import {
   useDiaries,
   useMemories,
   usePlans,
@@ -9,6 +15,7 @@ import {
   useRelations,
   useStateHistory,
 } from "@/lib/queries";
+import { useEffectiveViewMode } from "@/stores/viewMode";
 
 type ArchiveTab = "memories" | "plans" | "reflections" | "diaries" | "relations" | "history";
 
@@ -23,6 +30,7 @@ const TABS: Array<{ id: ArchiveTab; label: string; icon: typeof Brain }> = [
 
 export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
   const [tab, setTab] = useState<ArchiveTab>("memories");
+  const isDirectorView = useEffectiveViewMode() === "director";
 
   const memories = useMemories(characterId, 20);
   const plans = usePlans(characterId);
@@ -154,10 +162,12 @@ export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
                   {rel.target_name ?? rel.target_id.slice(0, 8)}
                 </span>
                 <span className="text-xs px-2 py-0.5 rounded-full bg-sakura-50 text-sakura-600">
-                  {rel.relationship_type} ({rel.strength})
+                  {isDirectorView
+                    ? `${rel.relationship_type} (${rel.strength})`
+                    : describeRelationCloseness(rel.relationship_type, rel.strength)}
                 </span>
               </div>
-              <ProgressBar value={rel.strength ?? 0} color="sakura" />
+              {isDirectorView && <ProgressBar value={rel.strength ?? 0} color="sakura" />}
               {rel.notes && <p className="text-xs text-twilight-400">{rel.notes}</p>}
             </div>
           ))}
@@ -176,9 +186,19 @@ export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
                 {h.updated_at ? new Date(h.updated_at).toLocaleString("zh-CN") : "—"}
               </span>
               <span>📍 {h.location ?? "未知"}</span>
-              <span>⚡ 体力 {h.stamina}</span>
-              <span>🍽️ 饱腹 {h.satiety}</span>
-              <span>😊 {h.mood ?? "calm"}</span>
+              {isDirectorView ? (
+                <>
+                  <span>⚡ 体力 {h.stamina}</span>
+                  <span>🍽️ 饱腹 {h.satiety}</span>
+                  <span>😊 {h.mood ?? "calm"}</span>
+                </>
+              ) : (
+                <>
+                  <span>✨ {describeStamina(h.stamina).label}</span>
+                  <span>🍽️ {describeSatiety(h.satiety).label}</span>
+                  <span>😊 {describeMood(h.mood)}</span>
+                </>
+              )}
               {h.action_id && (
                 <span className="px-2 py-0.5 rounded-md bg-white/70 text-sakura-600">
                   {h.action_id}

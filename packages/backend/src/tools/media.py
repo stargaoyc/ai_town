@@ -88,6 +88,7 @@ async def _finalize_video(character_id: str, prompt: str, frames: int) -> None:
                 importance=6,
                 character_name=None,
                 reason="完成一个异步视频生成任务",
+                skip_llm_scoring=True,
             )
 
     spawn_background(_run(), name=f"media.generate_video:{character_id}")

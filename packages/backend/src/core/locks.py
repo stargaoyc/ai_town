@@ -199,7 +199,7 @@ async def acquire_resource_locks(
     acquired: dict[str, str] = {}
     all_acquired = False
     renew_stop = asyncio.Event()
-    watchdog = asyncio.create_task(watch_locks(redis, renew_stop, acquired, ttl, lock_lost=lock_lost))
+    watchdog: asyncio.Task[asyncio.Event] | None = None
 
     try:
         for cid in unique_ids:
@@ -216,8 +216,10 @@ async def acquire_resource_locks(
                 )
                 break
         else:
-            # 所有锁都获取成功
+            # 所有锁都获取成功后再启动续租看门狗，避免抢锁失败时无意义创建/取消后台 Task
             all_acquired = True
+            if acquired:
+                watchdog = asyncio.create_task(watch_locks(redis, renew_stop, acquired, ttl, lock_lost=lock_lost))
             if len(unique_ids) > 1:
                 logger.debug(
                     "resource_locks_acquired",
@@ -229,8 +231,9 @@ async def acquire_resource_locks(
 
     finally:
         renew_stop.set()
-        with suppress(asyncio.CancelledError):
-            await watchdog
+        if watchdog is not None:
+            with suppress(asyncio.CancelledError):
+                await watchdog
         for lock_key, token in acquired.items():
             try:
                 await release_lock(redis, lock_key, token)

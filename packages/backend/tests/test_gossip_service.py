@@ -93,3 +93,29 @@ class TestCreateSecondHand:
 
         assert result is None
         assert sink.calls == []
+
+    async def test_second_hop_hearsay_is_blocked_and_first_hop_marks_trust_level(self) -> None:
+        from src.memory.admission import TrustLevel
+
+        sink = StubEpisodeService()
+        svc = _service("小艾", sink)
+        listener = uuid4()
+
+        # 二手/低可信传闻绝对不可经两跳继续洗白扩散
+        hearsay_source = MemoryEpisode(
+            character_id=uuid4(),
+            content="听春树说咖啡店要关门",
+            importance=8,
+            timestamp=datetime.now(UTC),
+            source_type="gossip",
+            trust_level=TrustLevel.GOSSIP_HEARSAY.value,
+        )
+        assert await svc._create_second_hand(listener, hearsay_source, importance=4) is None
+        assert sink.calls == []
+
+        # 一手经历外传时必须显式打上 gossip_hearsay 可信标签并跳过事务内 LLM 打分
+        first_hand = _source(importance=8)
+        created = await svc._create_second_hand(listener, first_hand, importance=4)
+        assert created is not None
+        assert sink.calls[0][2]["trust_level"] == TrustLevel.GOSSIP_HEARSAY.value
+        assert sink.calls[0][2]["skip_llm_scoring"] is True

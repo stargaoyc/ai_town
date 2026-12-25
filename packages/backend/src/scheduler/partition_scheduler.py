@@ -59,8 +59,9 @@ async def drop_old_partitions(session: AsyncSession) -> tuple[int, int]:
     """
     now = datetime.now(UTC)
     cutoff_months: dict[str, str] = {}
+    ar_cutoff_dt: datetime | None = None
     if settings.action_records_retention_months > 0:
-        ar_cutoff_month, _ = _retention_boundary(now, settings.action_records_retention_months)
+        ar_cutoff_month, ar_cutoff_dt = _retention_boundary(now, settings.action_records_retention_months)
         cutoff_months["action_records"] = ar_cutoff_month
     csh_cutoff_dt: datetime | None = None
     if settings.state_history_retention_months > 0:
@@ -95,6 +96,15 @@ async def drop_old_partitions(session: AsyncSession) -> tuple[int, int]:
             dropped += 1
 
     deleted_default_rows = 0
+    if ar_cutoff_dt is not None:
+        ar_result = cast(
+            "CursorResult[Any]",
+            await session.execute(
+                text("DELETE FROM action_records_default WHERE timestamp < :cutoff"),
+                {"cutoff": ar_cutoff_dt},
+            ),
+        )
+        deleted_default_rows += int(ar_result.rowcount or 0)
     if csh_cutoff_dt is not None:
         result = cast(
             "CursorResult[Any]",
@@ -103,7 +113,7 @@ async def drop_old_partitions(session: AsyncSession) -> tuple[int, int]:
                 {"cutoff": csh_cutoff_dt},
             ),
         )
-        deleted_default_rows = int(result.rowcount or 0)
+        deleted_default_rows += int(result.rowcount or 0)
 
     if dropped or deleted_default_rows:
         logger.info(

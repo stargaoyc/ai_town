@@ -411,35 +411,33 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     flush_langfuse()
 
-    # 先停止事件订阅与 OneBot 适配器（排空在途 QQ 回复链），再统一取消其余后台循环
+    # 优雅停机顺序：先停生产侧（WorldEngine / OneBot / 分区调度器），再排空并停止消费侧（Outbox / 订阅器 / 后台循环），
+    # 避免停机窗口内新生成的世界事件或回复失去中继消费者
     from src.core.background import shutdown_background_tasks
 
-    await event_subscriber.stop()
+    if world_engine:
+        await world_engine.stop()
+        logger.info("world_engine_stopped")
+
+    if partition_scheduler:
+        await partition_scheduler.stop()
+        logger.info("partition_scheduler_stopped")
+
     try:
         await onebot_adapter.stop()
         logger.info("onebot_adapter_stopped")
     except Exception as e:
         logger.error("onebot_adapter_stop_failed", error=str(e))
-    await shutdown_background_tasks()
-
-    # 停止分区调度器
-    if partition_scheduler:
-        await partition_scheduler.stop()
-        logger.info("partition_scheduler_stopped")
 
     if outbox_relay:
         await outbox_relay.stop()
 
-    # 停止 Embedding Worker
-    # shutdown_background_tasks() 统一处理，见上）
     if embedding_worker:
         await embedding_worker.stop()
         logger.info("embedding_worker_stopped")
 
-    # 停止 World Engine
-    if world_engine:
-        await world_engine.stop()
-        logger.info("world_engine_stopped")
+    await event_subscriber.stop()
+    await shutdown_background_tasks()
 
     # 关闭 LLM 与 TTS 共享 HTTP 客户端
     llm_client = runtime.get_llm()

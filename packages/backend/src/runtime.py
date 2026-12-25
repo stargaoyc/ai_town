@@ -338,11 +338,15 @@ async def create_notification(
     pipe.hset(items_key, notif_id, json.dumps(notif, ensure_ascii=False))
     pipe.zadd(index_key, {notif_id: now_ts})
     pipe.sadd(unread_key, notif_id)
-    pipe.set(ready_key, "1")
     await pipe.execute()
 
-    # 超出容量上限时按时间从最旧开始裁剪
+    # 超出容量上限时按时间从最旧开始裁剪；仅在首个通知创建（无历史未索引数据）时置位 unread_ready，
+    # 防止老用户未回填前新通知提前置位导致历史未读数静默丢失
     total = int(await redis.zcard(index_key))
+    if total == 1:
+        ready_pipe = redis.pipeline(transaction=False)
+        ready_pipe.set(ready_key, "1")
+        await ready_pipe.execute()
     if total > _MAX_NOTIFICATIONS_PER_USER:
         stale = await redis.zrange(index_key, 0, total - _MAX_NOTIFICATIONS_PER_USER - 1)
         if stale:

@@ -100,6 +100,7 @@ from src.messaging.reply_utils import (
 )
 from src.observability.langfuse_tracing import bind_chat_context, clear_chat_context
 from src.observability.tracing import trace_span
+from src.security.crisis_guard import CrisisGuard
 from src.security.prompt_guard import PromptGuard
 
 if TYPE_CHECKING:
@@ -107,8 +108,10 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
-# Prompt 防护实例（无状态，可复用）
+# Prompt 与危机防护实例（均无状态，进程内复用避免重复构造）
 _prompt_guard = PromptGuard()
+_crisis_guard = CrisisGuard()
+_MEMORY_CUE_TAG_RE = re.compile(r"</?(?:user_fact|hearsay)>", re.IGNORECASE)
 
 # 匹配 [CQ:xxx,...] 码（OneBot 图片/表情/at 等）
 _CQ_CODE_PATTERN = re.compile(r"\[CQ:[^\]]+\]")
@@ -346,9 +349,7 @@ class MessageService(ChatContextMixin):
             }
 
         # 0.5 心理危机安全闸门：明确自伤/极端危机信号优先于角色扮演，返回权威求助资源且不写入角色长期记忆
-        from src.security.crisis_guard import CrisisGuard
-
-        is_crisis, crisis_rule = CrisisGuard().check_crisis(content)
+        is_crisis, crisis_rule = _crisis_guard.check_crisis(content)
         if is_crisis:
             from src.observability.metrics import MESSAGE_PROCESSED_TOTAL
 
@@ -527,30 +528,31 @@ class MessageService(ChatContextMixin):
             error=error,
         )
 
-        # 异步更新角色对用户的记忆（支持按配置窗口防抖合并连发短消息，不阻塞回复）
-        try:
-            from src.db.session import db
-            from src.memory.person_memory_service import (
-                PersonMemoryService,
-                schedule_debounced_person_memory_update,
-            )
+        # 异步更新角色对用户的记忆（仅在回复成功时触发，避免把系统兜底报错文案污染进用户记忆）
+        if not error:
+            try:
+                from src.db.session import db
+                from src.memory.person_memory_service import (
+                    PersonMemoryService,
+                    schedule_debounced_person_memory_update,
+                )
 
-            pm_service = PersonMemoryService(
-                session_factory=db.session,  # 使用独立的 session factory
-                llm_client=self.llm,
-                prompts=self.prompts,
-            )
-            schedule_debounced_person_memory_update(
-                service=pm_service,
-                character_id=character_id,
-                character_name=character.name,
-                user_id=user_id,
-                platform=platform,
-                user_message=content,
-                character_reply=reply_text,
-            )
-        except Exception as e:
-            logger.warning("person_memory_spawn_failed", error=str(e))  # 记忆更新失败不影响主流程
+                pm_service = PersonMemoryService(
+                    session_factory=db.session,  # 使用独立的 session factory
+                    llm_client=self.llm,
+                    prompts=self.prompts,
+                )
+                schedule_debounced_person_memory_update(
+                    service=pm_service,
+                    character_id=character_id,
+                    character_name=character.name,
+                    user_id=user_id,
+                    platform=platform,
+                    user_message=content,
+                    character_reply=reply_text,
+                )
+            except Exception as e:
+                logger.warning("person_memory_spawn_failed", error=str(e))  # 记忆更新失败不影响主流程
 
         return {
             "conversation_id": conversation.id,
@@ -580,8 +582,8 @@ class MessageService(ChatContextMixin):
                     continue
                 if len(cleaned) < 4:
                     continue
-                # 剔除待确认后缀与标签，保留自然语言主体
-                cleaned = cleaned.replace("（近期情绪推测，待确认）", "").strip()
+                # 剔除待确认后缀与隔离 XML 标签，保留自然语言主体
+                cleaned = _MEMORY_CUE_TAG_RE.sub("", cleaned).replace("（近期情绪推测，待确认）", "").strip()
                 lower = cleaned.lower()
                 grams = {lower[i : i + 2] for i in range(len(lower) - 1)} if len(lower) > 1 else set()
                 overlap = len(grams & reply_grams) / max(len(grams), 1) if grams and reply_grams else 0.0

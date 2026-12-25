@@ -883,44 +883,24 @@ alembic upgrade head
 
 迁移脚本位于 `alembic/versions/` 目录，按版本号顺序执行：
 
-| 版本                      | 内容                                                                                                                                                                    |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0001_init`               | 创建扩展（vector）+ 核心表（characters/character_states/action_records 分区表/memory_episodes 含向量/HNSW 索引/plans/reflections/world_events/world_snapshots） |
-| `0002_optimize`           | 性能优化索引                                                                                                                                                            |
-| `0003_messages`           | 消息表（conversations/messages）                                                                                                                                        |
-| `0004_phase3_refinements` | Phase 3 字段调整                                                                                                                                                        |
-| `0005_embedding_dim_2048` | embedding 维度 1536→2048（halfvec）                                                                                                                                     |
-| `0006_world_event_key`    | world_events 主键调整                                                                                                                                                   |
-| `0007_character_state_history` | 角色状态历史表（RANGE 分区）                                                                                                                                            |
-| `0008_add_character_diaries` | 角色日记表                                                                                                                                                            |
-| `0009_gossip_source_type` | 传闻来源类型                                                                                                                                                            |
-| `0010_reflection_tier_archive` | 反思层级 + 归档                                                                                                                                                       |
-| `0011_person_memory_entries` | Person Memory 事实条目表                                                                                                                                               |
-| `0012_memory_dedup_flag`  | 改写式记忆去重标记（is_duplicate）                                                                                                                                       |
-| `0013_unify_related_chars` | related_characters 统一为 UUID[]                                                                                                                                         |
-| `0014_world_events_created_at_index` | world_events 时间索引                                                                                                                                                  |
-| `0015_reflection_embedding` | reflections 补 embedding 列 + HNSW 索引                                                                                                                                  |
-| `0016_missing_doc_indexes` | 补建文档缺失索引                                                                                                                                                          |
-| `0017_mem_episode_created_at` | memory_episodes 补 created_at（归档计龄基准）                                                                                                                          |
-| `0018_mem_episode_autovacuum` | HASH 分区 autovacuum 调优                                                                                                                                               |
-| `0019_cognition_fixes`    | 认知机制修复（反思 importance/元反思来源/计划推进）                                                                                                                      |
-| `0020_memory_index_governance` | R6 索引治理 + 移除 pg_trgm + 新增 idx_mem_retention + 重建 idx_mem_unmaterialized                                                                                      |
-| `0021_embedding_dim_sync` | embedding 维度可配置化（与 EMBEDDING_DIM 对齐）                                                                                                                          |
-| `0022_plan_date`          | plans 加 plan_date（daily 计划精确日期幂等）                                                                                                                              |
-| `0023_pmem_embedding`     | person_memory_entries 加 embedding 列（语义召回）                                                                                                                        |
+| 版本 | 内容 |
+| --- | --- |
+| `0001_core_world_characters` | 向量扩展（`pgvector`）、通用 `updated_at` 触发器、核心表（`characters` / `character_states` / `character_state_history` / `action_records` 按月分区含 DEFAULT 兜底 / `world_events` / `world_snapshots` / `outbox_events`）及 `pre_create_partitions()` |
+| `0002_memory_and_cognition` | 记忆与认知子系统（`memory_episodes` 16 HASH 分区 + `halfvec(EMBEDDING_DIM)` HNSW + FTS GIN / `reflections` / `reflection_sources` / `character_diaries` / `plans` / 双时态 `character_facts`） |
+| `0003_social_and_messaging` | 社交与对话子系统（`relations` / `conversations` / `messages` / `person_memories` / 双时态 `person_memory_entries` 含 HNSW 索引） |
 
 **核心表说明**：
 
-- `characters`：角色档案（name/age/occupation/personality/traits/backstory）
-- `character_states`：角色实时状态（location/stamina/satiety/mood/money）
-- `action_records`：行为历史（按月分区，存储每次 Action 执行记录）
-- `memory_episodes`：记忆流（halfvec 向量，维度与 EMBEDDING_DIM 对齐，HNSW 索引）
-- `plans`：角色计划
-- `reflections`：反思记录
-- `world_events`：世界事件（差分记录）
-- `world_snapshots`：世界快照（冷启动恢复）
-- `conversations`：会话
-- `messages`：消息历史（按月分区）
+- `characters`：角色档案（name/age/occupation/traits/backstory/voice_preset）
+- `character_states`：角色实时权威状态（location/stamina/satiety/mood/mood_valence/mood_arousal/money/inventory）
+- `action_records`：行为历史（按月 RANGE 分区 + DEFAULT 兜底，存储每次 Action 执行记录）
+- `memory_episodes`：情景记忆流（16 HASH 分区，`halfvec` 向量与 `EMBEDDING_DIM` 自动对齐，HNSW 索引 + 热点 `access_count`）
+- `character_facts`：双时态语义事实与程序性习惯账本（SQL-native GraphRAG）
+- `plans`：角色长/短/当日计划及用户对话约定（`source_user_id`）
+- `reflections`：两层主题/元反思记录（HNSW 向量索引）
+- `world_events` / `world_snapshots` / `outbox_events`：世界差分事件、冷启动快照与 Transactional Outbox
+- `conversations` / `messages`：跨平台会话与消息记录
+- `person_memories` / `person_memory_entries`：角色对用户的长期印象与双时态可控事实条目
 
 #### 4.3.3 查看迁移状态
 

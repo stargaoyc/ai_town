@@ -165,7 +165,11 @@ class AuthMiddleware:
             return True
         client = scope.get("client")
         ip = client[0] if client else "unknown"
-        return await limiter.check(f"public_get:{ip}", max_requests=limit, window_seconds=60)
+        try:
+            return await limiter.check(f"public_get:{ip}", max_requests=limit, window_seconds=60)
+        except Exception as exc:
+            logger.warning("public_get_rate_limit_check_failed_open", ip=ip, error=str(exc))
+            return True
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -204,13 +208,15 @@ class AuthMiddleware:
         api_key_header = headers.get(b"x-api-key", b"").decode()
 
         authenticated = False
-        if auth_header.startswith("Bearer "):
-            token = auth_header[7:]
-            try:
-                decode_token(token)
-                authenticated = True
-            except Exception:
-                pass
+        auth_parts = auth_header.split(" ", 1)
+        if len(auth_parts) == 2 and auth_parts[0].lower() == "bearer":
+            token = auth_parts[1].strip()
+            if token:
+                try:
+                    decode_token(token)
+                    authenticated = True
+                except Exception:
+                    pass
         if not authenticated and api_key_header and await _validate_api_key_async(api_key_header):
             authenticated = True
 

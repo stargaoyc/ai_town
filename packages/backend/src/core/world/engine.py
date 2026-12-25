@@ -311,6 +311,23 @@ class WorldEngine:
                 if acquired:
                     self.is_leader = True
                     self._leader_token = leader_token
+                    # HA 主备切换同步：接管 Leader 时从 Redis 同步最新 tick_id 与事件去重基线，
+                    # 防止备节点仍持启动期旧 tick_id 导致世界时钟倒退及 world_events 唯一键冲突
+                    try:
+                        raw_tick = await self.redis.hget("world:state", "tick_id")
+                        if raw_tick:
+                            self.tick_id = max(self.tick_id, int(raw_tick))
+                            WORLD_TICK_ID.set(self.tick_id)
+                        baseline = await self.redis.hgetall(self.BASELINE_KEY)
+                        if baseline:
+                            self._last_persisted_state = {
+                                "time": str(baseline.get("time", "")),
+                                "weather": str(baseline.get("weather", "")),
+                                "_scenes_json": str(baseline.get("_scenes_json", "")),
+                                "_resources_json": str(baseline.get("_resources_json", "")),
+                            }
+                    except Exception as sync_exc:
+                        logger.warning("world_leader_state_sync_failed", error=str(sync_exc))
                     # 领取全局唯一纪元并烙进 world:state，
                     # 后续所有摘要写入必须携带该纪元通过 CAS 校验
                     epoch = int(await self.redis.incr(FENCE_EPOCH_KEY))
@@ -401,7 +418,6 @@ class WorldEngine:
         3. 持久化到 Redis
         4. 定期持久化快照到 PostgreSQL
         """
-        start_time = datetime.now()
         start_perf = time.perf_counter()
         logger.info("world_tick_start", tick_id=self.tick_id)
 
@@ -467,8 +483,8 @@ class WorldEngine:
             if self.tick_id % settings.world_full_snapshot_interval == 0:
                 await self._save_world_snapshot(world_state)
 
-            duration = (datetime.now() - start_time).total_seconds()
-            WORLD_TICK_DURATION.observe(time.perf_counter() - start_perf)
+            duration = time.perf_counter() - start_perf
+            WORLD_TICK_DURATION.observe(duration)
             WORLD_TICK_TOTAL.inc()
             logger.info(
                 "world_tick_end",

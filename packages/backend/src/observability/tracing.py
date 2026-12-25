@@ -239,6 +239,47 @@ def set_genai_span_attributes(
         span.set_attribute("gen_ai.usage.cache_read.input_tokens", int(cached_tokens))
 
 
+def set_agent_handoff_span_attributes(
+    *,
+    agent_id: str,
+    agent_name: str | None = None,
+    protocol_version: str = "1.0.0",
+    skill_id: str | None = None,
+    tool_name: str | None = None,
+    outcome: str | None = None,
+) -> None:
+    """按 A2A 1.0 + OTel GenAI Agent 语义约定向当前活动 Span 写入结构化 Handoff/工具审计属性。"""
+    if not _OTEL_API_AVAILABLE or trace is None:
+        return
+    span = trace.get_current_span()
+    if span is None or not span.is_recording():
+        return
+    span.set_attribute("gen_ai.agent.id", agent_id)
+    if agent_name:
+        span.set_attribute("gen_ai.agent.name", agent_name)
+    span.set_attribute("a2a.protocol.version", protocol_version)
+    if skill_id:
+        span.set_attribute("a2a.skill.id", skill_id)
+    if tool_name:
+        span.set_attribute("gen_ai.tool.name", tool_name)
+    if outcome:
+        span.set_attribute("gen_ai.tool.status", outcome)
+
+
+def get_current_traceparent() -> str | None:
+    """获取当前活动 Span 的 W3C traceparent 头（未采样或无活动 Span 时返回 None）。"""
+    if not _OTEL_API_AVAILABLE or trace is None:
+        return None
+    span = trace.get_current_span()
+    if span is None:
+        return None
+    ctx = span.get_span_context()
+    if ctx is None or not ctx.is_valid:
+        return None
+    flags = f"{int(ctx.trace_flags):02x}"
+    return f"00-{ctx.trace_id:032x}-{ctx.span_id:016x}-{flags}"
+
+
 def trace_span(name: str) -> Callable[[F], F]:
     """装饰器：为 async 函数添加 span。
 

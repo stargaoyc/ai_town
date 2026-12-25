@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useAuthStore } from "./auth";
 
 export type AppViewMode = "companion" | "director";
 
@@ -60,3 +61,10 @@ export const useViewModeStore = create<ViewModeState>((set, get) => ({
     get().setMode(next);
   },
 }));
+
+/** 返回受 RBAC 约束的当前有效视角：普通居民恒为 companion，管理员/运维可在两视角间切换。 */
+export function useEffectiveViewMode(): AppViewMode {
+  const canAccessDirector = useAuthStore((s) => s.canAccessDirector);
+  const rawMode = useViewModeStore((s) => s.mode);
+  return canAccessDirector && rawMode === "director" ? "director" : "companion";
+}

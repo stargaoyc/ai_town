@@ -112,7 +112,7 @@ async def search_memories(character_id: str, keyword: str, limit: int = 5) -> di
         """
         SELECT id, content, importance, timestamp, source_type
         FROM memory_episodes
-        WHERE character_id = :cid AND content ILIKE :kw ESCAPE '\\'
+        WHERE character_id = :cid AND is_duplicate = FALSE AND content ILIKE :kw ESCAPE '\\'
         ORDER BY timestamp DESC
         LIMIT :lim
         """

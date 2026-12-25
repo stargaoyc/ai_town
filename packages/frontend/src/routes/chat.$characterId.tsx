@@ -114,6 +114,16 @@ function ChatPage() {
   const [input, setInput] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
 
+  // 切换角色参数时清空旧角色临时聊天态，避免跨角色直达跳转状态串台
+  useEffect(() => {
+    setInput("");
+    setWsPending(false);
+    setOptimisticText(null);
+    setErrorBanner(null);
+    setSafetyNotice(null);
+    setMemoryDrawerOpen(false);
+  }, [characterId]);
+
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, optimisticText, streamingContent]);

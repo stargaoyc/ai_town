@@ -114,9 +114,9 @@ CREATE INDEX idx_characters_active    ON characters (is_active) WHERE is_active 
 
 > ⚠️ **0002_optimize 迁移**：`personality` 列已删除，性格标签统一存储在 `traits.personality`（`list[str]`）。`updated_at` 字段+触发器新增。
 
-### 3.2 character_states（实时态持久镜像）
+### 3.2 character_states（实时权威状态）
 
-> 实时高频读写仍走 Redis，PG 仅作持久镜像与冷启动恢复。
+> 自 RFC-0001 起，PostgreSQL `character_states` 为角色实时状态的单一事实真相源；Redis `char:{id}:state` 仅作低延迟热缓存，经 fencing CAS 写回并由 `reconcile.py` 执行 `pg_to_redis` 单向自愈。
 
 ```sql
 CREATE TABLE character_states (
@@ -162,8 +162,10 @@ CREATE TABLE action_records (
 CREATE TABLE action_records_2026_07 PARTITION OF action_records
     FOR VALUES FROM ('2026-07-01') TO ('2026-08-01');
 
--- ⚠️ 0002_optimize: 无 DEFAULT 分区，PG 原生 "no partition found" 报错足够清晰
--- 分区预创建由 pre_create_partitions() 函数自动处理（应用启动时调用）
+-- 默认兜底分区（0001_core_world_characters）：防跨月未开调度器时写入失败；
+-- 超期散行由 partition_scheduler.drop_old_partitions() 统一清理
+CREATE TABLE action_records_default PARTITION OF action_records DEFAULT;
+-- 月度分区预创建由 pre_create_partitions() 函数自动处理（建库时预建未来 6 个月）
 
 CREATE INDEX idx_ar_char_time   ON action_records (character_id, timestamp DESC);
 CREATE INDEX idx_ar_action      ON action_records (action_id);
@@ -590,9 +592,9 @@ CREATE TABLE action_records_2026_08 PARTITION OF action_records
 
 | 方案 | 说明 |
 |------|------|
-| `pg_cron` 扩展 | 每月 1 日定时执行 `CREATE TABLE ... PARTITION OF` |
-| 应用层定时任务 | Python `apscheduler` 每月 25 日预创建下月分区 |
-| ⚠️ 无 DEFAULT 分区 | 0002_optimize 已删除 DEFAULT 分区，PG 原生 "no partition found" 报错足够清晰。分区预创建由 `pre_create_partitions()` 函数自动处理 |
+| `pg_cron` 扩展 | 每月 1 日定时执行 `SELECT pre_create_partitions(3)` |
+| 应用层定时任务 | Python `apscheduler` 每月 25 日预创建下月分区并回收超期分区（`PARTITION_SCHEDULER_ENABLED=true` 启用） |
+| DEFAULT 兜底分区 | `action_records_default` 与 `character_state_history_default` 作为安全兜底，超期散行由 `drop_old_partitions()` 自动清理 |
 
 ### 6.3 历史分区归档
 

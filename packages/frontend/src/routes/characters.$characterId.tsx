@@ -36,8 +36,17 @@ import {
 import { useChatSocket } from "@/hooks/useChatSocket";
 import { useSpeechPlayer } from "@/hooks/useSpeechPlayer";
 import type { Message } from "@/lib/api";
+import {
+  describeMood,
+  describePhoneBattery,
+  describeRelationCloseness,
+  describeSatiety,
+  describeSocialEnergy,
+  describeStamina,
+} from "@/lib/companionStatus";
 import { useAuthStore } from "@/stores/auth";
 import { toast } from "@/stores/toast";
+import { useEffectiveViewMode } from "@/stores/viewMode";
 
 export const Route = createFileRoute("/characters/$characterId")({
   component: CharacterDetailPage,
@@ -64,6 +73,8 @@ function cleanCQCodes(text: string): string {
 function CharacterDetailPage() {
   const { characterId } = Route.useParams();
   const currentUserId = useAuthStore((s) => s.userId);
+  const viewMode = useEffectiveViewMode();
+  const isDirectorView = viewMode === "director";
   const { data: character, isLoading, error } = useCharacter(characterId);
   // 消息窗口大小本地递增实现「加载更多」；key 契约不含 limit（禁止增删元素），
   // 扩窗后靠 invalidate 同 key 重取更大窗口
@@ -125,6 +136,15 @@ function CharacterDetailPage() {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [lastMessageId, chat.streamingContent]);
 
+  // 切换角色参数时清空旧角色临时聊天态，避免跨角色跳转（如点击同场景邻里）串台
+  useEffect(() => {
+    setInput("");
+    setOptimisticMessages([]);
+    setWsPending(false);
+    setSafetyNotice(null);
+    setMessageLimit(20);
+  }, [characterId]);
+
   useEffect(() => {
     if (messageLimit > 20) {
       queryClient.invalidateQueries({ queryKey: queryKeys.messages(characterId) });
@@ -168,6 +188,13 @@ function CharacterDetailPage() {
       );
     }
     setInput("");
+  };
+
+  const handleCancelGeneration = () => {
+    if (chat.cancel()) {
+      setWsPending(false);
+      setOptimisticMessages([]);
+    }
   };
 
   if (isLoading) return <LoadingSpinner />;
@@ -246,53 +273,110 @@ function CharacterDetailPage() {
         <motion.div variants={item}>
           <GlassCard>
             <h3 className="font-semibold text-sakura-600 mb-4 flex items-center gap-2 text-lg">
-              <span>📊</span> 实时状态
+              <span>{isDirectorView ? "📊" : "🌿"}</span>
+              {isDirectorView ? "实时状态" : "TA 的此刻状态"}
             </h3>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
-              <StatCard title="位置" value={state.location ?? "未知"} icon="📍" />
-              <StatCard title="情绪" value={state.mood ?? "calm"} icon="😊" color="twilight" />
-              <StatCard title="金钱" value={`¥${state.money}`} icon="💰" color="sky" />
-              <StatCard
-                title="当前行为"
-                value={String(
-                  state.current_action?.action_name ?? state.current_action?.action_id ?? "无",
-                )}
-                icon="🎯"
-                color="sakura"
-              />
-            </div>
-            <div className="space-y-4">
-              <div>
-                <div className="flex justify-between text-sm mb-1.5">
-                  <span className="text-twilight-400 flex items-center gap-1.5">
-                    <RotateCw className="w-3.5 h-3.5" /> 体力
-                  </span>
-                  <span className="text-sakura-600 font-medium">{state.stamina}/100</span>
+            {isDirectorView ? (
+              <>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+                  <StatCard title="位置" value={state.location ?? "未知"} icon="📍" />
+                  <StatCard title="情绪" value={state.mood ?? "calm"} icon="😊" color="twilight" />
+                  <StatCard title="金钱" value={`¥${state.money}`} icon="💰" color="sky" />
+                  <StatCard
+                    title="当前行为"
+                    value={String(
+                      state.current_action?.action_name ?? state.current_action?.action_id ?? "无",
+                    )}
+                    icon="🎯"
+                    color="sakura"
+                  />
                 </div>
-                <ProgressBar value={state.stamina} color="sakura" />
-              </div>
-              <div>
-                <div className="flex justify-between text-sm mb-1.5">
-                  <span className="text-twilight-400">🍽️ 饱腹度</span>
-                  <span className="text-sky-soft-500 font-medium">{state.satiety}/100</span>
+                <div className="space-y-4">
+                  <div>
+                    <div className="flex justify-between text-sm mb-1.5">
+                      <span className="text-twilight-400 flex items-center gap-1.5">
+                        <RotateCw className="w-3.5 h-3.5" /> 体力
+                      </span>
+                      <span className="text-sakura-600 font-medium">{state.stamina}/100</span>
+                    </div>
+                    <ProgressBar value={state.stamina} color="sakura" />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-sm mb-1.5">
+                      <span className="text-twilight-400">🍽️ 饱腹度</span>
+                      <span className="text-sky-soft-500 font-medium">{state.satiety}/100</span>
+                    </div>
+                    <ProgressBar value={state.satiety} color="sky" />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-sm mb-1.5">
+                      <span className="text-twilight-400">💬 社交能量</span>
+                      <span className="text-twilight-500 font-medium">
+                        {state.social_energy}/100
+                      </span>
+                    </div>
+                    <ProgressBar value={state.social_energy} color="twilight" />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-sm mb-1.5">
+                      <span className="text-twilight-400">📱 手机电量</span>
+                      <span className="text-sakura-600 font-medium">{state.phone_battery}%</span>
+                    </div>
+                    <ProgressBar value={state.phone_battery} color="sakura" />
+                  </div>
                 </div>
-                <ProgressBar value={state.satiety} color="sky" />
-              </div>
-              <div>
-                <div className="flex justify-between text-sm mb-1.5">
-                  <span className="text-twilight-400">💬 社交能量</span>
-                  <span className="text-twilight-500 font-medium">{state.social_energy}/100</span>
+              </>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 md:grid-cols-3 gap-3 mb-4">
+                  <StatCard title="所在去处" value={state.location ?? "小镇某处"} icon="📍" />
+                  <StatCard
+                    title="此刻心情"
+                    value={describeMood(state.mood)}
+                    icon={MOOD_EMOJI[state.mood ?? ""] ?? "😌"}
+                    color="twilight"
+                  />
+                  <StatCard
+                    title="正在做的事"
+                    value={String(
+                      state.current_action?.action_name ??
+                        state.current_action?.action_id ??
+                        "自在小憩",
+                    )}
+                    icon="🎯"
+                    color="sakura"
+                  />
                 </div>
-                <ProgressBar value={state.social_energy} color="twilight" />
-              </div>
-              <div>
-                <div className="flex justify-between text-sm mb-1.5">
-                  <span className="text-twilight-400">📱 手机电量</span>
-                  <span className="text-sakura-600 font-medium">{state.phone_battery}%</span>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 text-xs">
+                  <div className="rounded-xl bg-white/55 border border-white/60 px-3 py-2.5">
+                    <div className="text-twilight-400 mb-1 flex items-center gap-1">
+                      <RotateCw className="w-3 h-3" /> 精神状态
+                    </div>
+                    <div className="font-semibold text-sakura-600">
+                      {describeStamina(state.stamina).label}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-white/55 border border-white/60 px-3 py-2.5">
+                    <div className="text-twilight-400 mb-1">🍽️ 胃口感受</div>
+                    <div className="font-semibold text-sky-soft-600">
+                      {describeSatiety(state.satiety).label}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-white/55 border border-white/60 px-3 py-2.5">
+                    <div className="text-twilight-400 mb-1">💬 社交意愿</div>
+                    <div className="font-semibold text-twilight-600">
+                      {describeSocialEnergy(state.social_energy).label}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-white/55 border border-white/60 px-3 py-2.5">
+                    <div className="text-twilight-400 mb-1">📱 手机状态</div>
+                    <div className="font-semibold text-sakura-600">
+                      {describePhoneBattery(state.phone_battery).label}
+                    </div>
+                  </div>
                 </div>
-                <ProgressBar value={state.phone_battery} color="sakura" />
-              </div>
-            </div>
+              </>
+            )}
           </GlassCard>
         </motion.div>
       )}
@@ -308,7 +392,9 @@ function CharacterDetailPage() {
               </span>
             </h3>
             <p className="text-xs text-twilight-400 mb-3">
-              他们可能在下一个 Tick 互相发起对话，关系强度会随交流增加
+              {isDirectorView
+                ? "他们可能在下一个 Tick 互相发起对话，关系强度会随交流增加"
+                : "同在一个场景里的街坊，随时可能会自然聊上几句"}
             </p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {nearbyData.data.map((n) => (
@@ -325,7 +411,9 @@ function CharacterDetailPage() {
                       {n.name}
                     </Link>
                     <span className="text-xs px-2 py-0.5 rounded-full bg-sakura-50/60 border border-sakura-200/50 text-sakura-600">
-                      {n.relationship_type}
+                      {isDirectorView
+                        ? n.relationship_type
+                        : describeRelationCloseness(n.relationship_type, n.strength)}
                     </span>
                   </div>
                   <div className="text-xs text-twilight-400 mb-2 line-clamp-1">
@@ -335,15 +423,19 @@ function CharacterDetailPage() {
                     {n.current_action_name && (
                       <span className="text-twilight-500">正在：{n.current_action_name}</span>
                     )}
-                    {n.mood && <span>· 情绪：{n.mood}</span>}
+                    {n.mood && (
+                      <span>· 情绪：{isDirectorView ? n.mood : describeMood(n.mood)}</span>
+                    )}
                   </div>
-                  <div className="mt-2">
-                    <div className="flex justify-between text-xs mb-1">
-                      <span className="text-twilight-400">关系强度</span>
-                      <span className="text-sakura-600 font-medium">{n.strength}/100</span>
+                  {isDirectorView && (
+                    <div className="mt-2">
+                      <div className="flex justify-between text-xs mb-1">
+                        <span className="text-twilight-400">关系强度</span>
+                        <span className="text-sakura-600 font-medium">{n.strength}/100</span>
+                      </div>
+                      <ProgressBar value={n.strength ?? 0} color="sakura" />
                     </div>
-                    <ProgressBar value={n.strength ?? 0} color="sakura" />
-                  </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -451,13 +543,24 @@ function CharacterDetailPage() {
               placeholder="输入消息..."
               className="flex-1 text-sm"
             />
-            <AnimeButton
-              onClick={handleSend}
-              disabled={wsPending || sendMessage.isPending || !input.trim()}
-              className="px-4"
-            >
-              <Send className="w-4 h-4" />
-            </AnimeButton>
+            {wsPending || chat.streamingContent !== null ? (
+              <AnimeButton
+                onClick={handleCancelGeneration}
+                variant="danger"
+                className="px-3.5 text-xs shrink-0 flex items-center gap-1"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                停止生成
+              </AnimeButton>
+            ) : (
+              <AnimeButton
+                onClick={handleSend}
+                disabled={wsPending || sendMessage.isPending || !input.trim()}
+                className="px-4"
+              >
+                <Send className="w-4 h-4" />
+              </AnimeButton>
+            )}
           </div>
         </GlassCard>
       </motion.div>

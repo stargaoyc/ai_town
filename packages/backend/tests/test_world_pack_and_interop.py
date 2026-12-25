@@ -249,17 +249,32 @@ class TestTTSAdapterAndInterop:
         monkeypatch.setattr(settings, "tts_provider", "none")
         monkeypatch.setattr(settings, "a2a_enabled", True)
 
-        town_card = await interop_mod.get_town_agent_card(_make_request("/.well-known/agent.json"))
-        assert town_card["schemaVersion"] == "0.2.0"
+        from fastapi import Response as FastAPIResponse
+
+        resp_card = FastAPIResponse()
+        town_card = await interop_mod.get_town_agent_card(_make_request("/.well-known/agent-card.json"), resp_card)
+        assert town_card["protocolVersion"] == "1.0.0"
+        assert town_card["schemaVersion"] == "1.0.0"
+        assert resp_card.headers["A2A-Version"] == "1.0"
+        assert resp_card.headers["X-A2A-Protocol-Version"] == "1.0.0"
+        route_paths = {getattr(r, "path", "") for r in interop_mod.router.routes}
+        assert "/.well-known/agent-card.json" in route_paths
+        assert "/.well-known/agent.json" in route_paths
         assert town_card["capabilities"]["streaming"] is True
+        assert town_card["capabilities"]["extendedAgentCard"] is True
+        assert len(town_card["supportedInterfaces"]) == 2
+        assert "bearerAuth" in town_card["securitySchemes"]
         assert town_card["extensions"]["activeCharacters"] == 1
+        assert town_card["extensions"]["observability"]["w3cTraceContext"] is True
         assert town_card["skills"][0]["name"] == "小艾"
 
         char_card = await interop_mod.get_character_agent_card(
             str(char_id), _make_request(f"/api/v1/characters/{char_id}/agent-card")
         )
+        assert char_card["protocolVersion"] == "1.0.0"
         assert char_card["name"] == "小艾"
         assert char_card["extensions"]["voicePreset"] == "shimmer"
+        assert char_card["extensions"]["observability"]["otelGenAISemconv"] is True
 
         status = await interop_mod.get_voice_status()
         assert status["enabled"] is False
@@ -320,7 +335,7 @@ class TestBehaviorEvalHarness:
         report = module.run_behavior_eval()
         assert report.all_passed is True
         assert report.overall_score_pct == 100.0
-        assert len(report.dimensions) == 5
+        assert len(report.dimensions) == 6
         md = module.render_markdown(report)
         assert "AI Town 行为一致性与长程认知评测报告" in md
         assert "PASS" in md

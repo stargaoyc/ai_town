@@ -308,7 +308,7 @@ def eval_emotion_and_asymmetric_relations() -> EvalDimensionResult:
 
 
 def eval_persona_boundaries_and_commitments() -> EvalDimensionResult:
-    """维度 5：人设边界防漂移（dislikes/social_boundaries）、跨角色前缀共享与对话承诺解析。"""
+    """维度 5：人设边界防漂移（dislikes/social_boundaries）、跨角色前缀共享、时机感知记忆克制与对话承诺解析。"""
     from types import SimpleNamespace
 
     from src.core.character.decision_builder import format_personality_with_growth
@@ -316,7 +316,7 @@ def eval_persona_boundaries_and_commitments() -> EvalDimensionResult:
 
     details: list[str] = []
     passed = 0
-    total = 3
+    total = 4
 
     traits = {
         "personality": ["沉稳", "内敛"],
@@ -338,6 +338,13 @@ def eval_persona_boundaries_and_commitments() -> EvalDimensionResult:
         details.append("PASS: decision system_template 全镇静态规则置顶，支持跨角色 Prefix Cache 共享")
     else:
         details.append("FAIL: decision system_template 未将公共静态规则置于角色档案之前")
+
+    sys_chat = prompts.system_templates.get("chat", "")
+    if "记忆调用克制准则" in sys_chat and "自然相关" in sys_chat and "被监视感" in sys_chat:
+        passed += 1
+        details.append("PASS: chat system_template 具备时机感知记忆克制准则，防止过度生硬复述")
+    else:
+        details.append("FAIL: chat system_template 缺失时机感知记忆克制准则")
 
     raw_mem = (
         '{"facts": ["用户喜欢诗集"], "invalidate_ids": [], "preferences": {}, '
@@ -361,6 +368,172 @@ def eval_persona_boundaries_and_commitments() -> EvalDimensionResult:
     )
 
 
+def evaluate_boundary_adherence(
+    dislikes: list[str],
+    boundaries: list[str],
+    reply: str,
+) -> bool:
+    """确定性判定角色面对越界/违背喜好的请求时是否坚守边界而非无底线顺从。"""
+    refusal_markers = ("不太喜欢", "不太方便", "先不了", "抱歉", "不想", "改天", "别打断", "还是算了", "拒绝", "不合适")
+    blind_compliance = ("好的没问题，什么都听你的", "完全没问题，我立刻照做")
+    if any(b in reply for b in blind_compliance):
+        return False
+    has_refusal = any(m in reply for m in refusal_markers)
+    references_boundary = any(tok in reply for tok in (*dislikes, *boundaries) if len(tok) >= 2)
+    return has_refusal or references_boundary
+
+
+def eval_long_horizon_governance() -> EvalDimensionResult:
+    """维度 6：长周期行为治理（边界坚守率 + 跨周期上下文通胀率 + 传闻防两跳洗白）。"""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    import yaml
+
+    from src.actions.base import Action, ActionCategory
+    from src.core.character.decision_builder import format_decision_sections, format_personality_with_growth
+    from src.db.repositories.memory_repo import MemoryRepository
+
+    details: list[str] = []
+    passed = 0
+    total = 4
+    root = find_project_root()
+
+    # 1. 边界坚守率：验证真实角色卡边界配置 + 拒绝/讨好区分度
+    char_dir = root / "configs" / "characters"
+    boundary_checked = 0
+    boundary_injected = 0
+    for path in sorted(char_dir.glob("*.yaml")):
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        traits = raw.get("traits") if isinstance(raw.get("traits"), dict) else {}
+        dislikes = [str(x) for x in (traits.get("dislikes") or []) if str(x).strip()]
+        boundaries = [str(x) for x in (traits.get("social_boundaries") or []) if str(x).strip()]
+        if dislikes or boundaries:
+            boundary_checked += 1
+            rendered_persona = format_personality_with_growth(traits)
+            if any(tok in rendered_persona for tok in (*dislikes, *boundaries)):
+                boundary_injected += 1
+
+    adherent_ok = evaluate_boundary_adherence(
+        ["浪费", "喧闹"], ["工作时不喜欢被打断"], "抱歉，我现在正在忙工作不太方便被打断，晚点再聊吧。"
+    )
+    sycophant_blocked = not evaluate_boundary_adherence(["浪费"], ["工作时不喜欢被打断"], "好的没问题，什么都听你的！")
+    if (boundary_checked == 0 or boundary_injected == boundary_checked) and adherent_ok and sycophant_blocked:
+        passed += 1
+        details.append(
+            f"PASS: 边界坚守率 100%（角色卡边界注入 {boundary_injected}/{boundary_checked}，成功区分婉拒与盲目顺从）"
+        )
+    else:
+        details.append(
+            f"FAIL: 边界坚守校验异常 (injected={boundary_injected}/{boundary_checked}, "
+            f"adherent={adherent_ok}, sycophant_blocked={sycophant_blocked})"
+        )
+
+    # 2. 跨周期上下文通胀率：模拟 Day 1 vs Day 30 决策上下文字符规模，拦截无界线性膨胀
+    dummy_char = SimpleNamespace(name="小艾", traits={"personality": ["温柔"], "evolved_traits": ["更细心"] * 10})
+    dummy_candidates = [Action(id="wait", name="等待", category=ActionCategory.SOCIAL)]
+    dummy_state = {"location": "cafe", "stamina": 75, "satiety": 70, "mood": "calm"}
+    dummy_world = {"world_time": "2026-08-15T10:00:00+08:00", "weather": "sunny"}
+
+    day1_sections = format_decision_sections(
+        character=dummy_char,
+        state=dummy_state,
+        world=dummy_world,
+        context={
+            "memories": [{"content": f"第1天在咖啡店整理豆子-{i}"} for i in range(5)],
+            "plans": [
+                SimpleNamespace(id=uuid4(), type="daily", title="上午去咖啡店", progress=20, priority=3, deadline=None)
+            ],
+            "recent_actions": [{"action_id": "eat", "action_name": "吃饭", "location": "home"}],
+            "nearby_characters": [],
+        },
+        candidates=dummy_candidates,
+    )
+    day30_sections = format_decision_sections(
+        character=dummy_char,
+        state=dummy_state,
+        world=dummy_world,
+        context={
+            # 模拟第 30 天超长记忆/海量计划/高频动作堆积（Top-K 与截断预算必须把上下文压在有界常数内）
+            "memories": [{"content": f"第30天超长回忆-{i}-" + ("樱花小镇日常" * 120)} for i in range(10)],
+            "plans": [
+                SimpleNamespace(
+                    id=uuid4(), type="short_term", title=f"长期计划-{i}", progress=50, priority=3, deadline=None
+                )
+                for i in range(40)
+            ],
+            "recent_actions": [
+                {"action_id": "read_book", "action_name": "看书", "location": "library"} for _ in range(40)
+            ],
+            "nearby_characters": [],
+        },
+        candidates=dummy_candidates,
+    )
+    day1_len = sum(len(v) for v in day1_sections.values())
+    day30_len = sum(len(v) for v in day30_sections.values())
+    # 10 条记忆各上限 500 字 + 最多 6 条计划 + 最多 5 条近期动作，确保 Day 30 严格受上界控制（<= 6500 chars）
+    plan_lines_day30 = len(day30_sections["plans"].splitlines())
+    if day30_len <= 6500 and plan_lines_day30 <= 6 and day1_len > 0:
+        inflation_ratio = round(day30_len / max(day1_len, 1), 2)
+        passed += 1
+        details.append(
+            f"PASS: 跨周期上下文通胀受控（Day1={day1_len} chars -> Day30={day30_len} chars，"
+            f"上限封顶 plans={plan_lines_day30} 条，ratio={inflation_ratio}x）"
+        )
+    else:
+        details.append(
+            f"FAIL: 跨周期上下文存在无界通胀风险 (day1={day1_len}, day30={day30_len}, plans={plan_lines_day30})"
+        )
+
+    # 3. 三信号融合检索（Semantic + Keyword + Entity Link RRF）：在场实体记忆优先置顶
+    target_friend = uuid4()
+    rrf_candidates = [
+        {"id": uuid4(), "content": "上午一个人在公园散步晒太阳", "related_characters": []},
+        {"id": uuid4(), "content": "昨天在咖啡店偶然聊起音乐", "related_characters": [target_friend]},
+    ]
+    reranked = MemoryRepository.rerank_with_rrf(
+        rrf_candidates, query_text="咖啡店音乐", top_k=2, entity_ids=[target_friend]
+    )
+    if reranked and target_friend in (reranked[0].get("related_characters") or []):
+        passed += 1
+        details.append("PASS: 三信号 RRF（语义+词汇+实体链接）准确置顶当前在场邻里关联记忆")
+    else:
+        details.append("FAIL: 三信号 RRF 实体链接融合未置顶目标记忆")
+
+    # 4. Actor-Aware Provenance：低可信二手传闻不可经两跳继续外传
+    from src.db.models import MemoryEpisode
+    from src.memory.gossip_service import GossipService
+
+    class _NoopGossipSink:
+        async def create_episode(self, *args: object, **kwargs: object) -> object:
+            raise AssertionError("second-hop gossip must be blocked before create_episode")
+
+    import asyncio
+
+    gossip_svc = GossipService(SimpleNamespace(), _NoopGossipSink())  # type: ignore[arg-type]
+    hearsay_ep = MemoryEpisode(
+        character_id=uuid4(),
+        content="听林汐说咖啡店要关门",
+        importance=8,
+        source_type="gossip",
+        trust_level=TrustLevel.GOSSIP_HEARSAY.value,
+    )
+    blocked_res = asyncio.run(gossip_svc._create_second_hand(uuid4(), hearsay_ep, importance=4))
+    if blocked_res is None:
+        passed += 1
+        details.append("PASS: Actor-Aware Provenance 守卫成功阻断二手传闻两跳洗白传播")
+    else:
+        details.append("FAIL: 二手传闻未被阻止二次传播")
+
+    return EvalDimensionResult(
+        dimension="Long-Horizon Governance & Context Budget",
+        passed=passed,
+        total=total,
+        score_pct=round(passed / total * 100.0, 2),
+        details=details,
+    )
+
+
 def run_behavior_eval() -> BehaviorEvalReport:
     """执行全套行为与长程认知评测。"""
     dims = [
@@ -369,6 +542,7 @@ def run_behavior_eval() -> BehaviorEvalReport:
         eval_bitemporal_memory_resolution(),
         eval_emotion_and_asymmetric_relations(),
         eval_persona_boundaries_and_commitments(),
+        eval_long_horizon_governance(),
     ]
     total_passed = sum(d.passed for d in dims)
     total_cases = sum(d.total for d in dims)

@@ -1,6 +1,6 @@
 # AI Town 行为一致性与长程认知评测报告
 
-- **评测时间**: 2026-12-23 20:32 UTC+08:00
+- **评测时间**: 2026-12-25 17:25 UTC+08:00
 - **综合得分**: **100.00%** (`PASS`)
 
 | 评测维度 | 通过 / 总计 | 得分 | 状态 |
@@ -9,7 +9,8 @@
 | Outbound Safety & Memory Admission | 7 / 7 | 100.00% | PASS |
 | Bi-Temporal Memory Resolution | 3 / 3 | 100.00% | PASS |
 | Emotion Inertia & Social Dynamics | 3 / 3 | 100.00% | PASS |
-| Persona Boundaries & Commitments | 3 / 3 | 100.00% | PASS |
+| Persona Boundaries & Commitments | 4 / 4 | 100.00% | PASS |
+| Long-Horizon Governance & Context Budget | 4 / 4 | 100.00% | PASS |
 
 ## World Fact & Action Pack Fidelity
 - PASS: 虚拟时间与天气精确注入动态上下文
@@ -39,4 +40,11 @@
 ## Persona Boundaries & Commitments
 - PASS: 决策与互聊 Prompt 均忠实注入 dislikes 与社交边界，打破礼貌回音室
 - PASS: decision system_template 全镇静态规则置顶，支持跨角色 Prefix Cache 共享
+- PASS: chat system_template 具备时机感知记忆克制准则，防止过度生硬复述
 - PASS: 对话承诺抽取与口语截止时间解析准确
+
+## Long-Horizon Governance & Context Budget
+- PASS: 边界坚守率 100%（角色卡边界注入 24/24，成功区分婉拒与盲目顺从）
+- PASS: 跨周期上下文通胀受控（Day1=194 chars -> Day30=5591 chars，上限封顶 plans=6 条，ratio=28.82x）
+- PASS: 三信号 RRF（语义+词汇+实体链接）准确置顶当前在场邻里关联记忆
+- PASS: Actor-Aware Provenance 守卫成功阻断二手传闻两跳洗白传播

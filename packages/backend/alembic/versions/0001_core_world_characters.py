@@ -248,7 +248,7 @@ def upgrade() -> None:
                             partition_name, start_date, end_date
                         );
                     EXCEPTION
-                        WHEN undefined_table OR duplicate_table THEN
+                        WHEN undefined_table OR duplicate_table OR check_violation THEN
                             NULL;
                     END;
                 END IF;
@@ -261,7 +261,7 @@ def upgrade() -> None:
                             partition_name, start_date, end_date
                         );
                     EXCEPTION
-                        WHEN undefined_table OR duplicate_table THEN
+                        WHEN undefined_table OR duplicate_table OR check_violation THEN
                             NULL;
                     END;
                 END IF;

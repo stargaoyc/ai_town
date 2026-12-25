@@ -33,6 +33,8 @@ _TRUST_RANK: dict[str, int] = {
 }
 
 PROCEDURAL_HABIT_PREDICATE = "生活习惯"
+# 程序性记忆治理上限：每角色最多保留最新 N 条活跃「习得习惯」，防止长期运行自我强化膨胀并挤占语义事实窗口
+MAX_ACTIVE_PROCEDURAL_HABITS = 5
 
 
 class CharacterFactService:
@@ -120,7 +122,44 @@ class CharacterFactService:
                 superseded_count=len(stale_ids),
             )
 
+        if clean_pred == PROCEDURAL_HABIT_PREDICATE:
+            await self._prune_excess_procedural_habits(character_id, now=now)
+
         return new_fact
+
+    async def _prune_excess_procedural_habits(
+        self,
+        character_id: UUID,
+        *,
+        now: datetime,
+        max_active: int = MAX_ACTIVE_PROCEDURAL_HABITS,
+    ) -> int:
+        """淘汰超出容量上限的旧程序性习惯（双时态软失效，保留可审计历史）。"""
+        stmt = (
+            select(CharacterFact)
+            .where(
+                CharacterFact.character_id == character_id,
+                CharacterFact.predicate == PROCEDURAL_HABIT_PREDICATE,
+                CharacterFact.invalidated_at.is_(None),
+            )
+            .order_by(CharacterFact.valid_from.desc())
+        )
+        active_habits = list((await self.session.execute(stmt)).scalars())
+        if len(active_habits) <= max_active:
+            return 0
+        overflow_ids = [h.id for h in active_habits[max_active:] if getattr(h, "id", None) is not None]
+        if not overflow_ids:
+            return 0
+        await self.session.execute(
+            update(CharacterFact).where(CharacterFact.id.in_(overflow_ids)).values(invalidated_at=now)
+        )
+        logger.info(
+            "procedural_habits_pruned",
+            character_id=str(character_id),
+            pruned_count=len(overflow_ids),
+            max_active=max_active,
+        )
+        return len(overflow_ids)
 
     async def list_active_facts(
         self,
@@ -156,14 +195,24 @@ class CharacterFactService:
         """SQL-native 轻量 GraphRAG：融合双时态有效事实、归属标注、程序性习惯与 2-hop 共同熟人桥梁。"""
         lines: list[str] = []
 
-        # 1. 优先命中当前在场对象/关注主语的有效事实，不足再用近期全局有效事实补齐
-        facts = await self.list_active_facts(character_id, subjects=focus_names, limit=limit)
-        if len(facts) < limit and focus_names:
+        # 1. 优先命中当前在场对象/关注主语的有效事实，不足再用近期全局有效事实补齐；
+        #    对程序性习惯实施槽位配额（最多占一半预算），防止连续多晚沉淀习惯挤空语义事实
+        facts = await self.list_active_facts(character_id, subjects=focus_names, limit=limit * 2)
+        if len(facts) < limit * 2 and focus_names:
             seen_ids = {f.id for f in facts}
-            more = await self.list_active_facts(character_id, limit=limit)
+            more = await self.list_active_facts(character_id, limit=limit * 2)
             facts.extend(f for f in more if f.id not in seen_ids)
 
-        selected_facts = facts[: max(limit - 2, 2)]
+        slot_budget = max(limit - 2, 2)
+        habit_cap = max(1, slot_budget // 2)
+        semantic_facts = [f for f in facts if f.predicate != PROCEDURAL_HABIT_PREDICATE]
+        habit_facts = [f for f in facts if f.predicate == PROCEDURAL_HABIT_PREDICATE]
+        picked_habits = habit_facts[:habit_cap]
+        picked_semantic = semantic_facts[: max(0, slot_budget - len(picked_habits))]
+        if len(picked_semantic) + len(picked_habits) < slot_budget:
+            remaining = slot_budget - len(picked_semantic) - len(picked_habits)
+            picked_habits.extend(habit_facts[len(picked_habits) : len(picked_habits) + remaining])
+        selected_facts = picked_semantic + picked_habits
         source_ids = {
             f.source_character_id
             for f in selected_facts

@@ -218,6 +218,35 @@ class SceneLoader:
         members = await self.redis.smembers(chars_key)
         return [str(m) for m in members]
 
+    async def get_all_scenes_runtime(self) -> dict[str, tuple[float, list[str]]]:
+        """批量读取全部场景的拥挤度与在场角色（单次 Redis pipeline：2N RTT → 1 RTT）。"""
+        scenes = list(self._scenes.values())
+        if not scenes:
+            return {}
+
+        if hasattr(self.redis, "pipeline"):
+            pipe = self.redis.pipeline(transaction=False)
+            for s in scenes:
+                pipe.hget(self.SCENE_STATE_KEY.format(scene_id=s.id), "current_count")
+                pipe.smembers(self.SCENE_CHARACTERS_KEY.format(scene_id=s.id))
+            raw_results = await pipe.execute()
+            out: dict[str, tuple[float, list[str]]] = {}
+            for idx, s in enumerate(scenes):
+                count_str = raw_results[idx * 2]
+                members = raw_results[idx * 2 + 1] or ()
+                count = int(count_str) if count_str is not None else 0
+                crowdedness = min(count / s.capacity, 1.0) if s.capacity > 0 else 0.0
+                out[s.id] = (crowdedness, [str(m) for m in members])
+            return out
+
+        # 兼容无 pipeline 的轻量测试替身
+        out = {}
+        for s in scenes:
+            crowdedness = await self.get_crowdedness(s.id)
+            present = await self.get_present_characters(s.id)
+            out[s.id] = (crowdedness, present)
+        return out
+
     async def record_movement(self, character_id: str, from_scene: str, to_scene: str) -> None:
         """移动记账单一入口：成员名单、current_count 与 VISITORS_KEY 按真实增减幂等同步并防负值。"""
         if from_scene == to_scene:

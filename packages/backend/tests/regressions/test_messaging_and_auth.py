@@ -827,3 +827,208 @@ class TestMessagingNotificationsAndEventBusRegressions:
         assert "reply_delta" in types
         assert "reply_cancelled" in types
         assert "reply" not in types
+
+    async def test_create_notification_does_not_drop_legacy_unindexed_unread_count(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.runtime as rt_mod
+
+        user_id = "legacy_user"
+        items_key = rt_mod.notification_items_key(user_id)
+        index_key = rt_mod.notification_index_key(user_id)
+
+        class _LegacyNotifRedis:
+            def __init__(self) -> None:
+                # 模拟老用户在 unread_ready 引入前已有 2 条历史未读通知（unread_ready 未置位）
+                self.hashes: dict[str, dict[str, str]] = {
+                    items_key: {
+                        "old-1": json.dumps({"id": "old-1", "read": False, "title": "旧未读1"}),
+                        "old-2": json.dumps({"id": "old-2", "read": False, "title": "旧未读2"}),
+                    }
+                }
+                self.zsets: dict[str, dict[str, float]] = {index_key: {"old-1": 1.0, "old-2": 2.0}}
+                self.sets: dict[str, set[str]] = {}
+                self.kv: dict[str, str] = {}
+
+            def pipeline(self, transaction: bool = False) -> Any:
+                del transaction
+                ops: list[tuple[str, tuple[Any, ...]]] = []
+                parent = self
+
+                class _P:
+                    def hset(self, *a: Any) -> None:
+                        ops.append(("hset", a))
+
+                    def zadd(self, *a: Any) -> None:
+                        ops.append(("zadd", a))
+
+                    def sadd(self, *a: Any) -> None:
+                        ops.append(("sadd", a))
+
+                    def set(self, *a: Any) -> None:
+                        ops.append(("set", a))
+
+                    def exists(self, *a: Any) -> None:
+                        ops.append(("exists", a))
+
+                    def scard(self, *a: Any) -> None:
+                        ops.append(("scard", a))
+
+                    def delete(self, *a: Any) -> None:
+                        ops.append(("delete", a))
+
+                    async def execute(self) -> list[Any]:
+                        out: list[Any] = []
+                        for name, args in ops:
+                            if name == "hset":
+                                parent.hashes.setdefault(args[0], {})[args[1]] = args[2]
+                                out.append(1)
+                            elif name == "zadd":
+                                parent.zsets.setdefault(args[0], {}).update(args[1])
+                                out.append(1)
+                            elif name == "sadd":
+                                parent.sets.setdefault(args[0], set()).update(args[1:])
+                                out.append(len(args) - 1)
+                            elif name == "set":
+                                parent.kv[args[0]] = args[1]
+                                out.append(True)
+                            elif name == "exists":
+                                out.append(1 if args[0] in parent.kv else 0)
+                            elif name == "scard":
+                                out.append(len(parent.sets.get(args[0], set())))
+                            elif name == "delete":
+                                for k in args:
+                                    parent.sets.pop(k, None)
+                                out.append(1)
+                        return out
+
+                return _P()
+
+            async def zcard(self, key: str) -> int:
+                return len(self.zsets.get(key, {}))
+
+            async def exists(self, key: str) -> int:
+                return 1 if key in self.kv else 0
+
+            async def scard(self, key: str) -> int:
+                return len(self.sets.get(key, set()))
+
+            async def zrevrange(self, key: str, start: int, end: int) -> list[str]:
+                ordered = [k for k, _ in sorted(self.zsets.get(key, {}).items(), key=lambda kv: -kv[1])]
+                return ordered[start : end + 1]
+
+            async def hmget(self, key: str, fields: list[str]) -> list[str | None]:
+                bucket = self.hashes.get(key, {})
+                return [bucket.get(f) for f in fields]
+
+            async def sadd(self, key: str, *vals: str) -> int:
+                self.sets.setdefault(key, set()).update(vals)
+                return len(vals)
+
+            async def set(self, key: str, val: str) -> bool:
+                self.kv[key] = val
+                return True
+
+        redis = _LegacyNotifRedis()
+        monkeypatch.setattr(rt_mod, "get_redis", lambda: redis)
+
+        await rt_mod.create_notification(user_id, "share", "新通知", "内容")
+        # 新增通知不得提前置位 unread_ready，首次查询须完整回填旧的 2 条 + 新的 1 条 = 3
+        assert rt_mod.notification_unread_ready_key(user_id) not in redis.kv
+        assert await rt_mod.count_unread_notifications(redis, user_id) == 3
+        assert rt_mod.notification_unread_ready_key(user_id) in redis.kv
+
+    async def test_failed_reply_skips_person_memory_extraction_and_cues_strip_tags(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.messaging.service import DEFAULT_ERROR_REPLY, MessageService
+
+        cues = MessageService._extract_memory_cues(
+            {"person_memory": "- <user_fact>用户周末喜欢去海边拍胶片</user_fact>"},
+            "听说你周末也常去海边拍胶片，今天的光线特别好！",
+        )
+        assert len(cues) == 1
+        assert "<user_fact>" not in cues[0] and "</user_fact>" not in cues[0]
+
+        pm_calls: list[Any] = []
+
+        class _FakeSession:
+            async def commit(self) -> None:
+                pass
+
+        svc = MessageService(
+            session=cast(Any, _FakeSession()),
+            llm=cast(Any, object()),
+            prompts=PromptTemplates(),
+            redis=None,
+        )
+        conv = SimpleNamespace(id=UUID("01964000-0000-7000-8000-000000000910"), user_id="resident", context=None)
+        char = SimpleNamespace(id=CHAR_ID, name="小艾", traits={"personality": ["温柔"]}, backstory="咖啡店员")
+        state = SimpleNamespace(location="cafe", stamina=80, mood="calm")
+        svc.conversation_repo = cast(
+            Any,
+            SimpleNamespace(
+                get_or_create=lambda **_k: async_val(conv),
+                touch_last_message=lambda *_a, **_k: async_val(None),
+            ),
+        )
+        svc.message_repo = cast(
+            Any,
+            SimpleNamespace(
+                add=lambda **kwargs: async_val(SimpleNamespace(id=UUID(int=911), **kwargs)),
+                list_recent=lambda **_k: async_val([]),
+                list_by_conversation=lambda **_k: async_val([]),
+            ),
+        )
+        svc.character_repo = cast(Any, SimpleNamespace(get_character_with_state=lambda _cid: async_val((char, state))))
+        monkeypatch.setattr(svc, "_build_context", lambda **_k: async_val({}))
+        monkeypatch.setattr(svc, "_generate_reply", lambda **_k: async_val((DEFAULT_ERROR_REPLY, 0, 0.0, "timeout")))
+        monkeypatch.setattr(
+            "src.memory.person_memory_service.schedule_debounced_person_memory_update",
+            lambda **kwargs: pm_calls.append(kwargs),
+        )
+
+        res = await svc.handle_user_message(CHAR_ID, "resident", "web", "今天在忙什么？")
+        assert res["error"] == "timeout"
+        assert pm_calls == []
+
+    async def test_health_isolates_malformed_tick_id_and_alert_webhook_accepts_lowercase_bearer(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.api.system as sys_mod
+
+        class _DirtyTickRedis:
+            async def ping(self) -> bool:
+                return True
+
+            async def hgetall(self, key: str) -> dict[str, str]:
+                del key
+                return {"tick_id": "not-an-int", "world_time": "2026-12-25T09:00:00+08:00", "weather": "sunny"}
+
+        monkeypatch.setattr(sys_mod, "get_redis", lambda: _DirtyTickRedis())
+        monkeypatch.setattr(sys_mod, "get_llm", lambda: object())
+        monkeypatch.setattr(sys_mod, "get_registry", lambda: object())
+        monkeypatch.setattr(sys_mod, "get_world_engine", lambda: SimpleNamespace(tick_id=0))
+        monkeypatch.setattr(sys_mod, "get_character_engine", lambda: object())
+
+        out = await sys_mod.health()
+        assert out.redis == "connected"
+        assert out.status == "ok"
+
+        monkeypatch.setattr(settings, "alert_webhook_token", "alert-secret-123", raising=False)
+
+        async def _body_receive() -> dict[str, Any]:
+            return {"type": "http.request", "body": b'{"alerts": []}', "more_body": False}
+
+        req = Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/api/v1/system/alerts/webhook",
+                "headers": [(b"authorization", b"bearer alert-secret-123")],
+                "query_string": b"",
+            },
+            receive=_body_receive,
+        )
+        resp = await sys_mod.receive_alerts(req)
+        assert resp.status_code == 204

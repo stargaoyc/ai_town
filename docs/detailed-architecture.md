@@ -204,7 +204,7 @@ aitown/
 ### 3.1 扩展与基础设施
 
 ```sql
--- 必须的扩展（在 0001_init.py 中创建）
+-- 必须的扩展（在 0001_core_world_characters.py 中创建）
 CREATE EXTENSION IF NOT EXISTS vector;       -- pgvector
 
 -- UUID v7 由 PG 18 内建 uuidv7() 函数生成，无需第三方扩展
@@ -215,20 +215,15 @@ CREATE EXTENSION IF NOT EXISTS vector;       -- pgvector
 - UUID v7（时间有序）保证新数据顺序写入索引末尾，减少页分裂
 - 所有表主键统一使用 `UUID DEFAULT uuidv7()`
 
-### 3.2 迁移版本演进（0001 ~ 0008）
+### 3.2 迁移版本演进（3 文件域级迁移链）
+
+> 原开发期 0001–0028 增量迁移已收敛为 3 个领域迁移文件（与 `alembic/versions/` 单一真相源严格一致）。
 
 | 版本 | 文件 | 核心变更 |
 |------|------|----------|
-| 0001 | `0001_init.py` | 初始化所有核心表 + 扩展 + 分区 |
-| 0002 | `0002_optimize.py` | memory_episodes 重建为 HASH 16 分区 + HNSW + 复合外键 + fillfactor 调优 |
-| 0003 | `0003_messages.py` | 新增 conversations / messages 表 + fail_count 字段 |
-| 0004 | `0004_phase3_refinements.py` | conversations 唯一键扩展 + CHECK 约束 + next_retry_at 指数退避 |
-| 0005 | `0005_embedding_dim_2048.py` | **embedding `vector(1536)` → `halfvec(2048)`** + HNSW 重建 |
-| 0006 | `0006_world_event_key.py` | world_events 新增 `event_key` 字段 + UNIQUE 约束调整 |
-| 0007 | `0007_character_state_history.py` | 新增 `character_state_history` 表（按月分区） |
-| 0008 | `0008_add_character_diaries.py` | 新增 `character_diaries` + `person_memories` 表 |
-
-> **Upgrade-Only 原则**：所有 `downgrade()` 函数仅 `raise RuntimeError("Downgrade not supported. Follow upgrade-only principle.")`，禁止回滚。
+| 0001 | `0001_core_world_characters.py` | `pgvector` 扩展、`update_updated_at()`、核心表（`characters` / `character_states` / `character_state_history` 与 `action_records` 按月分区含 `DEFAULT` 兜底 / `world_events` / `world_snapshots` / `outbox_events`）与 `pre_create_partitions()` |
+| 0002 | `0002_memory_and_cognition.py` | `memory_episodes`（16 HASH 分区 + `halfvec(EMBEDDING_DIM)` HNSW + FTS GIN + 热点 `access_count`）、`reflections` / `reflection_sources`、`character_diaries`、`plans`（含 `plan_date` / `source_user_id`）、双时态 `character_facts` |
+| 0003 | `0003_social_and_messaging.py` | `relations`、`conversations`、`messages`、`person_memories`、双时态 `person_memory_entries`（含 HNSW 索引与 `superseded_by`） |
 
 ### 3.3 核心表 DDL 详解
 
@@ -3357,42 +3352,22 @@ async def load_runtime_config(redis: Redis) -> RuntimeConfig:
 ### C.1 迁移链
 
 ```text
-0001_init.py
+0001_core_world_characters.py
     │
     ▼
-0002_optimize.py
+0002_memory_and_cognition.py
     │
     ▼
-0003_messages.py
-    │
-    ▼
-0004_phase3_refinements.py
-    │
-    ▼
-0005_embedding_dim_2048.py
-    │
-    ▼
-0006_world_event_key.py
-    │
-    ▼
-0007_character_state_history.py
-    │
-    ▼
-0008_add_character_diaries.py (add_char_diaries)
+0003_social_and_messaging.py
 ```
 
 ### C.2 各迁移核心变更
 
 | 版本 | 核心变更 | 关键约束 |
 |------|----------|----------|
-| 0001 | 初始化所有核心表 + 扩展 + 分区 | - |
-| 0002 | memory_episodes 重建为 HASH 16 分区 + HNSW + 复合外键 + fillfactor 调优 | 删除 DEFAULT 分区 |
-| 0003 | 新增 conversations / messages 表 + fail_count 字段 | - |
-| 0004 | conversations 唯一键扩展 + CHECK 约束 + next_retry_at | - |
-| 0005 | embedding `vector(1536)` → `halfvec(2048)` + HNSW 重建 | 类型变更需重建索引 |
-| 0006 | world_events 新增 `event_key` + UNIQUE 约束调整 | 幂等保证 |
-| 0007 | 新增 `character_state_history` 表（按月分区） | 更新 pre_create_partitions |
-| 0008 | 新增 `character_diaries` + `person_memories` 表 | - |
+| `0001_core_world_characters` | `pgvector` 扩展、`update_updated_at()`、`characters` / `character_states` / `character_state_history`（按月 RANGE + DEFAULT） / `action_records`（按月 RANGE + DEFAULT） / `world_events` / `world_snapshots` / `outbox_events` 与 `pre_create_partitions()` | 建库预建未来 6 个月分区；`DEFAULT` 分区超期散行由 `drop_old_partitions()` 回收 |
+| `0002_memory_and_cognition` | `memory_episodes`（16 HASH 分区 + `halfvec(EMBEDDING_DIM)` HNSW + FTS GIN）/ `reflections` / `reflection_sources` / `character_diaries` / `plans` / 双时态 `character_facts` | 向量维度由 `EMBEDDING_DIM` 驱动并支持 `sync_embedding_dim()` 自动对齐 |
+| `0003_social_and_messaging` | `relations` / `conversations` / `messages` / `person_memories` / 双时态 `person_memory_entries`（含 HNSW 索引） | 跨平台约束 `platform IN ('web', 'qq', 'lark', 'internal')` |
 
 ### C.3 迁移原则
 

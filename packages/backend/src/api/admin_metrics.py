@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections import defaultdict, deque
+from collections import defaultdict
 from typing import Any
 
 from prometheus_client import REGISTRY
@@ -34,9 +34,28 @@ async def read_recent_log_entries(lines: int, level: str | None = None) -> dict[
     if not log_file.exists():
         return {"data": [], "total": 0, "source": str(log_file)}
 
-    def _read_tail_lines(path: str, max_lines: int) -> list[str]:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            return list(deque(f, maxlen=max_lines))
+    def _read_tail_lines(path: str, max_lines: int, chunk_size: int = 65536) -> list[str]:
+        """从文件尾部按块反向 seek 读取最后 max_lines 行，复杂度 O(tail) 与总日志体积无关。"""
+        if max_lines <= 0:
+            return []
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            file_size = f.tell()
+            if file_size == 0:
+                return []
+            pos = file_size
+            chunks: list[bytes] = []
+            newline_count = 0
+            while pos > 0 and newline_count <= max_lines:
+                read_len = min(chunk_size, pos)
+                pos -= read_len
+                f.seek(pos)
+                data = f.read(read_len)
+                chunks.append(data)
+                newline_count += data.count(b"\n")
+            raw = b"".join(reversed(chunks))
+            lines_bytes = raw.splitlines()
+            return [line.decode("utf-8", errors="replace") for line in lines_bytes[-max_lines:]]
 
     scan_window = min(lines * 10, 5000) if level else lines
     recent_lines = await asyncio.to_thread(_read_tail_lines, str(log_file), scan_window)
@@ -71,6 +90,7 @@ def parse_prometheus_snapshot() -> dict[str, Any]:
         "characters": {},
         "actions": {},
         "llm": {},
+        "memory": {},
         "messages": {},
         "database": {},
         "system": {},
@@ -141,6 +161,12 @@ def parse_prometheus_snapshot() -> dict[str, Any]:
                 cap = labels.get("capability", "chat")
                 result["llm"].setdefault("circuit_breakers", {})
                 result["llm"]["circuit_breakers"][cap] = int(value)
+            elif sname == "ai_town_memory_retrieve_cache_total":
+                outcome = labels.get("outcome", "unknown")
+                result["memory"].setdefault("retrieval_cache", {"hit_local": 0, "hit_redis": 0, "miss": 0})
+                result["memory"]["retrieval_cache"][outcome] = result["memory"]["retrieval_cache"].get(
+                    outcome, 0
+                ) + int(value)
             elif sname == "ai_town_message_processed_total":
                 platform = labels.get("platform", "unknown")
                 status = labels.get("status", "unknown")
@@ -153,6 +179,8 @@ def parse_prometheus_snapshot() -> dict[str, Any]:
                 result["system"]["active_characters"] = int(value)
             elif sname == "ai_town_redis_connected":
                 result["system"]["redis_connected"] = int(value)
+            elif sname == "ai_town_town_idle_mode":
+                result["system"]["idle_eco_mode"] = int(value)
             elif sname == "ai_town_http_request_total":
                 path = labels.get("path", "/")
                 status = labels.get("status", "unknown")
@@ -184,14 +212,20 @@ async def collect_emergence_snapshot(
     }
     act_entropy = compute_action_entropy(action_totals)
 
+    from src.runtime import get_scene_loader
+
     scene_counts: dict[str, int] = {}
+    scene_loader = get_scene_loader()
+    if scene_loader is not None:
+        # 必须以全部注册场景（含 0 人空场景）初始化，否则全员扎堆 1 个场景时 n=1 会误算基尼系数为 0.0
+        for sid in scene_loader.get_all_scenes():
+            scene_counts[sid] = 0
     if redis is not None:
         raw_vis = await redis.hgetall(SceneLoader.VISITORS_KEY)
-        scene_counts = {
-            (k.decode("utf-8") if isinstance(k, bytes) else str(k)): int(v)
-            for k, v in (raw_vis or {}).items()
-            if str(v).lstrip("-").isdigit()
-        }
+        for k, v in (raw_vis or {}).items():
+            if str(v).lstrip("-").isdigit():
+                sid = k.decode("utf-8") if isinstance(k, bytes) else str(k)
+                scene_counts[sid] = max(0, int(v))
     scene_gini = compute_scene_gini(scene_counts)
 
     async with db.session() as em_session:

@@ -135,10 +135,16 @@ class CharacterImporter:
         card = CharacterCard.model_validate(data)
         logger.info("character_card_validated_update", name=card.name)
 
-        # 合并 personality 到 traits
+        # 合并 personality 到 traits，并保留慢变量长期成长印记（evolved_traits）不被重导入角色卡清空
         traits = dict(card.traits)
         if card.personality:
             traits["personality"] = card.personality
+        if (
+            "evolved_traits" not in traits
+            and isinstance(existing.traits, dict)
+            and existing.traits.get("evolved_traits")
+        ):
+            traits["evolved_traits"] = list(existing.traits["evolved_traits"])
 
         # 更新 Character 基础字段
         existing.age = card.age

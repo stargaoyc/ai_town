@@ -32,6 +32,7 @@ from src.memory.person_memory_service import PersonMemoryService
 from src.memory.retrieval_service import (
     deserialize_retrieval_rows,
     get_local_retrieval_cache,
+    put_local_retrieval_cache,
     retrieval_cache_key,
     set_cached_retrieval_results,
 )
@@ -184,6 +185,7 @@ class PerceptionMixin:
         raw_active_ev: dict[Any, Any] = {}
         raw_bulletins: list[Any] = []
         cached_memories: list[dict[str, Any]] | None = None
+        prefetched_cache_outcome: str | None = None
         ret_cache_key = (
             retrieval_cache_key(character_id, query_vec, 10, query_text=query)
             if query_vec and settings.memory_retrieval_cache_ttl_seconds > 0
@@ -193,7 +195,7 @@ class PerceptionMixin:
         if ret_cache_key is not None:
             cached_memories = get_local_retrieval_cache(ret_cache_key)
             if cached_memories is not None:
-                MEMORY_RETRIEVE_CACHE_TOTAL.labels(outcome="hit_local").inc()
+                prefetched_cache_outcome = "hit_local"
             elif hasattr(self.redis, "get"):
                 need_redis_ret_cache = True
         try:
@@ -210,8 +212,9 @@ class PerceptionMixin:
                 raw_bulletins = pipe_res[1] or []
                 if need_redis_ret_cache and len(pipe_res) >= 3:
                     cached_memories = deserialize_retrieval_rows(pipe_res[2])
-                    if cached_memories is not None:
-                        MEMORY_RETRIEVE_CACHE_TOTAL.labels(outcome="hit_redis").inc()
+                    if cached_memories is not None and ret_cache_key is not None:
+                        put_local_retrieval_cache(ret_cache_key, cached_memories)
+                        prefetched_cache_outcome = "hit_redis"
             else:
                 if hasattr(self.redis, "hgetall"):
                     raw_active_ev = await self.redis.hgetall(EVENTS_KEY)
@@ -220,12 +223,14 @@ class PerceptionMixin:
                 if need_redis_ret_cache and ret_cache_key is not None:
                     cached_memories = deserialize_retrieval_rows(await self.redis.get(ret_cache_key))
                     if cached_memories is not None:
-                        MEMORY_RETRIEVE_CACHE_TOTAL.labels(outcome="hit_redis").inc()
+                        put_local_retrieval_cache(ret_cache_key, cached_memories)
+                        prefetched_cache_outcome = "hit_redis"
         except Exception:
             raw_active_ev = {}
             raw_bulletins = []
             if need_redis_ret_cache:
                 cached_memories = None
+                prefetched_cache_outcome = None
 
         # 事务外解析活跃事件并批量预取限量活动真实剩余库存（供决策 Prompt 注入稀缺性提示）
         parsed_active_events: list[tuple[str, dict[str, Any]]] = []
@@ -278,16 +283,85 @@ class PerceptionMixin:
         recent_actions: list[dict[str, Any]] = []
         current_location = state.get("location")
         cache_miss_fetched = False
+        nearby_entity_ids: list[UUID] = []
         async with db.session() as session:
-            if cached_memories is not None:
-                memories = cached_memories
+            # 优先加载关系与当前同场景邻里，使下方情景记忆检索可融合「在场实体链接」第 3 路 RRF 信号
+            try:
+                rels = await RelationRepository(session).get_relations(character_id)
+                relations_map = {str(r.target_id): r.strength for r in rels}
+                relation_types = {str(r.target_id): r.relationship_type for r in rels}
+            except Exception as e:
+                await session.rollback()
+                logger.warning(
+                    "relations_load_failed_continue",
+                    character_id=str(character_id),
+                    error=str(e),
+                )
+
+            if current_location:
+                try:
+                    others = await CharacterRepository(session).get_characters_by_location(
+                        location=current_location,
+                        exclude_id=character_id,
+                    )
+                    for other_char, other_state in others:
+                        oid = str(other_char.id)
+                        nearby_entity_ids.append(other_char.id)
+                        rel_type = relation_types.get(oid, "stranger")
+                        rel_strength = relations_map.get(oid, 0)
+
+                        personality = (other_char.traits or {}).get("personality", [])
+                        personality_text = "、".join(personality) if isinstance(personality, list) else str(personality)
+
+                        nearby_characters.append(
+                            {
+                                "id": oid,
+                                "name": other_char.name,
+                                "personality": personality_text,
+                                "mood": other_state.mood,
+                                "relationship_type": rel_type,
+                                "strength": rel_strength,
+                                "current_action": (other_state.current_action or {}).get("action_name")
+                                if other_state.current_action
+                                else None,
+                            }
+                        )
+                except Exception as e:
+                    await session.rollback()
+                    logger.warning(
+                        "nearby_characters_query_failed_continue",
+                        character_id=str(character_id),
+                        location=current_location,
+                        error=str(e),
+                    )
+
+            effective_cached = cached_memories
+            effective_cache_outcome = prefetched_cache_outcome
+            if nearby_entity_ids and query_vec and settings.memory_retrieval_cache_ttl_seconds > 0:
+                ent_cache_key = retrieval_cache_key(
+                    character_id, query_vec, 10, query_text=query, entity_ids=nearby_entity_ids
+                )
+                effective_cached = get_local_retrieval_cache(ent_cache_key)
+                effective_cache_outcome = "hit_local" if effective_cached is not None else None
+
+            if effective_cached is not None:
+                if effective_cache_outcome is not None:
+                    MEMORY_RETRIEVE_CACHE_TOTAL.labels(outcome=effective_cache_outcome).inc()
+                memories = effective_cached
             elif query_vec:
+                if ret_cache_key is not None:
+                    MEMORY_RETRIEVE_CACHE_TOTAL.labels(outcome="miss").inc()
                 try:
                     mem_repo = MemoryRepository(session)
                     retrieval_service = RetrievalService(self.llm, mem_repo)
                     try:
                         memories = await retrieval_service.search_with_vec(
-                            character_id, query_vec, top_k=10, query_text=query, use_cache=False
+                            character_id,
+                            query_vec,
+                            top_k=10,
+                            query_text=query,
+                            entity_ids=nearby_entity_ids or None,
+                            use_cache=False,
                         )
                     except TypeError:
                         memories = await retrieval_service.search_with_vec(
@@ -427,60 +501,12 @@ class PerceptionMixin:
                     error=str(e),
                 )
 
-            try:
-                rels = await RelationRepository(session).get_relations(character_id)
-                relations_map = {str(r.target_id): r.strength for r in rels}
-                relation_types = {str(r.target_id): r.relationship_type for r in rels}
-            except Exception as e:
-                await session.rollback()
-                logger.warning(
-                    "relations_load_failed_continue",
-                    character_id=str(character_id),
-                    error=str(e),
-                )
-
-            if current_location:
-                try:
-                    others = await CharacterRepository(session).get_characters_by_location(
-                        location=current_location,
-                        exclude_id=character_id,
-                    )
-                    for other_char, other_state in others:
-                        oid = str(other_char.id)
-                        rel_type = relation_types.get(oid, "stranger")
-                        rel_strength = relations_map.get(oid, 0)
-
-                        personality = (other_char.traits or {}).get("personality", [])
-                        personality_text = "、".join(personality) if isinstance(personality, list) else str(personality)
-
-                        nearby_characters.append(
-                            {
-                                "id": oid,
-                                "name": other_char.name,
-                                "personality": personality_text,
-                                "mood": other_state.mood,
-                                "relationship_type": rel_type,
-                                "strength": rel_strength,
-                                "current_action": (other_state.current_action or {}).get("action_name")
-                                if other_state.current_action
-                                else None,
-                            }
-                        )
-                except Exception as e:
-                    await session.rollback()
-                    logger.warning(
-                        "nearby_characters_query_failed_continue",
-                        character_id=str(character_id),
-                        location=current_location,
-                        error=str(e),
-                    )
-
             # 叠加 PG 双时态语义事实账本 + SQL-native 2-hop 共同熟人桥梁（复用同短会话）
             try:
                 from src.memory.fact_ledger_service import CharacterFactService
 
                 focus_names = [str(n["name"]) for n in nearby_characters if n.get("name")]
-                focus_ids = [UUID(str(n["id"])) for n in nearby_characters if n.get("id")]
+                focus_ids = list(nearby_entity_ids)
                 graph_lines = await CharacterFactService(session).build_graph_context(
                     character_id,
                     focus_names=focus_names or None,
@@ -499,7 +525,15 @@ class PerceptionMixin:
                 )
 
         if cache_miss_fetched and query_vec and memories:
-            await set_cached_retrieval_results(self.redis, character_id, query_vec, 10, memories, query_text=query)
+            await set_cached_retrieval_results(
+                self.redis,
+                character_id,
+                query_vec,
+                10,
+                memories,
+                query_text=query,
+                entity_ids=nearby_entity_ids or None,
+            )
 
         known_users_text = "（暂无认识的用户）"
         try:

@@ -236,12 +236,10 @@ class Settings(BaseSettings):
     # 重排 HNSW 召回的候选——池越小召回上界越低、多样性越差（原 2× 仅 20 条候选）；
     # 默认 4 在召回广度与检索延迟间取平衡
     retrieval_candidate_multiplier: int = 4
-    # 记忆向量检索短 TTL 缓存（秒）：>0 时对高频重复 query_vec 召回结果做进程内 LRU + Redis 跨副本缓存，
+    # 记忆向量检索短 TTL 缓存（秒）：>0 时对高频重复 query_vec 召回结果做 L1 进程内 LRU + L2 Redis 跨副本缓存，
     # 降低大规模（>100 角色）场景下的 PG HNSW 计算峰值；0 表示关闭
     memory_retrieval_cache_ttl_seconds: int = 20
     memory_retrieval_cache_max_entries: int = 512
-    # 记忆混合检索结果短 TTL Redis 缓存（秒）：>0 时缓存高频重复 query_vec 召回结果以削减 PG 向量峰值，0=关闭
-    memory_retrieval_cache_ttl_seconds: int = 20
 
     # Person Memory 两层结构：未压缩事实条目达到阈值后合并进主档
     person_memory_compact_threshold: int = 20
