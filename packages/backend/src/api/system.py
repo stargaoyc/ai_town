@@ -103,6 +103,10 @@ async def health() -> HealthOut:
     if settings.run_background_workers and world_engine is not None and character_engine is None:
         degraded_reasons.append("character_engine")
 
+    demo_guest_enabled = bool(
+        settings.demo_guest_login_enabled and settings.environment.strip().lower() != "production"
+    )
+
     return HealthOut(
         status="ok" if not degraded_reasons else "degraded",
         world_tick=world_tick,
@@ -111,6 +115,7 @@ async def health() -> HealthOut:
         optional_modules=optional_modules,
         current_world_time=current_world_time,
         degraded_reasons=degraded_reasons,
+        demo_guest_enabled=demo_guest_enabled,
     )
 
 
@@ -184,6 +189,27 @@ async def login(body: dict[str, Any]) -> dict[str, Any]:
         "token": token,
         "user_id": username,
         "role": resolved_role,
+        "expires_in": settings.jwt_expire_hours * 3600,
+    }
+
+
+@router.post(
+    "/api/v1/auth/demo-guest",
+    response_model=LoginOut,
+    dependencies=[Depends(rate_limit("demo_guest", 10, 60, fail_closed=True))],
+)
+async def demo_guest_login() -> dict[str, Any]:
+    """非生产演示环境专用「一键远方访客试玩」：仅签发最低权限 viewer 令牌，生产环境恒返回 404。"""
+    if not settings.demo_guest_login_enabled or settings.environment.strip().lower() == "production":
+        raise HTTPException(status_code=404, detail="Demo guest login is disabled")
+
+    username = (settings.demo_guest_username or "guest_visitor").strip() or "guest_visitor"
+    token = create_token(username, claims={"role": ROLE_VIEWER})
+    logger.info("auth_demo_guest_login_success", user_id=username, role=ROLE_VIEWER)
+    return {
+        "token": token,
+        "user_id": username,
+        "role": ROLE_VIEWER,
         "expires_in": settings.jwt_expire_hours * 3600,
     }
 

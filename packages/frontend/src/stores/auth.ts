@@ -43,6 +43,7 @@ interface AuthState {
   canAccessDirector: boolean;
   isAuthenticated: boolean;
   login: (username: string, password: string) => Promise<{ success: boolean; error?: string }>;
+  loginDemoGuest: () => Promise<{ success: boolean; error?: string }>;
   logout: () => void;
   init: () => void;
   syncRole: () => Promise<void>;
@@ -71,6 +72,33 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       }
       const data = await res.json();
       const role = data.role ? normalizeRole(data.role) : extractRoleFromJwt(data.token ?? null);
+      localStorage.setItem("token", data.token);
+      localStorage.setItem("user_id", data.user_id);
+      localStorage.setItem("user_role", role);
+      set({
+        token: data.token,
+        userId: data.user_id,
+        role,
+        canAccessDirector: canAccessDirectorRole(role),
+        isAuthenticated: true,
+      });
+      return { success: true };
+    } catch {
+      return { success: false, error: "网络错误，请检查后端服务是否启动" };
+    }
+  },
+
+  loginDemoGuest: async () => {
+    try {
+      const res = await fetch("/api/v1/auth/demo-guest", {
+        method: "POST",
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({ detail: "访客试玩未启用" }));
+        return { success: false, error: data.detail || `HTTP ${res.status}` };
+      }
+      const data = await res.json();
+      const role = data.role ? normalizeRole(data.role) : "viewer";
       localStorage.setItem("token", data.token);
       localStorage.setItem("user_id", data.user_id);
       localStorage.setItem("user_role", role);

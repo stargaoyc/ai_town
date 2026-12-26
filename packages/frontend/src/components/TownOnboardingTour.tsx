@@ -18,7 +18,8 @@ function readDismissed(): boolean {
 export function TownOnboardingTour() {
   const [dismissed, setDismissed] = useState<boolean>(readDismissed);
   const [step, setStep] = useState<0 | 1 | 2>(0);
-  const { data: recData } = useRecommendedCharacters(3);
+  // 与首页推荐卡片共用 limit=4 缓存键，收起导览后不发额外请求
+  const { data: recData } = useRecommendedCharacters(4, !dismissed);
   const firstCandidate = recData?.data?.[0];
 
   const markDone = () => {

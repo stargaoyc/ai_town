@@ -92,26 +92,6 @@ describe("useAuthStore", () => {
     expect(storage.get("user_role")).toBe("operator");
   });
 
-  it("syncRole 收到 401 时自动登出并清理过期凭证", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 401 }));
-    vi.stubGlobal("fetch", fetchMock);
-
-    const { useAuthStore } = await import("./auth");
-    storage.set("token", "expired-jwt");
-    useAuthStore.setState({
-      token: "expired-jwt",
-      userId: "resident",
-      role: "admin",
-      canAccessDirector: true,
-      isAuthenticated: true,
-    });
-
-    await useAuthStore.getState().syncRole();
-    expect(useAuthStore.getState().isAuthenticated).toBe(false);
-    expect(useAuthStore.getState().token).toBeNull();
-    expect(storage.get("token")).toBeUndefined();
-  });
-
   it("syncRole 收到 401 时自动登出并清空失效凭证", async () => {
     const fetchMock = vi
       .fn()
@@ -165,6 +145,36 @@ describe("useAuthStore", () => {
 
     expect(result.success).toBe(false);
     expect(result.error).toBe("Bad credentials");
+    expect(useAuthStore.getState().isAuthenticated).toBe(false);
+  });
+
+  it("loginDemoGuest 成功时写入最小权限 viewer 凭据，未开启（404）时返回错误", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ token: "guest-jwt", user_id: "guest_visitor", role: "viewer" }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: "Demo guest login is disabled" }), {
+          status: 404,
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { useAuthStore } = await import("./auth");
+    const ok = await useAuthStore.getState().loginDemoGuest();
+    expect(ok.success).toBe(true);
+    expect(useAuthStore.getState().userId).toBe("guest_visitor");
+    expect(useAuthStore.getState().role).toBe("viewer");
+    expect(useAuthStore.getState().canAccessDirector).toBe(false);
+
+    useAuthStore.getState().logout();
+    const denied = await useAuthStore.getState().loginDemoGuest();
+    expect(denied.success).toBe(false);
+    expect(denied.error).toBe("Demo guest login is disabled");
     expect(useAuthStore.getState().isAuthenticated).toBe(false);
   });
 });

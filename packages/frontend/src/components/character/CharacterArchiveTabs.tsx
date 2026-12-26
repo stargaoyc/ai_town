@@ -5,6 +5,7 @@ import {
   describeMood,
   describeRelationCloseness,
   describeSatiety,
+  describeScene,
   describeStamina,
 } from "@/lib/companionStatus";
 import {
@@ -185,7 +186,9 @@ export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
               <span className="text-twilight-400">
                 {h.updated_at ? new Date(h.updated_at).toLocaleString("zh-CN") : "—"}
               </span>
-              <span>📍 {h.location ?? "未知"}</span>
+              <span>
+                📍 {isDirectorView ? (h.location ?? "未知") : describeScene(h.location, "未知")}
+              </span>
               {isDirectorView ? (
                 <>
                   <span>⚡ 体力 {h.stamina}</span>

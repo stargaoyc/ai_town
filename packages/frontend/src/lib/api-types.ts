@@ -181,7 +181,10 @@ export interface LogEntry {
   [key: string]: unknown;
 }
 
-export type AppNotification = components["schemas"]["AppNotificationOut"];
+export type AppNotification = components["schemas"]["AppNotificationOut"] & {
+  character_id?: string | null;
+  character_name?: string | null;
+};
 
 export interface DetailedMetrics {
   world: {

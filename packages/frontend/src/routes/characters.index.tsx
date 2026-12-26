@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { motion, AnimatePresence } from "framer-motion";
-import { useState } from "react";
-import { Trash2, AlertTriangle } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Trash2, AlertTriangle, Search, MessageCircle, Clock } from "lucide-react";
 import {
   ErrorDisplay,
   StatusBadge,
@@ -12,7 +12,8 @@ import {
   AnimeButton,
 } from "@/components/ui";
 import { CharacterAvatar } from "@/components/CharacterAvatar";
-import { useCharacters, useDeleteCharacter } from "@/lib/queries";
+import { formatRelativeTime } from "@/lib/format";
+import { useCharacters, useConversations, useDeleteCharacter } from "@/lib/queries";
 import { useAuthStore } from "@/stores/auth";
 
 export const Route = createFileRoute("/characters/")({
@@ -37,11 +38,54 @@ function CharactersListPage() {
   const canAccessDirector = useAuthStore((s) => s.canAccessDirector);
   const canDeleteCharacter = role === "admin";
   const { data, isLoading, error } = useCharacters();
+  const { data: conversationsData } = useConversations(100);
   const deleteCharacter = useDeleteCharacter();
+  const [searchQuery, setSearchQuery] = useState("");
+  const [listFilter, setListFilter] = useState<"all" | "chatted">("all");
   const [pendingDelete, setPendingDelete] = useState<{
     id: string;
     name: string;
   } | null>(null);
+
+  // 记录当前用户与每位居民的最近聊天时间（支持「最近聊过优先排序」与「已结识」筛选）
+  const lastChatByCharacter = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const conv of conversationsData?.data ?? []) {
+      const ts = conv.last_message_at || conv.created_at;
+      if (!ts) continue;
+      const prev = map.get(conv.character_id);
+      if (!prev || ts > prev) {
+        map.set(conv.character_id, ts);
+      }
+    }
+    return map;
+  }, [conversationsData?.data]);
+
+  const queryLower = searchQuery.trim().toLowerCase();
+  const filteredCharacters = useMemo(() => {
+    const list = (data?.data ?? []).filter((char) => {
+      if (listFilter === "chatted" && !lastChatByCharacter.has(char.id)) {
+        return false;
+      }
+      if (!queryLower) return true;
+      const personality = Array.isArray(char.traits?.personality)
+        ? (char.traits.personality as string[]).join(" ")
+        : "";
+      return (
+        char.name.toLowerCase().includes(queryLower) ||
+        (char.occupation ?? "").toLowerCase().includes(queryLower) ||
+        (char.backstory ?? "").toLowerCase().includes(queryLower) ||
+        personality.toLowerCase().includes(queryLower)
+      );
+    });
+    return [...list].sort((a, b) => {
+      const tsA = lastChatByCharacter.get(a.id) ?? "";
+      const tsB = lastChatByCharacter.get(b.id) ?? "";
+      if (tsA !== tsB) return tsB.localeCompare(tsA);
+      if (a.is_active !== b.is_active) return a.is_active ? -1 : 1;
+      return a.name.localeCompare(b.name, "zh-CN");
+    });
+  }, [data?.data, lastChatByCharacter, listFilter, queryLower]);
 
   const handleConfirmDelete = () => {
     if (!pendingDelete) return;
@@ -59,22 +103,57 @@ function CharactersListPage() {
     <div className="space-y-6 animate-fade-in-up">
       <div className="flex items-start justify-between flex-wrap gap-3">
         <PageHeader title="角色列表" subtitle="小镇中的所有角色" icon="👥" />
-        {canAccessDirector && (
-          <div className="flex items-center gap-2 pt-1">
-            <Link
-              to="/import"
-              className="px-3 py-1.5 rounded-xl bg-white/65 border border-sakura-200/60 text-xs font-medium text-twilight-600 hover:bg-sakura-50 hover:text-sakura-600 transition-colors"
+        <div className="flex items-center gap-2 pt-1 flex-wrap">
+          <div className="inline-flex rounded-xl bg-white/65 border border-white/60 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setListFilter("all")}
+              className={`px-2.5 py-1 rounded-lg transition-colors ${
+                listFilter === "all"
+                  ? "bg-sakura-400 text-white font-medium shadow-sm"
+                  : "text-twilight-500 hover:text-sakura-600"
+              }`}
             >
-              📥 导入角色卡
-            </Link>
-            <Link
-              to="/export"
-              className="px-3 py-1.5 rounded-xl bg-white/65 border border-sakura-200/60 text-xs font-medium text-twilight-600 hover:bg-sakura-50 hover:text-sakura-600 transition-colors"
+              全部居民 ({data?.data.length ?? 0})
+            </button>
+            <button
+              type="button"
+              onClick={() => setListFilter("chatted")}
+              className={`px-2.5 py-1 rounded-lg transition-colors ${
+                listFilter === "chatted"
+                  ? "bg-sakura-400 text-white font-medium shadow-sm"
+                  : "text-twilight-500 hover:text-sakura-600"
+              }`}
             >
-              📦 导出记录
-            </Link>
+              已结识 ({lastChatByCharacter.size})
+            </button>
           </div>
-        )}
+          <div className="relative">
+            <Search className="w-4 h-4 text-twilight-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="搜索姓名、职业或性格..."
+              className="pl-9 pr-3 py-1.5 rounded-xl bg-white/70 border border-white/60 text-xs text-twilight-600 placeholder-twilight-300 focus:outline-none focus:border-sakura-300 w-48"
+            />
+          </div>
+          {canAccessDirector && (
+            <>
+              <Link
+                to="/import"
+                className="px-3 py-1.5 rounded-xl bg-white/65 border border-sakura-200/60 text-xs font-medium text-twilight-600 hover:bg-sakura-50 hover:text-sakura-600 transition-colors"
+              >
+                📥 导入角色卡
+              </Link>
+              <Link
+                to="/export"
+                className="px-3 py-1.5 rounded-xl bg-white/65 border border-sakura-200/60 text-xs font-medium text-twilight-600 hover:bg-sakura-50 hover:text-sakura-600 transition-colors"
+              >
+                📦 导出记录
+              </Link>
+            </>
+          )}
+        </div>
       </div>
 
       {isLoading && <SkeletonList count={4} />}
@@ -82,15 +161,26 @@ function CharactersListPage() {
       {data && data.data.length === 0 && (
         <EmptyState icon="👻" title="还没有角色" subtitle="导入角色卡后将显示在这里" />
       )}
+      {data && data.data.length > 0 && filteredCharacters.length === 0 && (
+        <EmptyState
+          icon="🔍"
+          title={listFilter === "chatted" && !searchQuery ? "还没有结识的居民" : "未找到匹配的居民"}
+          subtitle={
+            listFilter === "chatted" && !searchQuery
+              ? "切回「全部居民」挑一位感兴趣的朋友打声招呼吧"
+              : `没有找到与「${searchQuery}」相关的居民，换个关键词试试吧`
+          }
+        />
+      )}
 
-      {data && data.data.length > 0 && (
+      {filteredCharacters.length > 0 && (
         <motion.div
           variants={container}
           initial="hidden"
           animate="show"
           className="grid md:grid-cols-2 gap-4"
         >
-          {data.data.map((char) => (
+          {filteredCharacters.map((char) => (
             <motion.div key={char.id} variants={cardItem}>
               <Link to="/characters/$characterId" params={{ characterId: char.id }}>
                 <GlassCard className="!p-0 cursor-pointer group" hover>
@@ -108,7 +198,7 @@ function CharactersListPage() {
                       className="group-hover:scale-105 transition-transform"
                     />
                     <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 mb-1">
+                      <div className="flex items-center gap-2 mb-1 flex-wrap">
                         <span className="font-semibold text-sakura-600 text-lg truncate">
                           {char.name}
                         </span>
@@ -116,6 +206,12 @@ function CharactersListPage() {
                           status={char.is_active ? "ok" : "idle"}
                           label={char.is_active ? "活跃" : "休眠"}
                         />
+                        {lastChatByCharacter.has(char.id) && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-sky-soft-50 text-sky-soft-600 border border-sky-soft-200/70">
+                            <Clock className="w-2.5 h-2.5" />
+                            最近聊过 · {formatRelativeTime(lastChatByCharacter.get(char.id))}
+                          </span>
+                        )}
                       </div>
                       <div className="text-sm text-twilight-400">
                         {char.age ? `${char.age}岁 · ` : ""}
@@ -127,6 +223,16 @@ function CharactersListPage() {
                         </div>
                       )}
                     </div>
+                    <Link
+                      to="/chat/$characterId"
+                      params={{ characterId: char.id }}
+                      onClick={(e) => e.stopPropagation()}
+                      title={`与 ${char.name} 对话`}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-sakura-50/90 text-sakura-600 border border-sakura-200/70 hover:bg-sakura-400 hover:text-white text-xs font-medium transition-colors shrink-0"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">聊天</span>
+                    </Link>
                     {canDeleteCharacter && (
                       <motion.button
                         whileHover={{ scale: 1.12 }}

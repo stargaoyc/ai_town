@@ -41,6 +41,7 @@ import {
   describePhoneBattery,
   describeRelationCloseness,
   describeSatiety,
+  describeScene,
   describeSocialEnergy,
   describeStamina,
 } from "@/lib/companionStatus";
@@ -182,7 +183,8 @@ function CharacterDetailPage() {
           },
           onError: () => {
             setOptimisticMessages((prev) => prev.filter((m) => m.id !== optimisticMsg.id));
-            toast.error("消息发送失败，请重试");
+            setInput((cur) => (cur.trim() ? cur : content));
+            toast.error("消息发送失败，已为你保留草稿");
           },
         },
       );
@@ -229,7 +231,7 @@ function CharacterDetailPage() {
 
       <motion.div variants={item}>
         <GlassCard>
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-4 flex-wrap">
             <CharacterAvatar
               name={character.name}
               avatarUrl={character.avatar_url}
@@ -243,7 +245,17 @@ function CharacterDetailPage() {
               size="lg"
             />
             <div className="flex-1 min-w-0">
-              <h1 className="text-2xl font-bold text-sakura-600">{character.name}</h1>
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <h1 className="text-2xl font-bold text-sakura-600">{character.name}</h1>
+                <Link
+                  to="/chat/$characterId"
+                  params={{ characterId }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-sakura-400 to-sakura-500 text-white text-xs font-semibold shadow-sm hover:shadow-md transition-all shrink-0"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  进入沉浸对话页（含记忆抽屉与语音）→
+                </Link>
+              </div>
               <p className="text-twilight-400 mt-1">
                 {character.age ? `${character.age}岁 · ` : ""}
                 {character.occupation ?? "未知职业"}
@@ -329,7 +341,7 @@ function CharacterDetailPage() {
             ) : (
               <>
                 <div className="grid grid-cols-2 md:grid-cols-3 gap-3 mb-4">
-                  <StatCard title="所在去处" value={state.location ?? "小镇某处"} icon="📍" />
+                  <StatCard title="所在去处" value={describeScene(state.location)} icon="📍" />
                   <StatCard
                     title="此刻心情"
                     value={describeMood(state.mood)}
@@ -388,7 +400,10 @@ function CharacterDetailPage() {
             <h3 className="font-semibold text-sakura-600 mb-3 flex items-center gap-2 text-lg">
               <Users className="w-5 h-5" /> 场景中的其他角色
               <span className="text-xs text-twilight-400 font-normal ml-2">
-                共 {nearbyData.total} 人 · 位置：{nearbyData.location ?? "未知"}
+                共 {nearbyData.total} 人 · 位置：
+                {isDirectorView
+                  ? (nearbyData.location ?? "未知")
+                  : describeScene(nearbyData.location, "未知")}
               </span>
             </h3>
             <p className="text-xs text-twilight-400 mb-3">
@@ -445,8 +460,15 @@ function CharacterDetailPage() {
 
       <motion.div variants={item}>
         <GlassCard>
-          <h3 className="font-semibold text-sakura-600 mb-4 flex items-center gap-2 text-lg">
-            <MessageCircle className="w-5 h-5" /> 对话
+          <h3 className="font-semibold text-sakura-600 mb-4 flex items-center gap-2 text-lg flex-wrap">
+            <MessageCircle className="w-5 h-5" /> 快捷对话
+            <Link
+              to="/chat/$characterId"
+              params={{ characterId }}
+              className="text-xs font-medium text-sakura-500 hover:underline ml-1"
+            >
+              前往完整沉浸对话页（记忆抽屉 / 破冰话题 / 语音）→
+            </Link>
             {/* 连接状态可见化——open=WS 实时，其余为 REST 兜底 */}
             <span
               className={`text-xs px-2 py-0.5 rounded-full ml-auto ${

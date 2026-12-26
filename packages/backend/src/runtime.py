@@ -307,6 +307,9 @@ async def create_notification(
     notif_type: str,
     title: str,
     content: str,
+    *,
+    character_id: str | None = None,
+    character_name: str | None = None,
 ) -> dict[str, Any]:
     """创建通知并写入 Hash + ZSet 索引，避免列表下标并发漂移。"""
     import json
@@ -320,7 +323,7 @@ async def create_notification(
         raise RuntimeError("Redis not initialized")
 
     notif_id = str(uuid7())
-    notif = {
+    notif: dict[str, Any] = {
         "id": notif_id,
         "type": notif_type,
         "title": title,
@@ -328,6 +331,10 @@ async def create_notification(
         "created_at": datetime.now(UTC).isoformat(),
         "read": False,
     }
+    if character_id:
+        notif["character_id"] = str(character_id)
+    if character_name:
+        notif["character_name"] = str(character_name)
     items_key = notification_items_key(user_id)
     index_key = notification_index_key(user_id)
     unread_key = notification_unread_key(user_id)

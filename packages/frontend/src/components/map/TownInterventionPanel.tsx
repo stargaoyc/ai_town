@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Gift, Megaphone, Send } from "lucide-react";
 import { AnimeButton, GlassCard } from "@/components/ui";
 import type { MapCharacter } from "@/lib/api-types";
+import { describeScene } from "@/lib/companionStatus";
 import { useDropGift, usePostTownBulletin, useTownBulletin } from "@/lib/queries";
 import { toast } from "@/stores/toast";
 
@@ -120,7 +121,7 @@ export function TownInterventionPanel({
           >
             {characters.map((c) => (
               <option key={c.id} value={c.id}>
-                收件人：{c.name}（{c.location}）
+                收件人：{c.name}（{describeScene(c.location, c.location)}）
               </option>
             ))}
           </select>

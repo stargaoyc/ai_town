@@ -148,6 +148,8 @@ class AppNotificationOut(BaseModel):
     content: str
     created_at: str
     read: bool
+    character_id: str | None = None
+    character_name: str | None = None
 
 
 class NotificationsListOut(BaseModel):

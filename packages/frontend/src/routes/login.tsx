@@ -1,9 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
-import { User, Lock, Sparkles } from "lucide-react";
+import { User, Lock, Sparkles, Compass } from "lucide-react";
+import { api } from "@/lib/api";
 import { useAuthStore } from "@/stores/auth";
-import { AnimeBackground } from "@/components/AnimeBackground";
 import { AnimeButton } from "@/components/ui";
 
 export const Route = createFileRoute("/login")({
@@ -12,10 +12,42 @@ export const Route = createFileRoute("/login")({
 
 function LoginPage() {
   const login = useAuthStore((s) => s.login);
+  const loginDemoGuest = useAuthStore((s) => s.loginDemoGuest);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [guestLoading, setGuestLoading] = useState(false);
+  const [demoGuestEnabled, setDemoGuestEnabled] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getHealth()
+      .then((res) => {
+        if (active && res.demo_guest_enabled) {
+          setDemoGuestEnabled(true);
+        }
+      })
+      .catch(() => {
+        // 健康检查不可达时保持隐藏访客入口，不干扰普通登录
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleDemoGuestLogin = async () => {
+    setGuestLoading(true);
+    setError("");
+    const result = await loginDemoGuest();
+    setGuestLoading(false);
+    if (result.success) {
+      window.location.href = "/";
+    } else {
+      setError(result.error || "访客试玩暂不可用");
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -37,7 +69,6 @@ function LoginPage() {
 
   return (
     <div className="min-h-screen flex items-center justify-center p-4 relative">
-      <AnimeBackground />
       <motion.div
         initial={{ opacity: 0, scale: 0.9 }}
         animate={{ opacity: 1, scale: 1 }}
@@ -102,10 +133,31 @@ function LoginPage() {
               </motion.div>
             )}
 
-            <AnimeButton type="submit" disabled={loading} className="w-full py-3 text-base">
+            <AnimeButton
+              type="submit"
+              disabled={loading || guestLoading}
+              className="w-full py-3 text-base"
+            >
               {loading ? "登录中..." : "登录小镇"}
             </AnimeButton>
           </form>
+
+          {demoGuestEnabled && (
+            <div className="mt-4 pt-4 border-t border-sakura-200/50 space-y-2">
+              <button
+                type="button"
+                disabled={loading || guestLoading}
+                onClick={handleDemoGuestLogin}
+                className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-sky-soft-50 to-sakura-50 border border-sakura-200/70 text-sakura-600 text-sm font-medium hover:from-sky-soft-100 hover:to-sakura-100 transition-all inline-flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                <Compass className="w-4 h-4" />
+                {guestLoading ? "正在进入小镇..." : "一键以远方访客身份试玩（免输密码）"}
+              </button>
+              <p className="text-[11px] text-center text-twilight-400">
+                演示环境专属低权限体验视角，可直接逛 2D 小镇并与居民对话
+              </p>
+            </div>
+          )}
 
           {/* 默认凭据提示仅在开发构建显示，生产部署不向未登录访客泄露管理员账号名 */}
           {import.meta.env.DEV && (

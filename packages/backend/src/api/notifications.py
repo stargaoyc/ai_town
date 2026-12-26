@@ -77,8 +77,17 @@ async def create_notification(
     notif_type = payload.get("type", "system")
     title = payload.get("title", "通知")
     content = payload.get("content", "")
+    character_id = str(payload["character_id"]).strip() if payload.get("character_id") else None
+    character_name = str(payload["character_name"]).strip() if payload.get("character_name") else None
 
-    notif = await create_notification_record(user_id=user_id, notif_type=notif_type, title=title, content=content)
+    notif = await create_notification_record(
+        user_id=user_id,
+        notif_type=notif_type,
+        title=title,
+        content=content,
+        character_id=character_id,
+        character_name=character_name,
+    )
     return {"data": notif}
 
 

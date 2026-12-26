@@ -169,8 +169,8 @@ class AuthMiddleware:
         path = scope.get("path", "")
         method = scope.get("method", "GET")
 
-        # 豁免：非 /api/ 路径、登录接口
-        if not path.startswith("/api/") or path == "/api/v1/auth/login":
+        # 豁免：非 /api/ 路径、登录及演示访客登录接口
+        if not path.startswith("/api/") or path in ("/api/v1/auth/login", "/api/v1/auth/demo-guest"):
             await self.app(scope, receive, send)
             return
 

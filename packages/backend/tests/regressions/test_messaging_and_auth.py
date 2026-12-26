@@ -1287,3 +1287,104 @@ class TestMessagingNotificationsAndEventBusRegressions:
         await asyncio.wait_for(actor.stop(timeout=0.05), timeout=1.0)
         unblock.set()
         assert actor._task is None
+
+    async def test_demo_guest_login_guard_and_notification_character_link(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.api.system as sys_mod
+        import src.runtime as rt_mod
+        from src.auth.jwt_handler import decode_token
+
+        # 1. 默认关闭或生产环境均拒绝访客试玩
+        monkeypatch.setattr(settings, "demo_guest_login_enabled", False, raising=False)
+        monkeypatch.setattr(settings, "environment", "development", raising=False)
+        with pytest.raises(HTTPException) as exc_off:
+            await sys_mod.demo_guest_login()
+        assert exc_off.value.status_code == 404
+
+        monkeypatch.setattr(settings, "demo_guest_login_enabled", True, raising=False)
+        monkeypatch.setattr(settings, "environment", "production", raising=False)
+        with pytest.raises(HTTPException) as exc_prod:
+            await sys_mod.demo_guest_login()
+        assert exc_prod.value.status_code == 404
+
+        # 2. 非生产演示环境开启时签发最低权限 viewer 令牌，且 /health 正确暴露标志
+        monkeypatch.setattr(settings, "environment", "development", raising=False)
+        monkeypatch.setattr(settings, "demo_guest_username", "guest_visitor", raising=False)
+        res = await sys_mod.demo_guest_login()
+        assert res["user_id"] == "guest_visitor"
+        assert res["role"] == "viewer"
+        payload = decode_token(res["token"])
+        assert payload["sub"] == "guest_visitor"
+        assert payload["role"] == "viewer"
+
+        # 3. 通知持久化透传 character_id / character_name 供前端直达对话
+        class _NotifRedis:
+            def __init__(self) -> None:
+                self.hashes: dict[str, dict[str, str]] = {}
+                self.zsets: dict[str, dict[str, float]] = {}
+                self.sets: dict[str, set[str]] = {}
+                self.kv: dict[str, str] = {}
+
+            def pipeline(self, transaction: bool = False) -> Any:
+                del transaction
+                parent = self
+
+                class _P:
+                    def __init__(self) -> None:
+                        self._ops: list[tuple[str, tuple[Any, ...]]] = []
+
+                    def hset(self, key: str, field: str, value: str) -> None:
+                        self._ops.append(("hset", (key, field, value)))
+
+                    def zadd(self, key: str, mapping: dict[str, float]) -> None:
+                        self._ops.append(("zadd", (key, mapping)))
+
+                    def sadd(self, key: str, *vals: str) -> None:
+                        self._ops.append(("sadd", (key, vals)))
+
+                    def set(self, key: str, val: str) -> None:
+                        self._ops.append(("set", (key, val)))
+
+                    async def execute(self) -> list[int]:
+                        for op, args in self._ops:
+                            if op == "hset":
+                                parent.hashes.setdefault(args[0], {})[args[1]] = args[2]
+                            elif op == "zadd":
+                                parent.zsets.setdefault(args[0], {}).update(args[1])
+                            elif op == "sadd":
+                                parent.sets.setdefault(args[0], set()).update(args[1])
+                            elif op == "set":
+                                parent.kv[args[0]] = args[1]
+                        return [1] * len(self._ops)
+
+                return _P()
+
+            async def zcard(self, key: str) -> int:
+                return len(self.zsets.get(key, {}))
+
+            async def zrevrange(self, key: str, start: int, end: int) -> list[str]:
+                ordered = [k for k, _ in sorted(self.zsets.get(key, {}).items(), key=lambda kv: -kv[1])]
+                return ordered[start : end + 1]
+
+            async def hmget(self, key: str, fields: list[str]) -> list[str | None]:
+                bucket = self.hashes.get(key, {})
+                return [bucket.get(f) for f in fields]
+
+        notif_redis = _NotifRedis()
+        monkeypatch.setattr(rt_mod, "get_redis", lambda: notif_redis)
+        created = await rt_mod.create_notification(
+            user_id="resident",
+            notif_type="share",
+            title="小艾向你分享了动态",
+            content="咖啡店刚出炉抹茶蛋糕！",
+            character_id=str(CHAR_ID),
+            character_name="小艾",
+        )
+        assert created["character_id"] == str(CHAR_ID)
+        assert created["character_name"] == "小艾"
+
+        fetched = await rt_mod.fetch_notifications(notif_redis, "resident", limit=10)
+        assert len(fetched) == 1
+        assert fetched[0]["character_id"] == str(CHAR_ID)
+        assert fetched[0]["character_name"] == "小艾"

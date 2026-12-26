@@ -73,9 +73,32 @@ const WEATHER_CN_LABELS: Record<string, string> = {
   foggy: "薄雾",
 };
 
+// 与 configs/scenes.yaml 中 12 处场景名保持 100% 逐字对齐，杜绝跨页文案漂移
+const SCENE_CN_LABELS: Record<string, string> = {
+  home: "家",
+  school: "学校",
+  cafe: "咖啡店",
+  bookstore: "书店",
+  library: "图书馆",
+  park: "公园",
+  shrine: "神社",
+  coast: "海岸",
+  forest: "森林",
+  plaza: "中央广场",
+  shopping_street: "商业街",
+  convenience_store: "便利店",
+};
+
 export function describeWeather(weather?: string | null): string {
   if (!weather) return "晴朗";
   return WEATHER_CN_LABELS[weather.toLowerCase()] ?? weather;
+}
+
+export function describeScene(sceneId?: string | null, fallback = "小镇某处"): string {
+  if (!sceneId) return fallback;
+  const trimmed = sceneId.trim();
+  if (!trimmed) return fallback;
+  return SCENE_CN_LABELS[trimmed.toLowerCase()] ?? trimmed;
 }
 
 export function describeMood(mood?: string | null): string {

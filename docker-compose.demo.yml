@@ -93,6 +93,7 @@ services:
       ADMIN_PASSWORD: admin123
       RBAC_ROLES: admin:admin,resident:viewer
       USER_ACCOUNTS: resident:resident123:viewer
+      DEMO_GUEST_LOGIN_ENABLED: "true"
       LLM_MOCK_ENABLED: "true"
       EMBEDDING_PROBE_ENABLED: "false"
       RUN_MIGRATIONS: "1"

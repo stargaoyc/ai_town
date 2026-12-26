@@ -527,6 +527,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/demo-guest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Demo Guest Login
+         * @description 非生产演示环境专用「一键远方访客试玩」：仅签发最低权限 viewer 令牌，生产环境恒返回 404。
+         */
+        post: operations["demo_guest_login_api_v1_auth_demo_guest_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/me": {
         parameters: {
             query?: never;
@@ -1963,6 +1983,10 @@ export interface components {
             created_at: string;
             /** Read */
             read: boolean;
+            /** Character Id */
+            character_id?: string | null;
+            /** Character Name */
+            character_name?: string | null;
         };
         /** AuthMeOut */
         AuthMeOut: {
@@ -2260,6 +2284,11 @@ export interface components {
              * @default []
              */
             degraded_reasons: string[];
+            /**
+             * Demo Guest Enabled
+             * @default false
+             */
+            demo_guest_enabled: boolean;
         };
         /** KeepsakeOut */
         KeepsakeOut: {
@@ -4186,6 +4215,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    demo_guest_login_api_v1_auth_demo_guest_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoginOut"];
                 };
             };
         };

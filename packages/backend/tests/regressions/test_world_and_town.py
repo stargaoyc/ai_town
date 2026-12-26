@@ -768,7 +768,7 @@ class TestTownEndpointsRegressions:
         from src.modules.movement.system import MovementSystem
         from src.modules.schedule.system import ActivityLevel, ScheduleSystem
         from src.modules.town.loader import SceneLoader
-        from src.modules.town.schema import Scene, SceneType
+        from src.modules.town.schema import Scene, SceneType, WorldMap
 
         # 1. ScheduleSystem 睡前 1 小时与起床后 1 小时均应命中 DROWSY（原 sleep_start 不可达）
         sched = ScheduleSystem()
@@ -789,7 +789,7 @@ class TestTownEndpointsRegressions:
             "home": Scene(id="home", name="家", type=SceneType.INDOOR, open_hours=[0, 24], capacity=5),
             "cafe": Scene(id="cafe", name="咖啡店", type=SceneType.INDOOR, open_hours=[7, 22], capacity=10),
         }
-        loader._travel_matrix = {"home": {"cafe": 10}, "cafe": {"home": 10}}
+        loader._world_map = WorldMap(adjacency={"home": {"cafe": 10}, "cafe": {"home": 10}})
         mv = await MovementSystem(loader).calculate_move("home", "cafe", hour=10)
         assert mv.success is True
 

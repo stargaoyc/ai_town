@@ -1,7 +1,19 @@
 import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { create } from "zustand";
 import { queryKeys } from "@/lib/queries";
 import { useAuthStore } from "@/stores/auth";
+
+interface NotificationUnreadState {
+  unread: number;
+  setUnread: (count: number) => void;
+}
+
+/** 跨导航栏共享的实时未读通知计数（由 /ws/dashboard 推送与通知页查询双向同步）。 */
+export const useNotificationUnreadStore = create<NotificationUnreadState>((set) => ({
+  unread: 0,
+  setUnread: (count) => set({ unread: Math.max(0, count) }),
+}));
 
 type DashboardMessage = {
   type: "dashboard";
@@ -81,6 +93,7 @@ export function useDashboardSocket() {
         old && typeof old === "object" ? { ...old, world_tick: msg.world.tick_id } : old,
       );
 
+      useNotificationUnreadStore.getState().setUnread(msg.notifications_unread);
       if (lastUnreadRef.current !== null && lastUnreadRef.current !== msg.notifications_unread) {
         qcRef.current.invalidateQueries({ queryKey: queryKeys.notificationsAll });
       }

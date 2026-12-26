@@ -545,7 +545,7 @@ class ProactiveSharingService:
                 name=f"share_ws:{char_id_str}:{user_id}",
             )
             spawn_background(
-                self._push_share_notification(user_id, char_name, content),
+                self._push_share_notification(user_id, char_id_str, char_name, content),
                 name=f"share_notif:{char_id_str}:{user_id}",
             )
 
@@ -577,8 +577,14 @@ class ProactiveSharingService:
         except Exception as e:
             logger.debug("ws_push_failed", user_id=user_id, error=str(e))
 
-    async def _push_share_notification(self, user_id: str, character_name: str, content: str) -> None:
-        """后台创建通知中心记录"""
+    async def _push_share_notification(
+        self,
+        user_id: str,
+        character_id: str,
+        character_name: str,
+        content: str,
+    ) -> None:
+        """后台创建通知中心记录（携带 character_id / character_name 支持前端直达对话）。"""
         try:
             from src.runtime import create_notification
 
@@ -587,6 +593,8 @@ class ProactiveSharingService:
                 notif_type="share",
                 title=f"{character_name} 向你分享了动态",
                 content=content[:200],
+                character_id=character_id,
+                character_name=character_name,
             )
         except Exception as e:
             logger.debug("notification_create_failed", user_id=user_id, error=str(e))

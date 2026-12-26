@@ -162,6 +162,8 @@ async def send_commitment_followup(
             notif_type="share",
             title=f"{char_name} 兑现了与你的约定",
             content=content[:200],
+            character_id=char_id_str,
+            character_name=char_name,
         ),
         name=f"commitment_notif:{char_id_str}:{user_id}",
     )

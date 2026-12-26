@@ -41,6 +41,7 @@ export const api = {
     world_tick: number;
     redis: string;
     degraded_reasons?: string[];
+    demo_guest_enabled?: boolean;
   }> => {
     const res = await fetch("/health");
     if (!res.ok) {
@@ -90,6 +91,18 @@ export const api = {
     }),
   getHistory: (characterId: string, limit = 20) =>
     request<{ data: Message[] }>(`/characters/${characterId}/messages?limit=${limit}`),
+  getConversations: (limit = 100) =>
+    request<{
+      data: Array<{
+        id: string;
+        character_id: string;
+        user_id: string;
+        platform: string;
+        last_message_at?: string | null;
+        created_at: string;
+      }>;
+      total: number;
+    }>(`/conversations?limit=${limit}`),
 
   getScenes: () => request<{ data: Scene[] }>("/town/scenes"),
   getScene: (id: string) => request<Scene>(`/town/scenes/${id}`),

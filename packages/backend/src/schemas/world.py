@@ -52,3 +52,5 @@ class HealthOut(BaseModel):
     # 降级原因清单——角色引擎缺失时世界仍在推进（小镇假活），
     # 调用方需能区分「全绿」与「核心循环缺员」
     degraded_reasons: list[str] = []
+    # 是否启用非生产演示环境的「一键访客试玩」（生产环境恒为 False）
+    demo_guest_enabled: bool = False

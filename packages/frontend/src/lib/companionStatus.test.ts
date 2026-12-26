@@ -5,6 +5,7 @@ import {
   describePhoneBattery,
   describeRelationCloseness,
   describeSatiety,
+  describeScene,
   describeSocialEnergy,
   describeStamina,
   describeWeather,
@@ -42,5 +43,16 @@ describe("companionStatus 自然状态语映射", () => {
     expect(describeRelationCloseness(undefined, 90)).toBe("挚友");
     expect(describeWeather("sunny")).toBe("晴朗");
     expect(describeWeather("rainy")).toBe("细雨");
+    expect(describeScene("home")).toBe("家");
+    expect(describeScene("park")).toBe("公园");
+    expect(describeScene("bookstore")).toBe("书店");
+    expect(describeScene("school")).toBe("学校");
+    expect(describeScene("shrine")).toBe("神社");
+    expect(describeScene("forest")).toBe("森林");
+    expect(describeScene("coast")).toBe("海岸");
+    expect(describeScene("convenience_store")).toBe("便利店");
+    expect(describeScene("shopping_street")).toBe("商业街");
+    expect(describeScene("custom_spot")).toBe("custom_spot");
+    expect(describeScene(null)).toBe("小镇某处");
   });
 });

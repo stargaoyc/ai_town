@@ -73,10 +73,17 @@ export function useTownDigest(hours = 24) {
     refetchInterval: 60000, // 首页今日速报低频刷新，零 LLM 成本
   });
 }
-export function useRecommendedCharacters(limit = 4) {
+export function useRecommendedCharacters(limit = 4, enabled = true) {
   return useQuery({
     queryKey: queryKeys.recommendedCharacters(limit),
     queryFn: () => api.getRecommendedCharacters(limit),
+    enabled,
+  });
+}
+export function useConversations(limit = 100) {
+  return useQuery({
+    queryKey: queryKeys.conversations,
+    queryFn: () => api.getConversations(limit),
   });
 }
 export function useMoveCharacter() {

@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { createRootRoute, Outlet, redirect, Link } from "@tanstack/react-router";
 import { useRouterState } from "@tanstack/react-router";
 import { TanStackRouterDevtools } from "@tanstack/react-router-devtools";
@@ -78,6 +79,7 @@ function RootNotFoundComponent() {
 
 function RootComponent() {
   // 使用 useRouterState 响应式获取当前路径
+  const queryClient = useQueryClient();
   const currentPath = useRouterState({ select: (s) => s.location.pathname });
   const isLoginPage = currentPath === "/login";
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
@@ -86,8 +88,13 @@ function RootComponent() {
   useEffect(() => {
     if (isAuthenticated) {
       void syncRole();
+    } else if (!isLoginPage) {
+      queryClient.clear();
+      if (typeof window !== "undefined") {
+        window.location.replace("/login");
+      }
     }
-  }, [isAuthenticated, syncRole]);
+  }, [isAuthenticated, isLoginPage, queryClient, syncRole]);
 
   // 登录后订阅仪表盘实时推送（世界状态/通知未读数），降低轮询频率
   useDashboardSocket();

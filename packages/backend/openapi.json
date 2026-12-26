@@ -1360,6 +1360,28 @@
         }
       }
     },
+    "/api/v1/auth/demo-guest": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Demo Guest Login",
+        "description": "非生产演示环境专用「一键远方访客试玩」：仅签发最低权限 viewer 令牌，生产环境恒返回 404。",
+        "operationId": "demo_guest_login_api_v1_auth_demo_guest_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/me": {
       "get": {
         "tags": [
@@ -4248,6 +4270,28 @@
           "read": {
             "type": "boolean",
             "title": "Read"
+          },
+          "character_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Character Id"
+          },
+          "character_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Character Name"
           }
         },
         "type": "object",
@@ -5086,6 +5130,11 @@
             "type": "array",
             "title": "Degraded Reasons",
             "default": []
+          },
+          "demo_guest_enabled": {
+            "type": "boolean",
+            "title": "Demo Guest Enabled",
+            "default": false
           }
         },
         "type": "object",

@@ -1,8 +1,10 @@
 import { Link } from "@tanstack/react-router";
+import { useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Compass, LogOut, Menu, SlidersHorizontal, User, X } from "lucide-react";
+import { useNotificationUnreadStore } from "@/hooks/useDashboardSocket";
 import { useAuthStore } from "@/stores/auth";
 import { useViewModeStore } from "@/stores/viewMode";
 
@@ -11,13 +13,25 @@ import { useViewModeStore } from "@/stores/viewMode";
    ========================================================= */
 
 export function NavLayout({ children }: { children: ReactNode }) {
+  const queryClient = useQueryClient();
   const userId = useAuthStore((s) => s.userId);
   const role = useAuthStore((s) => s.role);
   const canAccessDirector = useAuthStore((s) => s.canAccessDirector);
   const logout = useAuthStore((s) => s.logout);
+  const unreadCount = useNotificationUnreadStore((s) => s.unread);
   const rawViewMode = useViewModeStore((s) => s.mode);
   const toggleViewMode = useViewModeStore((s) => s.toggleMode);
   const viewMode = canAccessDirector ? rawViewMode : "companion";
+
+  // 退出登录时同步清空 React Query 缓存、未读计数并跳转至 /login，杜绝跨账号缓存残留
+  const handleLogout = () => {
+    logout();
+    useNotificationUnreadStore.getState().setUnread(0);
+    queryClient.clear();
+    if (typeof window !== "undefined" && window.location.pathname !== "/login") {
+      window.location.replace("/login");
+    }
+  };
   const [drawerOpen, setDrawerOpen] = useState(false);
   const drawerCloseRef = useRef<HTMLButtonElement>(null);
   const companionLinks = [
@@ -72,6 +86,11 @@ export function NavLayout({ children }: { children: ReactNode }) {
                 >
                   <span className="mr-1">{link.icon}</span>
                   {link.label}
+                  {link.to === "/notifications" && unreadCount > 0 && (
+                    <span className="ml-1.5 inline-flex items-center justify-center min-w-[1.1rem] h-[1.1rem] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold leading-none">
+                      {unreadCount > 99 ? "99+" : unreadCount}
+                    </span>
+                  )}
                 </Link>
               ))}
             </div>
@@ -130,7 +149,7 @@ export function NavLayout({ children }: { children: ReactNode }) {
             <motion.button
               whileHover={{ scale: 1.05 }}
               whileTap={{ scale: 0.95 }}
-              onClick={logout}
+              onClick={handleLogout}
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-sm text-twilight-500 hover:bg-red-50 hover:text-red-500 transition-colors"
             >
               <LogOut className="w-4 h-4" />
@@ -187,7 +206,12 @@ export function NavLayout({ children }: { children: ReactNode }) {
                     }}
                   >
                     <span>{link.icon}</span>
-                    {link.label}
+                    <span className="flex-1">{link.label}</span>
+                    {link.to === "/notifications" && unreadCount > 0 && (
+                      <span className="inline-flex items-center justify-center min-w-[1.2rem] h-5 px-1.5 rounded-full bg-rose-500 text-white text-[10px] font-bold">
+                        {unreadCount > 99 ? "99+" : unreadCount}
+                      </span>
+                    )}
                   </Link>
                 ))}
               </nav>
@@ -196,7 +220,7 @@ export function NavLayout({ children }: { children: ReactNode }) {
                 <button
                   onClick={() => {
                     setDrawerOpen(false);
-                    logout();
+                    handleLogout();
                   }}
                   className="w-full flex items-center gap-2 px-3 py-2.5 rounded-xl text-sm text-twilight-500 hover:bg-red-50 hover:text-red-500 transition-colors"
                 >

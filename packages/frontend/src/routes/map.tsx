@@ -41,7 +41,10 @@ function MapPage() {
   const { data, isLoading, error } = useTownMap();
   const moveMutation = useMoveCharacter();
 
-  const [viewMode, setViewMode] = useState<"canvas" | "grid">("canvas");
+  // 手机窄屏默认进入卡片网格视图，避免 680px 画布首屏被横向截断；随时可一键切回 2D 画布
+  const [viewMode, setViewMode] = useState<"canvas" | "grid">(() =>
+    typeof window !== "undefined" && window.innerWidth < 768 ? "grid" : "canvas",
+  );
   const [selectedSceneId, setSelectedSceneId] = useState<string>("plaza");
   const [selectedCharId, setSelectedCharId] = useState<string | null>(null);
   const [hoveredSceneId, setHoveredSceneId] = useState<string | null>(null);

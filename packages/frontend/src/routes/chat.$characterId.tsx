@@ -1,9 +1,9 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { useQueryClient } from "@tanstack/react-query";
 import { useState, useRef, useEffect } from "react";
 import { motion } from "framer-motion";
 import {
   Send,
-  Bot,
   User,
   ArrowLeft,
   MessageCircle,
@@ -16,13 +16,16 @@ import {
   HeartHandshake,
   Sparkles,
   X,
+  BookOpen,
 } from "lucide-react";
 import { GlassCard, LoadingSpinner } from "@/components/ui";
 import { CharacterAvatar } from "@/components/CharacterAvatar";
 import { MemoryCuesChip } from "@/components/chat/MemoryCuesChip";
 import { UserMemoryDrawer } from "@/components/chat/UserMemoryDrawer";
 import { MOOD_EMOJI } from "@/components/map/mapConstants";
+import { describeScene } from "@/lib/companionStatus";
 import {
+  queryKeys,
   useCharacter,
   useMessages,
   useSendMessage,
@@ -57,7 +60,7 @@ function buildIcebreakers(
     prompts.push(`听说小镇最近正在办「${activeEventName}」，你去凑热闹了吗？`);
   }
   if (location && location !== "home") {
-    prompts.push(`看你现在正好在 ${location}，那边今天氛围怎么样？`);
+    prompts.push(`看你现在正好在${describeScene(location, location)}，那边今天氛围怎么样？`);
   }
   if (occupation) {
     prompts.push(`最近做「${occupation}」有没有遇到什么有意思的小事？`);
@@ -69,10 +72,12 @@ function buildIcebreakers(
 
 function ChatPage() {
   const { characterId } = Route.useParams();
+  const queryClient = useQueryClient();
   const userId = useAuthStore((s) => s.userId);
+  const [messageLimit, setMessageLimit] = useState(30);
   const { data: character } = useCharacter(characterId);
   const { data: digest } = useTownDigest(24);
-  const { data: messages, isLoading } = useMessages(characterId);
+  const { data: messages, isLoading, isFetching } = useMessages(characterId, messageLimit);
   const { data: voiceStatus } = useVoiceStatus();
   const sendMutation = useSendMessage();
   const [wsPending, setWsPending] = useState(false);
@@ -113,10 +118,20 @@ function ChatPage() {
   });
   const [input, setInput] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // 输入框随内容多行自适应增高（上限 max-h-32）
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+  }, [input]);
 
   // 切换角色参数时清空旧角色临时聊天态，避免跨角色直达跳转状态串台
   useEffect(() => {
     setInput("");
+    setMessageLimit(30);
     setWsPending(false);
     setOptimisticText(null);
     setErrorBanner(null);
@@ -125,8 +140,19 @@ function ChatPage() {
   }, [characterId]);
 
   useEffect(() => {
+    if (messageLimit > 30) {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.messages(characterId) });
+    }
+  }, [characterId, messageLimit, queryClient]);
+
+  // 后端 GET /characters/{id}/messages 已按时间正序（旧到新）返回，直接展示无需反转
+  const allMessages = messages?.data ?? [];
+  const lastMessageId = allMessages[allMessages.length - 1]?.id;
+
+  // 仅当最新一条消息变化、乐观发送或流式增量更新时滚到底部；加载更早历史不打断阅读位置
+  useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, optimisticText, streamingContent]);
+  }, [lastMessageId, optimisticText, streamingContent]);
 
   const isSending = wsPending || sendMutation.isPending;
 
@@ -146,7 +172,11 @@ function ChatPage() {
         {
           onSuccess: (res) =>
             handleReplyMeta(res.data.content, res.data.message_id, res.data.error),
-          onError: (err) => setErrorBanner(err instanceof Error ? err.message : "发送失败"),
+          onError: (err) => {
+            setErrorBanner(err instanceof Error ? err.message : "发送失败");
+            // 发送失败且输入框为空时自动回填草稿，防止长文本丢失
+            setInput((prev) => (prev.trim() ? prev : text));
+          },
           onSettled: () => setOptimisticText(null),
         },
       );
@@ -176,9 +206,6 @@ function ChatPage() {
       handleSend();
     }
   };
-
-  // 后端 GET /characters/{id}/messages 已按时间正序（旧到新）返回，直接展示无需反转
-  const allMessages = messages?.data ?? [];
 
   const formatMessageTime = (m: { created_at?: string | null; timestamp?: string | null }) => {
     const raw = m.created_at || m.timestamp;
@@ -223,6 +250,15 @@ function ChatPage() {
                 : "离线（将通过 HTTP 发送）"}
           </p>
         </div>
+        <Link
+          to="/characters/$characterId"
+          params={{ characterId }}
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-medium border bg-white/60 text-twilight-500 border-white/60 hover:text-sakura-600 transition-colors"
+          title="查看角色档案、日记与计划"
+        >
+          <BookOpen className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">档案</span>
+        </Link>
         <button
           type="button"
           onClick={() => setMemoryDrawerOpen((prev) => !prev)}
@@ -257,8 +293,16 @@ function ChatPage() {
       )}
 
       {errorBanner && (
-        <div className="mb-3 px-4 py-2 rounded-xl bg-red-50/90 border border-red-200 text-xs text-red-600">
-          {errorBanner}
+        <div className="mb-3 px-4 py-2 rounded-xl bg-red-50/90 border border-red-200 text-xs text-red-600 flex items-center justify-between gap-2">
+          <span>{errorBanner}</span>
+          <button
+            type="button"
+            onClick={() => setErrorBanner(null)}
+            aria-label="关闭错误提示"
+            className="p-0.5 rounded-lg hover:bg-red-100/80 shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -291,6 +335,18 @@ function ChatPage() {
 
       <GlassCard hover={false} className="flex-1 overflow-y-auto mb-4 p-4">
         {isLoading && <LoadingSpinner text="加载历史消息..." />}
+        {!isLoading && allMessages.length >= messageLimit && (
+          <div className="flex justify-center mb-3">
+            <button
+              type="button"
+              disabled={isFetching}
+              onClick={() => setMessageLimit((prev) => prev + 30)}
+              className="px-3.5 py-1 rounded-full text-xs bg-white/75 border border-sakura-200/70 text-twilight-500 hover:text-sakura-600 hover:bg-sakura-50/70 transition-colors disabled:opacity-50"
+            >
+              {isFetching ? "加载中..." : "加载更早的对话"}
+            </button>
+          </div>
+        )}
         {!isLoading && allMessages.length === 0 && !optimisticText && (
           <div className="flex flex-col items-center justify-center h-full text-twilight-400 px-4">
             <MessageCircle className="w-12 h-12 mb-3 opacity-40" />
@@ -322,15 +378,24 @@ function ChatPage() {
               animate={{ opacity: 1, y: 0 }}
               className={`flex gap-3 ${m.sender === "user" ? "flex-row-reverse" : ""}`}
             >
-              <div
-                className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                  m.sender === "user"
-                    ? "bg-gradient-to-br from-sky-soft-300 to-sky-soft-500 text-white"
-                    : "bg-gradient-to-br from-sakura-300 to-sakura-500 text-white"
-                }`}
-              >
-                {m.sender === "user" ? <User className="w-4 h-4" /> : <Bot className="w-4 h-4" />}
-              </div>
+              {m.sender === "user" ? (
+                <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 bg-gradient-to-br from-sky-soft-300 to-sky-soft-500 text-white">
+                  <User className="w-4 h-4" />
+                </div>
+              ) : (
+                <CharacterAvatar
+                  name={character?.name ?? "居民"}
+                  avatarUrl={character?.avatar_url}
+                  themeColor={
+                    typeof character?.traits?.favorite_color === "string"
+                      ? character.traits.favorite_color
+                      : undefined
+                  }
+                  occupation={character?.occupation}
+                  size="sm"
+                  className="!w-8 !h-8 !rounded-xl shrink-0"
+                />
+              )}
               <div className={`max-w-[75%] ${m.sender === "user" ? "items-end" : "items-start"}`}>
                 <div
                   className={`px-4 py-2.5 rounded-2xl text-sm leading-relaxed ${
@@ -385,19 +450,55 @@ function ChatPage() {
                 <div className="px-4 py-2.5 rounded-2xl text-sm bg-gradient-to-r from-sky-soft-300 to-sky-soft-400 text-white rounded-tr-md opacity-85">
                   {optimisticText}
                 </div>
-                {streamingContent === null && (
-                  <span className="text-[10px] text-twilight-300 mt-1 block px-1 animate-pulse">
-                    对方正在思考...
+              </div>
+            </div>
+          )}
+          {isSending && streamingContent === null && (
+            <div className="flex gap-3">
+              <CharacterAvatar
+                name={character?.name ?? "居民"}
+                avatarUrl={character?.avatar_url}
+                themeColor={
+                  typeof character?.traits?.favorite_color === "string"
+                    ? character.traits.favorite_color
+                    : undefined
+                }
+                occupation={character?.occupation}
+                size="sm"
+                className="!w-8 !h-8 !rounded-xl shrink-0"
+              />
+              <div className="max-w-[75%]">
+                <div className="px-4 py-2.5 rounded-2xl text-xs leading-relaxed bg-white/80 text-twilight-400 rounded-tl-md border border-sakura-200/50 shadow-sm inline-flex items-center gap-2">
+                  <span className="inline-flex gap-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-sakura-400 animate-bounce" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-sakura-400 animate-bounce [animation-delay:120ms]" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-sakura-400 animate-bounce [animation-delay:240ms]" />
                   </span>
-                )}
+                  <span>
+                    {character?.name ?? "对方"}正在
+                    {character?.state?.location
+                      ? `${describeScene(character.state.location, "小镇")}里`
+                      : ""}
+                    组织回复…
+                  </span>
+                </div>
               </div>
             </div>
           )}
           {streamingContent !== null && (
             <div className="flex gap-3">
-              <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 bg-gradient-to-br from-sakura-300 to-sakura-500 text-white">
-                <Bot className="w-4 h-4" />
-              </div>
+              <CharacterAvatar
+                name={character?.name ?? "居民"}
+                avatarUrl={character?.avatar_url}
+                themeColor={
+                  typeof character?.traits?.favorite_color === "string"
+                    ? character.traits.favorite_color
+                    : undefined
+                }
+                occupation={character?.occupation}
+                size="sm"
+                className="!w-8 !h-8 !rounded-xl shrink-0"
+              />
               <div className="max-w-[75%]">
                 <div className="px-4 py-2.5 rounded-2xl text-sm leading-relaxed bg-white/80 text-twilight-600 rounded-tl-md border border-sakura-200/60 shadow-sm">
                   {streamingContent || <span className="text-twilight-300">正在输入……</span>}
@@ -412,12 +513,13 @@ function ChatPage() {
 
       <div className="flex gap-3 items-end">
         <textarea
+          ref={textareaRef}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder={voiceInput.listening ? "正在聆听语音输入..." : "输入消息..."}
           rows={1}
-          className="flex-1 px-4 py-3 rounded-2xl bg-white/70 border border-white/40 text-sm text-twilight-600 placeholder-twilight-300 resize-none focus:outline-none focus:border-sakura-300/50 transition-colors"
+          className="flex-1 px-4 py-3 rounded-2xl bg-white/70 border border-white/40 text-sm text-twilight-600 placeholder-twilight-300 resize-none max-h-32 overflow-y-auto focus:outline-none focus:border-sakura-300/50 transition-colors"
         />
         {voiceInput.supported && (
           <button
