@@ -157,8 +157,9 @@ class OneBotDispatchMixin:
             presented = websocket.query_params.get("access_token")
             if not presented:
                 auth_header = websocket.headers.get("authorization", "")
-                if auth_header.startswith("Bearer "):
-                    presented = auth_header[7:]
+                auth_parts = auth_header.split(" ", 1)
+                if len(auth_parts) == 2 and auth_parts[0].lower() == "bearer":
+                    presented = auth_parts[1].strip() or None
             if not presented or not secrets.compare_digest(presented, expected):
                 logger.warning("onebot_auth_failed")
                 await websocket.close(code=1008, reason="invalid access token")

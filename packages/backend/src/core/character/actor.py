@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
@@ -97,8 +96,12 @@ class CharacterActor:
         self._running = False
         if self._task is not None and not self._task.done():
             self._task.cancel()
-            with suppress(asyncio.CancelledError):
+            try:
                 await asyncio.wait_for(self._task, timeout=timeout)
+            except asyncio.CancelledError:
+                pass
+            except TimeoutError:
+                logger.warning("actor_stop_timeout", character_id=str(self.character_id), timeout=timeout)
         self._task = None
         ACTOR_MAILBOX_DEPTH.labels(character_id=str(self.character_id)).set(0)
 
@@ -194,11 +197,11 @@ class ActorSupervisor:
         return enqueued
 
     async def prune_inactive(self, active_ids: set[UUID]) -> int:
-        """停止并回收已下线角色的 Actor。"""
+        """并行停止并回收已下线角色的 Actor。"""
         stale = [cid for cid in self._actors if cid not in active_ids]
-        for cid in stale:
-            actor = self._actors.pop(cid)
-            await actor.stop()
+        actors = [self._actors.pop(cid) for cid in stale]
+        if actors:
+            await asyncio.gather(*(actor.stop() for actor in actors))
         return len(stale)
 
     async def drain(self, timeout: float = 10.0) -> None:
@@ -210,11 +213,12 @@ class ActorSupervisor:
             timeout=timeout,
         )
 
-    async def stop_all(self) -> None:
+    async def stop_all(self, timeout: float = 5.0) -> None:
+        """并行停止所有活跃 Actor，防止多角色超时串行累加阻塞容器优雅停机。"""
         actors = list(self._actors.values())
         self._actors.clear()
-        for actor in actors:
-            await actor.stop()
+        if actors:
+            await asyncio.gather(*(actor.stop(timeout=timeout) for actor in actors))
 
     @property
     def active_count(self) -> int:

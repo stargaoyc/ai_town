@@ -57,6 +57,16 @@ class DB:
             duration = time.perf_counter() - start_times.pop()
             DB_QUERY_DURATION.observe(duration)
 
+        @event.listens_for(self.engine.sync_engine, "handle_error")
+        def on_error(context: Any) -> None:  # noqa: ANN401
+            # 查询抛错时不触发 after_cursor_execute，必须弹出对应时间戳防止连接池栈泄漏与后续耗时失真
+            conn = getattr(context, "connection", None)
+            if conn is None:
+                return
+            start_times = conn.info.get("_query_start_time")
+            if start_times:
+                start_times.pop()
+
     @asynccontextmanager
     async def session(self) -> AsyncIterator[AsyncSession]:
         async with self.session_factory() as s:

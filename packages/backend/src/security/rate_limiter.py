@@ -19,10 +19,10 @@ from structlog import get_logger
 logger = get_logger(__name__)
 
 
-# 固定窗口限流原子脚本：INCR 后仅在计数为 1（窗口首个请求）时设置 EXPIRE
+# 固定窗口限流原子脚本：首次递增或缺失 TTL（自愈防永久锁死）时设置 EXPIRE
 _RATE_LIMIT_LUA = """
 local count = redis.call('incr', KEYS[1])
-if count == 1 then
+if count == 1 or redis.call('ttl', KEYS[1]) < 0 then
   redis.call('expire', KEYS[1], ARGV[1])
 end
 return count
@@ -114,31 +114,6 @@ class RateLimiter:
             )
 
         return allowed
-
-    async def get_remaining(
-        self,
-        key: str,
-        max_requests: int,
-        window_seconds: int,
-    ) -> int:
-        """返回剩余配额
-
-        注意：本方法仅查询当前计数，不递增。
-        若窗口已过期（key 不存在），返回 max_requests（即满配额）。
-
-        Args:
-            key: 业务标识
-            max_requests: 窗口内允许的最大请求数
-            window_seconds: 窗口时长（秒，保留用于未来扩展，当前未使用）
-
-        Returns:
-            剩余可用请求数（最小为 0）
-        """
-        full_key = self._build_key(key)
-        raw = await self.redis.get(full_key)
-        count = int(raw) if raw is not None else 0
-        remaining = max_requests - count
-        return max(remaining, 0)
 
     async def reset(self, key: str) -> None:
         """重置计数器（清空当前窗口的请求计数）

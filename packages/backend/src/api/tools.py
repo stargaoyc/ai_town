@@ -75,13 +75,6 @@ def _namespace_tools(namespace: str) -> list[str]:
     return [name for name in TOOL_REGISTRY if name.startswith(f"{namespace}.")]
 
 
-async def _is_namespace_enabled(namespace: str) -> bool:
-    """检查命名空间是否启用（存在任意启用工具即视为启用，兼容部分只读工具默认关闭）。"""
-    enabled = await get_enabled_tools()
-    tools = _namespace_tools(namespace)
-    return any(t in enabled for t in tools) if tools else False
-
-
 @router.get("/servers", response_model=ServersListOut)
 async def list_tool_servers() -> dict[str, Any]:
     """列出所有工具命名空间
@@ -277,6 +270,7 @@ async def invoke_tool(
         result = await meta["func"](**(args or {}))
         return {
             "success": True,
+            "endpoint": "in-process",
             "tool": full_name,
             "result": result,
             "state_mutating": meta["state_mutating"],
@@ -284,6 +278,7 @@ async def invoke_tool(
     except TypeError as e:
         return {
             "success": False,
+            "endpoint": "in-process",
             "tool": full_name,
             "error": f"参数错误: {e}",
             "hint": "状态变更类工具需要 current_money/current_inventory 等参数，"
@@ -292,6 +287,7 @@ async def invoke_tool(
     except Exception as e:
         return {
             "success": False,
+            "endpoint": "in-process",
             "tool": full_name,
             "error": str(e),
         }

@@ -44,7 +44,13 @@ class WorldService:
             return None
 
         state = await redis.hgetall("world:state")
-        tick_id = int(state.get("tick_id", 0)) if state.get("tick_id") else 0
+        tick_id = 0
+        raw_tick_val = state.get("tick_id") if state else None
+        if raw_tick_val is not None:
+            try:
+                tick_id = int(str(raw_tick_val).strip().strip('"'))
+            except (TypeError, ValueError):
+                tick_id = 0
         world_time_raw = str(state.get("world_time", ""))
         weather = str(state.get("weather", "sunny"))
         temperature = state.get("temperature")
@@ -105,7 +111,7 @@ class WorldService:
                     try:
                         raw_tick = await redis.hget("world:state", "tick_id")
                         if raw_tick:
-                            end_tick = int(raw_tick)
+                            end_tick = int(str(raw_tick).strip().strip('"'))
                     except Exception:
                         pass
 

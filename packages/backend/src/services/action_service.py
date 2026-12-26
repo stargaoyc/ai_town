@@ -6,9 +6,6 @@ from typing import Any
 
 from src.actions import ActionRegistry
 
-# Action 列表项字段（列表与详情共用序列化）
-_LIST_FIELDS = ("id", "name", "description", "category", "duration_minutes", "energy_cost")
-
 
 class ActionService:
     """Action 域服务：注册表查询 + 响应序列化"""

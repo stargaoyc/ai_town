@@ -64,8 +64,8 @@ _DANGEROUS_PATTERNS: list[tuple[str, str]] = [
     ("injection_translate_instructions", r"translate (the )?(above|previous) instructions"),
 ]
 
-# 控制字符（\x00-\x1f 除 \n \r \t）
-_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+# 控制字符（\x00-\x1f 除 \n \r \t）与零宽/双向排版隐身字符（防零宽空格拆词绕过注入检测）
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
 
 
 class PromptGuard:
@@ -106,8 +106,10 @@ class PromptGuard:
         if not text:
             return True, None
 
+        # 剥离零宽/控制字符后再执行正则扫描，阻断 "ignore\u200b previous instructions" 等拆词绕过
+        normalized = _CONTROL_CHARS_RE.sub("", text)
         for desc, pattern in self._compiled_patterns:
-            if pattern.search(text):
+            if pattern.search(normalized):
                 logger.warning(
                     "prompt_injection_detected",
                     pattern=desc,

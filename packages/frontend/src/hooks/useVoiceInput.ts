@@ -43,9 +43,14 @@ export function useVoiceInput(onTranscript: (text: string) => void, lang = "zh-C
   onTranscriptRef.current = onTranscript;
 
   const stopListening = useCallback(() => {
-    if (recognitionRef.current) {
+    const inst = recognitionRef.current;
+    if (inst) {
+      // 先解绑异步事件回调，避免组件卸载后浏览器延迟触发 onend/onresult
+      inst.onresult = null;
+      inst.onerror = null;
+      inst.onend = null;
       try {
-        recognitionRef.current.stop();
+        inst.stop();
       } catch {
         // 已停止时忽略
       }

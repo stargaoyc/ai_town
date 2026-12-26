@@ -247,3 +247,12 @@ def test_calculate_duration_indoor_storm_neutralized() -> None:
     outdoor = calc.calculate_duration(10, weather="stormy", is_outdoor=True)
     assert indoor == 10
     assert outdoor == 15
+
+
+def test_crowdedness_and_stamina_multipliers_clamp_out_of_range_inputs() -> None:
+    """越界输入（拥挤度 >1 或体力 <0）须钳制在 1.5x 上限，避免异常耗时爆炸"""
+    calc = DurationCalculator()
+    assert calc._crowdedness_multiplier(5.0) == pytest.approx(1.5)
+    assert calc._crowdedness_multiplier(-2.0) == pytest.approx(1.0)
+    assert calc._stamina_multiplier(-50) == pytest.approx(1.5)
+    assert calc._stamina_multiplier(200) == pytest.approx(1.0)

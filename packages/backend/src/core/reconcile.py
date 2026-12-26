@@ -104,9 +104,11 @@ SessionFactory = Any  # () -> AbstractAsyncContextManager[AsyncSession]
 
 
 def _expected_occupancy(rows: list[tuple[Character, CharacterState]]) -> dict[str, int]:
-    """从 (Character, CharacterState) 行集推导各场景期望在场人数"""
+    """从 (Character, CharacterState) 行集推导各场景期望在场人数（仅统计活跃角色，与地图口径一致）。"""
     counts: dict[str, int] = {}
-    for _character, pg_state in rows:
+    for character, pg_state in rows:
+        if getattr(character, "is_active", True) is False:
+            continue
         loc = pg_state.location
         if loc:
             counts[loc] = counts.get(loc, 0) + 1
@@ -114,13 +116,15 @@ def _expected_occupancy(rows: list[tuple[Character, CharacterState]]) -> dict[st
 
 
 async def _reconcile_scene_visitors(redis: Redis, rows: list[tuple[Character, CharacterState]]) -> int:
-    """按 PG location 单向校准 `world:scene:visitors`、`current_count` 与 `scene:{id}:characters`。"""
+    """按活跃角色 PG location 单向校准 `world:scene:visitors`、`current_count` 与 `scene:{id}:characters`。"""
     from src.modules.town.loader import SceneLoader
     from src.observability.metrics import RECONCILE_DRIFT_TOTAL, RECONCILE_REPAIR_TOTAL
 
     expected = _expected_occupancy(rows)
     expected_members: dict[str, set[str]] = {}
     for character, pg_state in rows:
+        if getattr(character, "is_active", True) is False:
+            continue
         if pg_state.location:
             expected_members.setdefault(pg_state.location, set()).add(str(character.id))
 
@@ -136,9 +140,13 @@ async def _reconcile_scene_visitors(redis: Redis, rows: list[tuple[Character, Ch
     drifted = {sid: cnt for sid, cnt in expected.items() if actual.get(sid, 0) != cnt}
     stale = [sid for sid in actual if sid not in expected and actual[sid] != 0]
 
-    # 批量 pipeline 检查活跃场景成员 Set 是否与 PG 一致（N RTT -> 1 RTT）
+    # 批量 pipeline 检查全部已注册及活跃场景成员 Set 是否与 PG 一致（含 visitors 已归零但成员 Set 残留的僵尸场景）
+    from src.runtime import get_scene_loader
+
+    scene_loader = get_scene_loader()
+    known_scenes = set(scene_loader.get_all_scenes().keys()) if scene_loader is not None else set()
     member_drifted: set[str] = set()
-    check_scenes = sorted(set(expected_members) | set(actual))
+    check_scenes = sorted(set(expected_members) | set(actual) | known_scenes)
     if check_scenes:
         if hasattr(redis, "pipeline"):
             read_pipe = redis.pipeline(transaction=False)
@@ -194,113 +202,129 @@ async def run_reconciliation(redis: Redis, session_factory: SessionFactory) -> d
 
     stats = {"missing_keys": 0, "value_drift": 0, "repairs": 0}
 
+    # 阶段一（短会话）：读取权威快照后立即归还 PG 连接，避免持事务等待全量 Redis RTT
     async with session_factory() as session:
         rows = (await session.execute(select(Character, CharacterState).join(CharacterState))).unique().all()
-        by_id = {character.id: (character, pg_state) for character, pg_state in rows}
 
-        prioritized: list[str] = []
-        while True:
-            cid_raw = await redis.spop(_PRIORITIZE_KEY)
-            if cid_raw is None:
-                break
-            cid_str = cid_raw.decode("utf-8") if isinstance(cid_raw, bytes | bytearray) else str(cid_raw)
-            prioritized.append(cid_str)
+    by_id = {character.id: (character, pg_state) for character, pg_state in rows}
 
-        ordered: list[tuple[Character, CharacterState]] = []
-        seen: set[Any] = set()
-        for cid_str in prioritized:
-            try:
-                from uuid import UUID
+    prioritized: list[str] = []
+    while True:
+        cid_raw = await redis.spop(_PRIORITIZE_KEY)
+        if cid_raw is None:
+            break
+        cid_str = cid_raw.decode("utf-8") if isinstance(cid_raw, bytes | bytearray) else str(cid_raw)
+        prioritized.append(cid_str)
 
-                cid = UUID(cid_str)
-            except ValueError:
-                continue
-            pair = by_id.get(cid)
-            if pair is not None and cid not in seen:
-                ordered.append(pair)
-                seen.add(cid)
-        for character, pg_state in rows:
-            if character.id not in seen:
-                ordered.append((character, pg_state))
-                seen.add(character.id)
+    ordered: list[tuple[Character, CharacterState]] = []
+    seen: set[Any] = set()
+    for cid_str in prioritized:
+        try:
+            from uuid import UUID
 
-        for character, pg_state in ordered:
-            key = f"char:{character.id}:state"
-            pipe = redis.pipeline(transaction=False)
-            pipe.exists(key)
-            pipe.hgetall(key)
-            exists, raw_hash = await pipe.execute()
+            cid = UUID(cid_str)
+        except ValueError:
+            continue
+        pair = by_id.get(cid)
+        if pair is not None and cid not in seen:
+            ordered.append(pair)
+            seen.add(cid)
+    for character, pg_state in rows:
+        if character.id not in seen:
+            ordered.append((character, pg_state))
+            seen.add(character.id)
 
-            if not exists:
-                await restore_character_to_redis(redis, pg_state)
-                stats["missing_keys"] += 1
-                stats["repairs"] += 1
-                RECONCILE_DRIFT_TOTAL.labels(kind="missing_key").inc()
-                RECONCILE_REPAIR_TOTAL.labels(direction="pg_to_redis").inc()
-                logger.warning("reconcile_missing_key_rehydrated", character_id=str(character.id))
-                continue
+    # 阶段二（事务外单次 pipeline）：批量拉取全部角色热缓存（N RTT -> 1 RTT）
+    redis_snapshots: list[tuple[Any, dict[Any, Any]]] = []
+    if ordered:
+        if hasattr(redis, "pipeline"):
+            read_pipe = redis.pipeline(transaction=False)
+            for character, _pg_state in ordered:
+                key = f"char:{character.id}:state"
+                read_pipe.exists(key)
+                read_pipe.hgetall(key)
+            raw_batch = await read_pipe.execute()
+            for idx in range(len(ordered)):
+                redis_snapshots.append((raw_batch[idx * 2], raw_batch[idx * 2 + 1] or {}))
+        else:
+            for character, _pg_state in ordered:
+                key = f"char:{character.id}:state"
+                redis_snapshots.append((await redis.exists(key), await redis.hgetall(key) or {}))
 
-            drift = collect_drift(pg_state, raw_hash)
-            if not drift:
-                continue
+    # 阶段三：逐个核验漂移，仅在发现字段漂移时按需开极短 PG 会话复核 version
+    for (character, pg_state), (exists, raw_hash) in zip(ordered, redis_snapshots, strict=True):
+        key = f"char:{character.id}:state"
+        if not exists:
+            await restore_character_to_redis(redis, pg_state)
+            stats["missing_keys"] += 1
+            stats["repairs"] += 1
+            RECONCILE_DRIFT_TOTAL.labels(kind="missing_key").inc()
+            RECONCILE_REPAIR_TOTAL.labels(direction="pg_to_redis").inc()
+            logger.warning("reconcile_missing_key_rehydrated", character_id=str(character.id))
+            continue
 
-            tick_lock_key = f"{TICK_LOCK_PREFIX}{character.id}"
-            repair_token = await try_acquire_lock(redis, tick_lock_key, SHORT_CRITICAL_SECTION_TTL)
-            if repair_token is None:
-                logger.info("reconcile_repair_skipped_tick_active", character_id=str(character.id))
-                continue
-            try:
-                fresh_version = await session.scalar(
+        drift = collect_drift(pg_state, raw_hash)
+        if not drift:
+            continue
+
+        tick_lock_key = f"{TICK_LOCK_PREFIX}{character.id}"
+        repair_token = await try_acquire_lock(redis, tick_lock_key, SHORT_CRITICAL_SECTION_TTL)
+        if repair_token is None:
+            logger.info("reconcile_repair_skipped_tick_active", character_id=str(character.id))
+            continue
+        try:
+            async with session_factory() as verify_session:
+                fresh_version = await verify_session.scalar(
                     select(CharacterState.version).where(CharacterState.character_id == character.id)
                 )
-                if fresh_version is None or int(fresh_version) != int(pg_state.version):
-                    logger.debug("reconcile_skip_stale_snapshot", character_id=str(character.id))
-                    continue
-                from src.core.locks import fenced_state_delete, fenced_state_write
-                from src.core.state_codec import encode_state_mapping
+            if fresh_version is None or int(fresh_version) != int(pg_state.version):
+                logger.debug("reconcile_skip_stale_snapshot", character_id=str(character.id))
+                continue
+            from src.core.locks import fenced_state_delete, fenced_state_write
+            from src.core.state_codec import encode_state_mapping
 
-                non_null_fields = {f: getattr(pg_state, f) for f in drift if getattr(pg_state, f) is not None}
-                null_fields = [f for f in drift if getattr(pg_state, f) is None]
+            non_null_fields = {f: getattr(pg_state, f) for f in drift if getattr(pg_state, f) is not None}
+            null_fields = [f for f in drift if getattr(pg_state, f) is None]
 
-                written = True
-                if non_null_fields:
-                    written = await fenced_state_write(
-                        redis,
-                        tick_lock_key,
-                        repair_token,
-                        key,
-                        encode_state_mapping(non_null_fields),
-                    )
-                if written and null_fields:
-                    written = await fenced_state_delete(
-                        redis,
-                        tick_lock_key,
-                        repair_token,
-                        key,
-                        null_fields,
-                    )
-                if not written:
-                    logger.warning("reconcile_repair_fenced_rejected", character_id=str(character.id))
-                    continue
-            finally:
-                try:
-                    await release_lock(redis, tick_lock_key, repair_token)
-                except Exception:
-                    logger.warning("reconcile_repair_lock_release_failed", character_id=str(character.id))
+            written = True
+            if non_null_fields:
+                written = await fenced_state_write(
+                    redis,
+                    tick_lock_key,
+                    repair_token,
+                    key,
+                    encode_state_mapping(non_null_fields),
+                )
+            if written and null_fields:
+                written = await fenced_state_delete(
+                    redis,
+                    tick_lock_key,
+                    repair_token,
+                    key,
+                    null_fields,
+                )
+            if not written:
+                logger.warning("reconcile_repair_fenced_rejected", character_id=str(character.id))
+                continue
+        finally:
+            try:
+                await release_lock(redis, tick_lock_key, repair_token)
+            except Exception:
+                logger.warning("reconcile_repair_lock_release_failed", character_id=str(character.id))
 
-            stats["value_drift"] += 1
-            stats["repairs"] += 1
-            RECONCILE_DRIFT_TOTAL.labels(kind="value_drift").inc()
-            RECONCILE_REPAIR_TOTAL.labels(direction="pg_to_redis").inc()
-            logger.warning(
-                "reconcile_drift_detected",
-                character_id=str(character.id),
-                fields=drift,
-                direction="pg_to_redis",
-                pg_version=int(pg_state.version),
-            )
+        stats["value_drift"] += 1
+        stats["repairs"] += 1
+        RECONCILE_DRIFT_TOTAL.labels(kind="value_drift").inc()
+        RECONCILE_REPAIR_TOTAL.labels(direction="pg_to_redis").inc()
+        logger.warning(
+            "reconcile_drift_detected",
+            character_id=str(character.id),
+            fields=drift,
+            direction="pg_to_redis",
+            pg_version=int(pg_state.version),
+        )
 
-        stats["scene_visitors_repairs"] = await _reconcile_scene_visitors(redis, rows)
+    stats["scene_visitors_repairs"] = await _reconcile_scene_visitors(redis, rows)
 
     if stats["repairs"]:
         logger.info("reconciliation_completed_with_repairs", **stats)

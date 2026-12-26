@@ -32,9 +32,13 @@ class CharacterRepository(BaseRepository[Character]):
         result = await self.session.execute(stmt)
         return list(result.scalars())
 
-    async def get_all_states(self) -> list[CharacterState]:
-        """获取所有角色的实时状态（启动回灌用）"""
+    async def get_all_states(self, *, active_only: bool = False) -> list[CharacterState]:
+        """获取角色实时状态（active_only=True 时仅返回活跃角色，与地图及场景占用口径保持一致）。"""
         stmt = select(CharacterState)
+        if active_only:
+            stmt = stmt.join(Character, Character.id == CharacterState.character_id).where(
+                Character.is_active.is_(True)
+            )
         result = await self.session.execute(stmt)
         return list(result.scalars())
 
@@ -166,7 +170,12 @@ class CharacterRepository(BaseRepository[Character]):
         await self.session.execute(delete(Character).where(Character.id == character_id))
         await self.session.flush()
 
-        if redis is not None:
+        async def _cleanup_caches() -> None:
+            from src.memory.retrieval_service import invalidate_retrieval_cache
+
+            invalidate_retrieval_cache(character_id)
+            if redis is None:
+                return
             cid_str = str(character_id)
             await redis.delete(
                 f"char:{cid_str}:state",
@@ -189,6 +198,11 @@ class CharacterRepository(BaseRepository[Character]):
                     vis = await redis.hincrby("world:scene:visitors", old_location, -1)
                     if vis <= 0:
                         await redis.hdel("world:scene:visitors", old_location)
+
+        from src.db.session import register_post_commit
+
+        if not register_post_commit(self.session, _cleanup_caches):
+            await _cleanup_caches()
 
         logger.info(
             "character_deleted",

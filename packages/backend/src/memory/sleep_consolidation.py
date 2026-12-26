@@ -122,7 +122,9 @@ class SleepConsolidationService:
         window_seconds: float | None = None,
     ) -> dict[str, Any]:
         """对单个处于睡眠时段的角色执行日终记忆整合与关系印象刷新。"""
-        world_date = world_now.date().isoformat()
+        # 逻辑睡眠日（减 12h 归属同一夜班日）：确保 early_bird(22-6)/normal(23-7)/night_owl(2-10)
+        # 跨过午夜 00:00 时仍共享同一幂等槽，彻底杜绝同一晚重复整合两次
+        world_date = (world_now - timedelta(hours=12)).date().isoformat()
         if await self._has_daily_slot(character_id, world_date):
             return {"consolidated": False, "reason": "already_consolidated"}
 
@@ -213,6 +215,7 @@ class SleepConsolidationService:
                     importance=6,
                     source_type="reflection",
                     trust_level=TrustLevel.AGENT_OBSERVED.value,
+                    skip_llm_scoring=True,
                 )
                 if top_partner_id is not None and partner_note and self.redis is not None:
                     graph = RelationGraph(session, self.redis)

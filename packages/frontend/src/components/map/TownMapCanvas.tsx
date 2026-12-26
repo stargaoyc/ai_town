@@ -52,8 +52,11 @@ export function TownMapCanvas({
       >
         <svg
           viewBox="0 0 1000 640"
-          className="w-full h-auto min-w-[680px] select-none transition-transform duration-300 origin-top-left"
-          style={{ transform: `scale(${zoom})` }}
+          className="h-auto select-none transition-all duration-200 block"
+          style={{
+            width: `${Math.round(zoom * 100)}%`,
+            minWidth: `${Math.round(680 * zoom)}px`,
+          }}
         >
           <defs>
             <radialGradient id="town-sun" cx="85%" cy="12%" r="35%">

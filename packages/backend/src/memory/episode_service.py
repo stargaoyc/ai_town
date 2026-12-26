@@ -225,15 +225,3 @@ class EpisodeService:
             else "rule",
         )
         return saved
-
-    async def get_recent(self, character_id: UUID, limit: int = 50) -> list[MemoryEpisode]:
-        """获取最近记忆
-
-        Args:
-            character_id: 角色 ID
-            limit: 返回数量限制
-
-        Returns:
-            最近的记忆列表（按时间倒序）
-        """
-        return await self.repo.recent(character_id, limit)

@@ -113,14 +113,21 @@ async def get_world_info() -> dict[str, Any]:
         }
 
     try:
-        raw_state = await r.hgetall(WORLD_STATE_KEY)
-        state = {k: _decode(v) for k, v in raw_state.items()}
+        if hasattr(r, "pipeline"):
+            pipe = r.pipeline(transaction=False)
+            pipe.hgetall(WORLD_STATE_KEY)
+            pipe.hgetall(WORLD_TIME_KEY)
+            raw_state, raw_time = await pipe.execute()
+        else:
+            raw_state = await r.hgetall(WORLD_STATE_KEY)
+            raw_time = await r.hgetall(WORLD_TIME_KEY)
+        state = {_decode(k): _decode(v) for k, v in (raw_state or {}).items()}
+        time_state = {_decode(k): _decode(v) for k, v in (raw_time or {}).items()} if raw_time else {}
 
-        # 详细时间状态（季节/时段）单独存储在 world:state:time
-        raw_time = await r.hgetall(WORLD_TIME_KEY)
-        time_state = {k: _decode(v) for k, v in raw_time.items()} if raw_time else {}
-
-        tick_id = int(state.get("tick_id") or 0)
+        try:
+            tick_id = int(state.get("tick_id") or 0)
+        except (TypeError, ValueError):
+            tick_id = 0
 
         logger.info(
             "get_world_info_called",

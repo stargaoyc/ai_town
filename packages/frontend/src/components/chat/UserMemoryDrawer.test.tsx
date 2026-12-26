@@ -1,0 +1,100 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { UserMemoryDrawer } from "./UserMemoryDrawer";
+
+const confirmMutate = vi.fn();
+const correctMutate = vi.fn();
+const forgetMutate = vi.fn();
+
+vi.mock("@/lib/queries", () => ({
+  usePersonMemory: () => ({
+    data: { data: { content: "喜欢在雨天喝乌龙茶并逛书店。" } },
+  }),
+  usePersonMemoryEntries: () => ({
+    isLoading: false,
+    data: {
+      data: [
+        {
+          id: "entry-1",
+          content: "用户最喜欢喝美式咖啡",
+          platform: "web",
+          trust_level: "user_tentative",
+          created_at: "2026-12-24T10:00:00Z",
+        },
+      ],
+    },
+  }),
+  useCharacterCommitments: () => ({
+    data: { data: [] },
+  }),
+  useConfirmPersonMemoryEntry: () => ({
+    mutate: confirmMutate,
+    isPending: false,
+  }),
+  useCorrectPersonMemoryEntry: () => ({
+    mutate: correctMutate,
+    isPending: false,
+  }),
+  useForgetPersonMemoryEntry: () => ({
+    mutate: forgetMutate,
+    isPending: false,
+  }),
+}));
+
+describe("UserMemoryDrawer", () => {
+  beforeEach(() => {
+    confirmMutate.mockReset();
+    correctMutate.mockReset();
+    forgetMutate.mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("支持确认、原位纠正保存与遗忘双时态记忆条目", () => {
+    render(
+      <UserMemoryDrawer
+        open={true}
+        characterId="char-12345678"
+        userId="resident"
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("用户最喜欢喝美式咖啡")).toBeTruthy();
+    expect(screen.getByText("近期推测")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("确认"));
+    expect(confirmMutate).toHaveBeenCalledWith(
+      { characterId: "char-12345678", entryId: "entry-1", userId: "resident" },
+      expect.any(Object),
+    );
+
+    // 进入原位纠正模式并提交新内容
+    fireEvent.click(screen.getByText("纠正"));
+    const input = screen.getByDisplayValue("用户最喜欢喝美式咖啡");
+    fireEvent.change(input, { target: { value: "用户现在改喝乌龙茶了" } });
+    fireEvent.click(screen.getByText("保存"));
+
+    expect(correctMutate).toHaveBeenCalledWith(
+      {
+        characterId: "char-12345678",
+        entryId: "entry-1",
+        content: "用户现在改喝乌龙茶了",
+        userId: "resident",
+      },
+      expect.any(Object),
+    );
+
+    // 取消编辑后点击遗忘
+    fireEvent.click(screen.getByText("取消"));
+    fireEvent.click(screen.getByText("忘掉"));
+    expect(forgetMutate).toHaveBeenCalledWith(
+      { characterId: "char-12345678", entryId: "entry-1", userId: "resident" },
+      expect.any(Object),
+    );
+  });
+});

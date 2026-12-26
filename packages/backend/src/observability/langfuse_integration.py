@@ -20,9 +20,6 @@ logger = get_logger(__name__)
 _langfuse_client: Langfuse | None = None
 _langfuse_unconfigured_warned: bool = False
 
-# prompt/response 截断长度
-_MAX_TEXT_LENGTH = 2000
-
 # 标记 langfuse 是否可用（未安装时降级）
 try:
     from langfuse import Langfuse as _Langfuse

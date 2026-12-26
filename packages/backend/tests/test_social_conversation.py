@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import builtins
+from typing import Any
 
 import pytest
 
@@ -121,3 +122,46 @@ class TestTermination:
         conv3.last_turn_at -= 65
         assert await svc.check_timeout(conv3) is True
         assert conv3.ended_reason == "timeout"
+
+    async def test_dynamic_ttl_covers_idle_window_and_pipeline_pending(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from src.memory.social_conversation import _conv_ttl
+
+        monkeypatch.setattr(settings, "world_tick_seconds", 60, raising=False)
+        monkeypatch.setattr(settings, "chat_idle_ticks", 5, raising=False)
+        assert _conv_ttl() >= 360
+
+        pipe_calls = 0
+
+        class _PipeFakeRedis(FakeRedis):
+            def pipeline(self, transaction: bool = False) -> Any:
+                del transaction
+                parent = self
+
+                class _P:
+                    def __init__(self) -> None:
+                        self._ops: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+
+                    def __getattr__(self, name: str) -> Any:
+                        def _rec(*args: Any, **kwargs: Any) -> None:
+                            self._ops.append((name, args, kwargs))
+
+                        return _rec
+
+                    async def execute(self) -> list[Any]:
+                        nonlocal pipe_calls
+                        pipe_calls += 1
+                        out: list[Any] = []
+                        for name, args, kwargs in self._ops:
+                            out.append(await getattr(parent, name)(*args, **kwargs))
+                        return out
+
+                return _P()
+
+        fake = _PipeFakeRedis()
+        svc = _make_service(monkeypatch, fake)
+        conv = await svc.create_or_get("char-a", "char-b", "cafe")
+        await svc.advance_turn(conv, speaker="char-a", line="小艾: 你好呀")
+        pipe_before = pipe_calls
+        pending = await svc.pending_for("char-b")
+        assert len(pending) == 1
+        assert pipe_calls == pipe_before + 1

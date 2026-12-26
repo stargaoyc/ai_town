@@ -76,15 +76,6 @@ class SocialConversation:
     def key(conv_id: str) -> str:
         return f"{_CONV_PREFIX}{conv_id}"
 
-    def append_line(self, speaker_name: str, line: str) -> None:
-        """追加单句台词并保留最近窗口。"""
-        self.transcript.append(f"{speaker_name}: {line}")
-        if len(self.transcript) > _TRANSCRIPT_MAX_LINES:
-            self.transcript = self.transcript[-_TRANSCRIPT_MAX_LINES:]
-
-    def transcript_text(self) -> str:
-        return "\n".join(self.transcript)
-
     def to_redis(self) -> dict[str, str]:
         return {
             "id": self.id,
@@ -124,6 +115,12 @@ class SocialConversation:
             ended_reason=data.get("ended_reason") or None,
             transcript=transcript,
         )
+
+
+def _conv_ttl() -> int:
+    """动态会话 TTL：确保严格覆盖 chat_idle_ticks * world_tick_seconds 超时窗口，防未超时提前蒸发。"""
+    idle_window = int(settings.world_tick_seconds * settings.chat_idle_ticks)
+    return max(_CONV_TTL, idle_window + 60)
 
 
 class SocialConversationService:
@@ -179,11 +176,33 @@ class SocialConversationService:
         if not member_ids:
             return []
 
+        ordered_ids = [
+            raw_id.decode("utf-8") if isinstance(raw_id, (bytes, bytearray)) else str(raw_id) for raw_id in member_ids
+        ]
+        loaded_convs: list[tuple[str, SocialConversation | None]] = []
+        if hasattr(redis, "pipeline"):
+            pipe = redis.pipeline(transaction=False)
+            for conv_id in ordered_ids:
+                pipe.hgetall(SocialConversation.key(conv_id))
+            raw_hashes = await pipe.execute()
+            for conv_id, data in zip(ordered_ids, raw_hashes, strict=True):
+                if not data:
+                    loaded_convs.append((conv_id, None))
+                else:
+                    decoded = {
+                        (k.decode("utf-8") if isinstance(k, (bytes, bytearray)) else str(k)): (
+                            v.decode("utf-8") if isinstance(v, (bytes, bytearray)) else str(v)
+                        )
+                        for k, v in data.items()
+                    }
+                    loaded_convs.append((conv_id, SocialConversation.from_redis(decoded)))
+        else:
+            for conv_id in ordered_ids:
+                loaded_convs.append((conv_id, await self.get(conv_id)))
+
         result: list[SocialConversation] = []
         stale_ids: list[str] = []
-        for raw_id in member_ids:
-            conv_id = raw_id.decode("utf-8") if isinstance(raw_id, (bytes, bytearray)) else str(raw_id)
-            conv = await self.get(conv_id)
+        for conv_id, conv in loaded_convs:
             if conv is None or conv.status == "ended":
                 stale_ids.append(conv_id)
                 continue
@@ -206,36 +225,37 @@ class SocialConversationService:
         idx_b = _char_index_key(conv.char_b)
         conv_key = SocialConversation.key(conv.id)
         mapping = conv.to_redis()
+        ttl = _conv_ttl()
 
         if hasattr(redis, "pipeline"):
             pipe = redis.pipeline(transaction=False)
             pipe.hset(conv_key, mapping=mapping)  # type: ignore[arg-type]
-            pipe.expire(conv_key, _CONV_TTL)
+            pipe.expire(conv_key, ttl)
             if conv.status == "ended":
                 pipe.delete(pkey)
                 pipe.srem(idx_a, conv.id)
                 pipe.srem(idx_b, conv.id)
             else:
-                pipe.set(pkey, conv.id, ex=_CONV_TTL)
+                pipe.set(pkey, conv.id, ex=ttl)
                 pipe.sadd(idx_a, conv.id)
-                pipe.expire(idx_a, _CONV_TTL)
+                pipe.expire(idx_a, ttl)
                 pipe.sadd(idx_b, conv.id)
-                pipe.expire(idx_b, _CONV_TTL)
+                pipe.expire(idx_b, ttl)
             await pipe.execute()
             return
 
         await redis.hset(conv_key, mapping=mapping)  # type: ignore[arg-type]
-        await redis.expire(conv_key, _CONV_TTL)
+        await redis.expire(conv_key, ttl)
         if conv.status == "ended":
             await redis.delete(pkey)
             await redis.srem(idx_a, conv.id)
             await redis.srem(idx_b, conv.id)
         else:
-            await redis.set(pkey, conv.id, ex=_CONV_TTL)
+            await redis.set(pkey, conv.id, ex=ttl)
             await redis.sadd(idx_a, conv.id)
-            await redis.expire(idx_a, _CONV_TTL)
+            await redis.expire(idx_a, ttl)
             await redis.sadd(idx_b, conv.id)
-            await redis.expire(idx_b, _CONV_TTL)
+            await redis.expire(idx_b, ttl)
 
     async def advance_turn(
         self,

@@ -3750,7 +3750,7 @@
           "interop"
         ],
         "summary": "Get Town Agent Card",
-        "description": "A2A 标准服务发现端点：暴露 AI Town 能力矩阵与活跃角色技能目录。",
+        "description": "A2A 1.0 标准服务发现端点：暴露 AI Town 能力矩阵、接口绑定与活跃角色技能目录。",
         "operationId": "get_town_agent_card__well_known_agent_json_get",
         "responses": {
           "200": {
@@ -3768,13 +3768,37 @@
         }
       }
     },
+    "/.well-known/agent-card.json": {
+      "get": {
+        "tags": [
+          "interop"
+        ],
+        "summary": "Get Town Agent Card",
+        "description": "A2A 1.0 标准服务发现端点：暴露 AI Town 能力矩阵、接口绑定与活跃角色技能目录。",
+        "operationId": "get_town_agent_card__well_known_agent_card_json_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Town Agent Card  Well Known Agent Card Json Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/characters/{character_id}/agent-card": {
       "get": {
         "tags": [
           "interop"
         ],
         "summary": "Get Character Agent Card",
-        "description": "获取单个角色的标准化 A2A Agent Card。",
+        "description": "获取单个角色的标准化 A2A 1.0 Agent Card。",
         "operationId": "get_character_agent_card_api_v1_characters__character_id__agent_card_get",
         "parameters": [
           {

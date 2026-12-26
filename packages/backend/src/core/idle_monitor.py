@@ -29,9 +29,9 @@ async def record_human_activity(redis: Any | None, *, force: bool = False) -> No
     now_mono = time.monotonic()
     if not force and (now_mono - _last_touch_monotonic) < _THROTTLE_SECONDS:
         return
-    _last_touch_monotonic = now_mono
     try:
         await redis.set(LAST_HUMAN_ACTIVITY_KEY, str(time.time()))
+        _last_touch_monotonic = now_mono
     except Exception as exc:
         logger.debug("human_activity_record_failed", error=str(exc))
 

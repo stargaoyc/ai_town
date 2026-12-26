@@ -188,6 +188,27 @@ def test_mask_sensitive_keys_keeps_normal_fields() -> None:
     assert result["content"] == long_text
 
 
+def test_mask_sensitive_keys_masks_nested_dicts_and_url_sanitizer() -> None:
+    """嵌套字典内的敏感键与扩展敏感模式（cookie/credential）同步脱敏，URL 密码安全打码"""
+    from src.observability.sanitizer import sanitize_url
+
+    event_dict: dict[str, Any] = {
+        "event": "http_debug",
+        "cookie": "sid=abc",
+        "headers": {"Authorization": "Bearer secret", "X-Request-Id": "req-1"},
+        "nested": {"deep": {"private_key": "pem-data"}},
+    }
+    result = mask_sensitive_keys(None, "info", event_dict)
+    assert result["cookie"] == "***"
+    assert result["headers"]["Authorization"] == "***"
+    assert result["headers"]["X-Request-Id"] == "req-1"
+    assert result["nested"]["deep"]["private_key"] == "***"
+    assert sanitize_url("redis://:p%40ss@127.0.0.1:6379/0") == "redis://:***@127.0.0.1:6379/0"
+    assert (
+        sanitize_url("postgresql://ai_town:secret@[::1]:5432/ai_town") == "postgresql://ai_town:***@[::1]:5432/ai_town"
+    )
+
+
 # ---------------------------------------------------------------------------
 # 日志文件轮转
 # ---------------------------------------------------------------------------

@@ -119,10 +119,6 @@ class ModelSourcePool:
             self._clients[index] = client
         return client
 
-    def build_openai_client(self, index: int) -> AsyncOpenAI:
-        """向后兼容别名：返回持久化 AsyncOpenAI 客户端。"""
-        return self.get_client(index)
-
     def mark_success(self, index: int) -> None:
         self._states[index].failed_at = None
 

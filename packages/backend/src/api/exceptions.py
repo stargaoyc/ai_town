@@ -23,13 +23,14 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
     trace_id = str(uuid.uuid4())
 
     if isinstance(exc, HTTPException):
-        # HTTPException 透传，但统一格式
+        # HTTPException 透传（保留 Retry-After / WWW-Authenticate 等标准响应头）
         return JSONResponse(
             status_code=exc.status_code,
             content={
                 "detail": exc.detail,
                 "trace_id": trace_id,
             },
+            headers=exc.headers,
         )
 
     if isinstance(exc, (ValueError, TypeError)):

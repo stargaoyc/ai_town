@@ -203,9 +203,12 @@ class TestSleepConsolidation:
         assert relation_updates[0]["kwargs"]["notes_ab"] == "很有品味又细心的咖啡同好"
         assert relation_updates[0]["kwargs"]["delta_ab"] == 0
 
-        # 同一虚拟日二次触发必须幂等跳过
+        # 同一虚拟日二次触发必须幂等跳过（含跨过午夜 00:00 的同一睡眠夜）
         second = await svc.consolidate_character(char_id, "小艾", world_now=world_now)
         assert second == {"consolidated": False, "reason": "already_consolidated"}
+        after_midnight = datetime(2026, 7, 2, 1, 15, tzinfo=WORLD_TIMEZONE)
+        third = await svc.consolidate_character(char_id, "小艾", world_now=after_midnight)
+        assert third == {"consolidated": False, "reason": "already_consolidated"}
 
 
 class TestTownReplay:

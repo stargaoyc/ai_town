@@ -480,6 +480,7 @@ class TestCharacterTickAndToolsRegressions:
         assert compute_commitment_fulfillment_rate(0, 0) == 1.0
 
     async def test_media_tools_opt_in_and_a2a_feature_flag(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from fastapi import Response as FastAPIResponse
         from starlette.requests import Request
 
         import src.api.interop as interop_mod
@@ -510,7 +511,7 @@ class TestCharacterTickAndToolsRegressions:
             }
         )
         with pytest.raises(HTTPException) as exc_404:
-            await interop_mod.get_town_agent_card(req)
+            await interop_mod.get_town_agent_card(req, FastAPIResponse())
         assert exc_404.value.status_code == 404
 
     async def test_list_tool_servers_marks_partially_enabled_namespace_enabled(

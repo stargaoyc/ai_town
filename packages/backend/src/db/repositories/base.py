@@ -4,14 +4,10 @@
 使用泛型 ModelT 约束每个子类操作的 ORM 模型类型。
 """
 
-from typing import TypeVar
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-
-# 泛型类型变量，表示 Repository 操作的 ORM 模型类型
-ModelT = TypeVar("ModelT")
 
 
 class BaseRepository[ModelT]:

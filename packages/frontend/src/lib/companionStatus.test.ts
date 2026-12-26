@@ -7,6 +7,7 @@ import {
   describeSatiety,
   describeSocialEnergy,
   describeStamina,
+  describeWeather,
 } from "./companionStatus";
 
 describe("companionStatus 自然状态语映射", () => {
@@ -39,5 +40,7 @@ describe("companionStatus 自然状态语映射", () => {
     expect(describeEmotionAtmosphere(null, 0.5)).toBeNull();
     expect(describeRelationCloseness("close_friend", 75)).toBe("很要好的朋友");
     expect(describeRelationCloseness(undefined, 90)).toBe("挚友");
+    expect(describeWeather("sunny")).toBe("晴朗");
+    expect(describeWeather("rainy")).toBe("细雨");
   });
 });

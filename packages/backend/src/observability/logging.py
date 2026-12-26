@@ -73,21 +73,30 @@ def add_trace_context(
     return event_dict
 
 
+def _mask_nested_dict(data: dict[Any, Any], depth: int = 0) -> dict[Any, Any]:
+    """有界递归脱敏嵌套字典（最多 3 层），封堵 headers/payload 等子结构敏感字段泄漏。"""
+    masked: dict[Any, Any] = {}
+    for k, v in data.items():
+        if is_sensitive_key(str(k)):
+            masked[k] = "***"
+        elif depth < 3 and isinstance(v, dict):
+            masked[k] = _mask_nested_dict(v, depth + 1)
+        else:
+            masked[k] = v
+    return masked
+
+
 def mask_sensitive_keys(
     logger: Any,
     method_name: str,
     event_dict: dict[str, Any],
 ) -> dict[str, Any]:
-    """structlog processor：键名命中敏感模式的字段整值打码为 ***
-
-    只做键匹配、不做全文扫描：逐值子串搜索会让每条日志都付出 O(n) 文本
-    开销，而敏感信息泄漏面几乎总是由字段名（password/token/api_key 等）
-    定位的。命中 sanitizer.SENSITIVE_KEY_PATTERNS 即打码，与手动脱敏共用
-    同一模式集合。
-    """
+    """structlog processor：键名命中敏感模式的字段整值打码为 ***（含至多 3 层嵌套字典）。"""
     for key in list(event_dict):
         if is_sensitive_key(str(key)):
             event_dict[key] = "***"
+        elif isinstance(event_dict[key], dict):
+            event_dict[key] = _mask_nested_dict(event_dict[key], depth=1)
     return event_dict
 
 

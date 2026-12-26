@@ -51,9 +51,11 @@ type IncomingFrame =
   | ReplyCancelledFrame
   | ShareFrame
   | ErrorFrame
+  | { type: "pong" }
   | { type: "connected"; character_id: string };
 
 const MAX_RETRIES = 10;
+const CHAT_PING_INTERVAL_MS = 30_000;
 
 export function useChatSocket(
   characterId: string | undefined,
@@ -86,12 +88,20 @@ export function useChatSocket(
     let disposed = false;
     let retryCount = 0;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
     let ws: WebSocket | null = null;
 
     const clearRetryTimer = () => {
       if (retryTimer) {
         clearTimeout(retryTimer);
         retryTimer = null;
+      }
+    };
+
+    const clearPingTimer = () => {
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
       }
     };
 
@@ -106,6 +116,17 @@ export function useChatSocket(
       ws.onopen = () => {
         retryCount = 0;
         setStatus("open");
+        clearPingTimer();
+        // 仅在前台标签页可见时发送 ping 心跳，跨进程刷新 Redis 人类活跃戳且不阻断后台页 Eco 降频
+        pingTimer = setInterval(() => {
+          if (
+            ws &&
+            ws.readyState === WebSocket.OPEN &&
+            (typeof document === "undefined" || document.visibilityState === "visible")
+          ) {
+            ws.send(JSON.stringify({ type: "ping" }));
+          }
+        }, CHAT_PING_INTERVAL_MS);
       };
 
       ws.onmessage = (event) => {
@@ -143,13 +164,15 @@ export function useChatSocket(
       };
 
       ws.onclose = (event) => {
+        clearPingTimer();
         if (disposed) return;
         setStatus("closed");
         setStreamingContent(null);
+        // 断线时务必结算等待态，避免生成中途掉线（如 1006）把输入框永久锁死在 isSending
+        optionsRef.current?.onSettled?.();
         // 1008（策略/鉴权拒绝）属于确定性凭证失效，停止指数重连风暴
         if (event.code === 1008) {
           optionsRef.current?.onError?.("会话鉴权已失效，请重新登录");
-          optionsRef.current?.onSettled?.();
           return;
         }
         if (retryCount < MAX_RETRIES) {
@@ -165,6 +188,7 @@ export function useChatSocket(
     return () => {
       disposed = true;
       clearRetryTimer();
+      clearPingTimer();
       if (ws) {
         ws.onclose = null;
         ws.close();

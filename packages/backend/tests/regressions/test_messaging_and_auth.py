@@ -1032,3 +1032,258 @@ class TestMessagingNotificationsAndEventBusRegressions:
         )
         resp = await sys_mod.receive_alerts(req)
         assert resp.status_code == 204
+
+    async def test_ws_ping_pong_activity_queue_cap_and_dashboard_quote_strip(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.core.idle_monitor as idle_mod
+        import src.messaging.websocket as ws_mod
+
+        kv: dict[str, str] = {}
+
+        class _ActivityRedis:
+            async def set(self, key: str, value: str, ex: int | None = None) -> bool:
+                del ex
+                kv[key] = value
+                return True
+
+            async def hgetall(self, key: str) -> dict[str, str]:
+                if key == "world:state":
+                    return {
+                        "tick_id": '"18"',
+                        "world_time": '"2026-12-25T15:00:00+08:00"',
+                        "weather": '"rainy"',
+                        "day_phase": '"afternoon"',
+                    }
+                return {}
+
+            async def exists(self, key: str) -> int:
+                del key
+                return 1
+
+            async def scard(self, key: str) -> int:
+                del key
+                return 0
+
+        redis = _ActivityRedis()
+        monkeypatch.setattr(idle_mod, "_last_touch_monotonic", 0.0)
+        monkeypatch.setattr("src.runtime.get_redis", lambda: redis)
+        monkeypatch.setattr("src.runtime.get_rate_limiter", lambda: None)
+
+        # 1. _dashboard_snapshot 正确剥离历史引号包裹的 weather / day_phase
+        snap = await ws_mod._dashboard_snapshot(redis, "resident")
+        assert snap["world"]["tick_id"] == 18
+        assert snap["world"]["weather"] == "rainy"
+        assert snap["world"]["day_phase"] == "afternoon"
+
+        # 2. /ws/dashboard 收到 ping 回 pong 并刷新跨进程人类活跃戳
+        token = create_token("resident", claims={"role": "viewer"})
+        dash_in: asyncio.Queue[str | None] = asyncio.Queue()
+        dash_sent: list[dict[str, Any]] = []
+        await dash_in.put(json.dumps({"type": "ping"}))
+
+        class _DashWS:
+            def __init__(self) -> None:
+                self.headers = {"sec-websocket-protocol": f"bearer, {token}"}
+                self.client_state = WebSocketState.CONNECTED
+
+            async def accept(self, subprotocol: str | None = None) -> None:
+                del subprotocol
+
+            async def send_json(self, data: dict[str, Any]) -> None:
+                dash_sent.append(data)
+                if data.get("type") == "pong":
+                    await dash_in.put(None)
+
+            async def receive_text(self) -> str:
+                item = await dash_in.get()
+                if item is None:
+                    raise WebSocketDisconnect(code=1000)
+                return item
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                del code, reason
+                self.client_state = WebSocketState.DISCONNECTED
+
+        kv.clear()
+        monkeypatch.setattr(idle_mod, "_last_touch_monotonic", 0.0)
+        await asyncio.wait_for(ws_mod.ws_dashboard_endpoint(cast(Any, _DashWS())), timeout=2.0)
+        assert any(f.get("type") == "pong" for f in dash_sent)
+        assert idle_mod.LAST_HUMAN_ACTIVITY_KEY in kv
+
+        # 3. /ws/chat 流式回复期间响应 ping 并对超限入站排队帧返回错误提示（防内存无界增长）
+        chat_in: asyncio.Queue[str | None] = asyncio.Queue()
+        chat_sent: list[dict[str, Any]] = []
+        stream_started = asyncio.Event()
+        release_reply = asyncio.Event()
+
+        class _ChatWS:
+            def __init__(self) -> None:
+                self.headers = {"sec-websocket-protocol": f"bearer, {token}"}
+                self.client_state = WebSocketState.CONNECTED
+
+            async def accept(self, subprotocol: str | None = None) -> None:
+                del subprotocol
+
+            async def send_json(self, data: dict[str, Any]) -> None:
+                chat_sent.append(data)
+
+            async def receive_text(self) -> str:
+                item = await chat_in.get()
+                if item is None:
+                    raise WebSocketDisconnect(code=1000)
+                return item
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                del code, reason
+                self.client_state = WebSocketState.DISCONNECTED
+
+        class _SlowSvc:
+            def __init__(self, **kwargs: Any) -> None:
+                del kwargs
+
+            async def handle_user_message(self, **kwargs: Any) -> dict[str, Any]:
+                del kwargs
+                stream_started.set()
+                await release_reply.wait()
+                return {
+                    "content": "ok",
+                    "conversation_id": "",
+                    "message_id": "",
+                    "tokens": 1,
+                    "cost": 0.0,
+                }
+
+        @asynccontextmanager
+        async def _fake_session() -> Any:
+            yield object()
+
+        monkeypatch.setattr(ws_mod, "_get_llm_globals", lambda: async_val((object(), object())))
+        monkeypatch.setattr(ws_mod, "MessageService", _SlowSvc)
+        monkeypatch.setattr(ws_mod.db, "session", _fake_session)
+
+        await chat_in.put(json.dumps({"type": "message", "content": "第一句"}))
+        task = asyncio.create_task(
+            ws_mod.ws_chat_endpoint(cast(Any, _ChatWS()), character_id=str(CHAR_ID), user_id="resident")
+        )
+        await asyncio.wait_for(stream_started.wait(), timeout=2.0)
+        await chat_in.put(json.dumps({"type": "ping"}))
+        for i in range(ws_mod._MAX_QUEUED_WS_MESSAGES + 2):
+            await chat_in.put(json.dumps({"type": "message", "content": f"排队消息-{i}"}))
+        await asyncio.sleep(0.05)
+        release_reply.set()
+        await chat_in.put(None)
+        await asyncio.wait_for(task, timeout=2.0)
+
+        assert any(f.get("type") == "pong" for f in chat_sent)
+        assert any(
+            f.get("type") == "error" and "Too many queued messages" in str(f.get("message", "")) for f in chat_sent
+        )
+
+    async def test_ws_chat_ping_pong_refreshes_human_activity_and_enforces_queue_cap(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.core.idle_monitor as idle_mod
+        import src.messaging.websocket as ws_mod
+
+        kv: dict[str, str] = {}
+
+        class _ActivityRedis:
+            async def set(self, key: str, value: str, ex: int | None = None) -> bool:
+                del ex
+                kv[key] = value
+                return True
+
+        sent_frames: list[dict[str, Any]] = []
+        inbound: asyncio.Queue[str | None] = asyncio.Queue()
+        stream_started = asyncio.Event()
+        release_reply = asyncio.Event()
+
+        class _FakeWS:
+            def __init__(self, token: str) -> None:
+                self.headers = {"sec-websocket-protocol": f"bearer, {token}"}
+                self.client_state = WebSocketState.CONNECTED
+
+            async def accept(self, subprotocol: str | None = None) -> None:
+                del subprotocol
+
+            async def send_json(self, payload: dict[str, Any]) -> None:
+                sent_frames.append(payload)
+
+            async def receive_text(self) -> str:
+                item = await inbound.get()
+                if item is None:
+                    raise WebSocketDisconnect(code=1000)
+                return item
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                del code, reason
+                self.client_state = WebSocketState.DISCONNECTED
+
+        class _GateMessageService:
+            def __init__(self, **kwargs: Any) -> None:
+                del kwargs
+
+            async def handle_user_message(self, **kwargs: Any) -> dict[str, Any]:
+                del kwargs
+                stream_started.set()
+                await release_reply.wait()
+                return {"conversation_id": "", "message_id": "", "content": "ok", "tokens": 1, "cost": 0.0}
+
+        @asynccontextmanager
+        async def _fake_session() -> Any:
+            yield object()
+
+        monkeypatch.setattr(idle_mod, "_last_touch_monotonic", 0.0)
+        monkeypatch.setattr(ws_mod, "_MAX_QUEUED_WS_MESSAGES", 2)
+        monkeypatch.setattr(ws_mod, "_get_llm_globals", lambda: async_val((object(), object())))
+        monkeypatch.setattr(ws_mod, "MessageService", _GateMessageService)
+        monkeypatch.setattr(ws_mod.db, "session", _fake_session)
+        monkeypatch.setattr("src.runtime.get_redis", lambda: _ActivityRedis())
+        monkeypatch.setattr("src.runtime.get_rate_limiter", lambda: None)
+
+        token = create_token("resident", claims={"role": "viewer"})
+        ws = _FakeWS(token)
+        # 1. 空闲态 ping 必须立即回 pong 并刷新跨进程人类活跃戳
+        await inbound.put(json.dumps({"type": "ping"}))
+        await inbound.put(json.dumps({"type": "message", "content": "第一句"}))
+        endpoint_task = asyncio.create_task(ws_mod.ws_chat_endpoint(cast(Any, ws), str(CHAR_ID), user_id="resident"))
+        await asyncio.wait_for(stream_started.wait(), timeout=2.0)
+
+        assert idle_mod.LAST_HUMAN_ACTIVITY_KEY in kv
+        assert any(f.get("type") == "pong" for f in sent_frames)
+
+        # 2. 生成期间连发超过上限的消息，超限帧返回 error 丢弃，不无限堆积内存
+        await inbound.put(json.dumps({"type": "message", "content": "排队1"}))
+        await inbound.put(json.dumps({"type": "message", "content": "排队2"}))
+        await inbound.put(json.dumps({"type": "message", "content": "超限3"}))
+        await asyncio.sleep(0.05)
+        release_reply.set()
+        await inbound.put(None)
+        await asyncio.wait_for(endpoint_task, timeout=2.0)
+
+        assert any(f.get("type") == "error" and "Too many queued" in str(f.get("message")) for f in sent_frames)
+
+    async def test_actor_stop_timeout_returns_cleanly_on_stuck_handler(self) -> None:
+        from src.core.character.actor import ActorEvent, ActorEventKind, CharacterActor
+
+        started = asyncio.Event()
+        unblock = asyncio.Event()
+
+        async def _stuck_handler(cid: UUID, ev: ActorEvent) -> None:
+            del cid, ev
+            started.set()
+            try:
+                await unblock.wait()
+            except asyncio.CancelledError:
+                # 模拟忽略或缓慢清理取消信号的阻塞收尾，验证 stop(timeout=...) 有界返回
+                await asyncio.sleep(2.0)
+
+        actor = CharacterActor(CHAR_ID, _stuck_handler)
+        actor.start()
+        actor.enqueue(ActorEvent(kind=ActorEventKind.TICK))
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+
+        await asyncio.wait_for(actor.stop(timeout=0.05), timeout=1.0)
+        unblock.set()
+        assert actor._task is None

@@ -1765,9 +1765,29 @@ export interface paths {
         };
         /**
          * Get Town Agent Card
-         * @description A2A 标准服务发现端点：暴露 AI Town 能力矩阵与活跃角色技能目录。
+         * @description A2A 1.0 标准服务发现端点：暴露 AI Town 能力矩阵、接口绑定与活跃角色技能目录。
          */
         get: operations["get_town_agent_card__well_known_agent_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/.well-known/agent-card.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Town Agent Card
+         * @description A2A 1.0 标准服务发现端点：暴露 AI Town 能力矩阵、接口绑定与活跃角色技能目录。
+         */
+        get: operations["get_town_agent_card__well_known_agent_card_json_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1785,7 +1805,7 @@ export interface paths {
         };
         /**
          * Get Character Agent Card
-         * @description 获取单个角色的标准化 A2A Agent Card。
+         * @description 获取单个角色的标准化 A2A 1.0 Agent Card。
          */
         get: operations["get_character_agent_card_api_v1_characters__character_id__agent_card_get"];
         put?: never;
@@ -5714,6 +5734,28 @@ export interface operations {
         };
     };
     get_town_agent_card__well_known_agent_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    get_town_agent_card__well_known_agent_card_json_get: {
         parameters: {
             query?: never;
             header?: never;

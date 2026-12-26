@@ -110,8 +110,9 @@ class ScheduleSystem:
         if self._is_in_window(hour, profile.peak_start, profile.peak_end):
             return ActivityLevel.PEAK
 
-        # 睡前/起床后 1 小时为困倦期
-        if hour == profile.sleep_start or hour == profile.sleep_end:
+        # 睡前 1 小时 / 起床后 1 小时为困倦过渡期（原 hour == sleep_start 已被 _is_in_sleep_window 抢先命中，不可达）
+        pre_sleep_hour = (profile.sleep_start - 1) % 24
+        if hour == pre_sleep_hour or hour == profile.sleep_end:
             return ActivityLevel.DROWSY
 
         return ActivityLevel.ACTIVE

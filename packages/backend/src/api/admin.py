@@ -400,7 +400,8 @@ async def import_character_card(
         repo = CharacterRepository(session)
         importer = CharacterImporter(session, redis)
 
-        # 同名角色：更新而非拒绝（保留历史数据，仅刷新档案和初始状态）
+        # 同名角色：默认仅热更静态档案（保留运行期存档），传入 reset_state=True 才重置初始状态
+        reset_state = bool(payload.get("reset_state", False))
         name = data.get("name") if isinstance(data, dict) else None
         existing = await repo.get_by_name(name) if name else None
         updated = False
@@ -408,7 +409,7 @@ async def import_character_card(
 
         try:
             if existing:
-                character = await importer.update_from_dict(existing, data)
+                character = await importer.update_from_dict(existing, data, reset_state=reset_state)
                 updated = True
             else:
                 character = await importer.import_from_dict(data)
@@ -462,6 +463,7 @@ async def import_characters_batch(
     async with db.session() as session:
         repo = CharacterRepository(session)
         importer = CharacterImporter(session, redis)
+        reset_state = bool(payload.get("reset_state", False))
         characters = []
         updated_count = 0
         for i, data in enumerate(docs):
@@ -471,7 +473,7 @@ async def import_characters_batch(
                     name = data.get("name") if isinstance(data, dict) else None
                     existing = await repo.get_by_name(name) if name else None
                     if existing:
-                        character = await importer.update_from_dict(existing, data)
+                        character = await importer.update_from_dict(existing, data, reset_state=reset_state)
                         updated_count += 1
                     else:
                         character = await importer.import_from_dict(data)

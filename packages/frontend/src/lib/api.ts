@@ -1,5 +1,5 @@
 import { adminApi } from "./api-admin";
-import { BASE_URL, getApiKey, getToken, request } from "./api-client";
+import { BASE_URL, buildAuthHeaders, handleUnauthorized, request } from "./api-client";
 import type {
   Action,
   ActionEntry,
@@ -36,13 +36,19 @@ export const api = {
   ...adminApi,
   getAuthMe: () => request<{ user_id: string; role: string; auth_method: string }>("/auth/me"),
 
-  getHealth: () =>
-    fetch("/health").then((r) => r.json()) as Promise<{
-      status: string;
-      world_tick: number;
-      redis: string;
-      degraded_reasons?: string[];
-    }>,
+  getHealth: async (): Promise<{
+    status: string;
+    world_tick: number;
+    redis: string;
+    degraded_reasons?: string[];
+  }> => {
+    const res = await fetch("/health");
+    if (!res.ok) {
+      const error = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(error.detail || `Health check failed (HTTP ${res.status})`);
+    }
+    return res.json();
+  },
 
   getCharacters: (params?: { limit?: number; active_only?: boolean }) => {
     const search = new URLSearchParams();
@@ -275,18 +281,16 @@ export const api = {
     characterId: string,
     userId?: string,
   ): Promise<string> => {
-    const headers: Record<string, string> = {};
-    const token = getToken();
-    if (token) headers["Authorization"] = `Bearer ${token}`;
-    const apiKey = getApiKey();
-    if (apiKey) headers["X-API-Key"] = apiKey;
-
+    const headers = buildAuthHeaders();
     const search = new URLSearchParams({ format: "markdown" });
     if (userId) search.set("user_id", userId);
     const res = await fetch(`${BASE_URL}/characters/${characterId}/keepsake?${search.toString()}`, {
       headers,
     });
     if (!res.ok) {
+      if (res.status === 401) {
+        handleUnauthorized();
+      }
       const error = await res.json().catch(() => ({ detail: res.statusText }));
       throw new Error(error.detail || `HTTP ${res.status}`);
     }
@@ -303,18 +307,16 @@ export const api = {
   // ===== 语音合成（可插拔 TTS）=====
   getVoiceStatus: () => request<VoiceStatus>("/voice/status"),
   speakCharacter: async (characterId: string, text: string, format = "mp3"): Promise<Blob> => {
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    const token = getToken();
-    if (token) headers["Authorization"] = `Bearer ${token}`;
-    const apiKey = getApiKey();
-    if (apiKey) headers["X-API-Key"] = apiKey;
-
+    const headers = buildAuthHeaders({ "Content-Type": "application/json" });
     const res = await fetch(`${BASE_URL}/characters/${characterId}/speak`, {
       method: "POST",
       headers,
       body: JSON.stringify({ text, format }),
     });
     if (!res.ok) {
+      if (res.status === 401) {
+        handleUnauthorized();
+      }
       const error = await res.json().catch(() => ({ detail: res.statusText }));
       throw new Error(error.detail || `HTTP ${res.status}`);
     }

@@ -64,6 +64,20 @@ export function describePhoneBattery(value?: number | null): NaturalStatusBadge 
   return { label: "快要没电了", tone: "low" };
 }
 
+const WEATHER_CN_LABELS: Record<string, string> = {
+  sunny: "晴朗",
+  cloudy: "多云",
+  rainy: "细雨",
+  snowy: "飘雪",
+  stormy: "雷雨",
+  foggy: "薄雾",
+};
+
+export function describeWeather(weather?: string | null): string {
+  if (!weather) return "晴朗";
+  return WEATHER_CN_LABELS[weather.toLowerCase()] ?? weather;
+}
+
 export function describeMood(mood?: string | null): string {
   if (!mood) return "平静舒缓";
   return MOOD_CN_LABELS[mood.toLowerCase()] ?? mood;

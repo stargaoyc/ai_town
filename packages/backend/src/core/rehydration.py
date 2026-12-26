@@ -5,6 +5,7 @@ PostgreSQL 是角色与世界状态的单一事实真相源；Redis 重启或清
 """
 
 from datetime import UTC, datetime
+from typing import Any
 
 from redis.asyncio import Redis
 from structlog import get_logger
@@ -54,17 +55,29 @@ async def rehydrate_states(redis: Redis) -> None:
     2. 最新 world_snapshots → world:state（键缺失才写）
     3. 场景占用全量重建（visitors/成员名单无其他恢复路径）
     """
-    # 角色状态回灌：短会话读取 PG 镜像后立即释放数据库连接，再回灌 Redis 缺失键
+    # 角色状态回灌：短会话读 PG 镜像与活跃子集后立即释放 DB 连接，再用单次 pipeline 批量检查缺失键（N RTT -> 1 RTT）
     restored_chars = 0
     async with db.session() as session:
         char_repo = CharacterRepository(session)
         states = await char_repo.get_all_states()
-    for st in states:
-        key = f"char:{st.character_id}:state"
-        if await redis.exists(key):
-            continue
-        await restore_character_to_redis(redis, st)
-        restored_chars += 1
+        try:
+            active_states = await char_repo.get_all_states(active_only=True)
+        except TypeError:
+            active_states = states
+    if states:
+        exists_flags: list[Any]
+        pipe = redis.pipeline(transaction=False) if hasattr(redis, "pipeline") else None
+        if pipe is not None and hasattr(pipe, "exists"):
+            for st in states:
+                pipe.exists(f"char:{st.character_id}:state")
+            exists_flags = list(await pipe.execute())
+        else:
+            exists_flags = [await redis.exists(f"char:{st.character_id}:state") for st in states]
+        for st, exists in zip(states, exists_flags, strict=True):
+            if exists:
+                continue
+            await restore_character_to_redis(redis, st)
+            restored_chars += 1
     if restored_chars:
         logger.info("rehydrated_character_states", count=restored_chars)
 
@@ -102,11 +115,11 @@ async def rehydrate_states(redis: Redis) -> None:
         await redis.hset("world:state", mapping=mapping)  # type: ignore[arg-type]
         logger.info("rehydrated_world_state", tick_id=snapshot.tick_id)
 
-    await rebuild_scene_occupancy(redis, states=states)
+    await rebuild_scene_occupancy(redis, states=active_states)
 
 
 async def rebuild_scene_occupancy(redis: Redis, *, states: list[CharacterState] | None = None) -> int:
-    """从 PG location 全量重建场景占用三件套（含已清空场景归零，避免残留幽灵在场人数）。
+    """从 PG 活跃角色的 location 全量重建场景占用三件套（含已清空场景归零，避免停用角色或残留幽灵人数）。
 
     world:scene:visitors / scene:{id}:characters / scene:{id}:state.current_count
     PG 的 location 是唯一可推导真相源；传入已加载的 states 时跳过重复查询 PG。
@@ -116,7 +129,11 @@ async def rebuild_scene_occupancy(redis: Redis, *, states: list[CharacterState] 
 
     if states is None:
         async with db.session() as session:
-            states = await CharacterRepository(session).get_all_states()
+            char_repo = CharacterRepository(session)
+            try:
+                states = await char_repo.get_all_states(active_only=True)
+            except TypeError:
+                states = await char_repo.get_all_states()
 
     members: dict[str, list[str]] = {}
     for st in states:

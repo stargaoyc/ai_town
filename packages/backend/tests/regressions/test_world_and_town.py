@@ -669,8 +669,8 @@ class TestTownEndpointsRegressions:
 
         loader = SceneLoader(cast(Redis, _PipeRedis()))
         loader._scenes = {
-            "cafe": Scene(id="cafe", name="咖啡店", type=SceneType.INDOOR, open_hours=(7, 22), capacity=10),
-            "park": Scene(id="park", name="公园", type=SceneType.OUTDOOR, open_hours=(0, 24), capacity=20),
+            "cafe": Scene(id="cafe", name="咖啡店", type=SceneType.INDOOR, open_hours=[7, 22], capacity=10),
+            "park": Scene(id="park", name="公园", type=SceneType.OUTDOOR, open_hours=[0, 24], capacity=20),
         }
         runtime = await loader.get_all_scenes_runtime()
         assert pipe_exec_count == 1
@@ -759,3 +759,492 @@ class TestTownEndpointsRegressions:
         monkeypatch.setattr(settings, "world_tick_minutes", 10.0, raising=False)
         morning_window_real_seconds = 3 * 60 * settings.world_tick_seconds / settings.world_tick_minutes
         assert DAILY_PLAN_POLL_INTERVAL_SECONDS < morning_window_real_seconds
+
+    async def test_schedule_drowsy_movement_corrupt_count_and_exception_headers(self) -> None:
+        from fastapi import HTTPException
+        from starlette.requests import Request
+
+        from src.api.exceptions import global_exception_handler
+        from src.modules.movement.system import MovementSystem
+        from src.modules.schedule.system import ActivityLevel, ScheduleSystem
+        from src.modules.town.loader import SceneLoader
+        from src.modules.town.schema import Scene, SceneType
+
+        # 1. ScheduleSystem 睡前 1 小时与起床后 1 小时均应命中 DROWSY（原 sleep_start 不可达）
+        sched = ScheduleSystem()
+        assert sched.get_activity_level("normal", 22) == ActivityLevel.DROWSY
+        assert sched.get_activity_level("normal", 23) == ActivityLevel.SLEEPING
+        assert sched.get_activity_level("normal", 7) == ActivityLevel.DROWSY
+        assert sched.get_activity_level("early_bird", 21) == ActivityLevel.DROWSY
+        assert sched.get_activity_level("night_owl", 1) == ActivityLevel.DROWSY
+
+        # 2. MovementSystem 遇到 Redis 脏 current_count 时不抛 500
+        class _DirtyCountRedis:
+            async def hget(self, key: str, field: str) -> str:
+                del key, field
+                return "not-a-number"
+
+        loader = SceneLoader(cast(Redis, _DirtyCountRedis()))
+        loader._scenes = {
+            "home": Scene(id="home", name="家", type=SceneType.INDOOR, open_hours=[0, 24], capacity=5),
+            "cafe": Scene(id="cafe", name="咖啡店", type=SceneType.INDOOR, open_hours=[7, 22], capacity=10),
+        }
+        loader._travel_matrix = {"home": {"cafe": 10}, "cafe": {"home": 10}}
+        mv = await MovementSystem(loader).calculate_move("home", "cafe", hour=10)
+        assert mv.success is True
+
+        # 3. global_exception_handler 透传 HTTPException.headers（如 Retry-After）
+        req = Request({"type": "http", "method": "GET", "path": "/api/v1/test", "headers": [], "query_string": b""})
+        resp = await global_exception_handler(
+            req, HTTPException(status_code=429, detail="rate limited", headers={"Retry-After": "42"})
+        )
+        assert resp.status_code == 429
+        assert resp.headers.get("retry-after") == "42"
+
+    async def test_reconcile_batches_redis_reads_outside_pg_transaction_and_runtime_float_minutes(self) -> None:
+        from src.config_runtime import RuntimeConfig
+        from src.core.reconcile import run_reconciliation
+
+        cfg = RuntimeConfig(world_tick_minutes=0.5)
+        assert cfg.world_tick_minutes == pytest.approx(0.5)
+
+        char_id_1 = UUID("01964000-0000-7000-8000-000000000801")
+        char_id_2 = UUID("01964000-0000-7000-8000-000000000802")
+        st1 = SimpleNamespace(
+            character_id=char_id_1,
+            location="cafe",
+            stamina=80,
+            satiety=70,
+            mood="calm",
+            mood_valence=0.0,
+            mood_arousal=0.35,
+            money=500,
+            phone_battery=80,
+            social_energy=60,
+            inventory={},
+            current_action=None,
+            version=1,
+        )
+        st2 = SimpleNamespace(
+            character_id=char_id_2,
+            location="park",
+            stamina=75,
+            satiety=65,
+            mood="happy",
+            mood_valence=0.5,
+            mood_arousal=0.5,
+            money=400,
+            phone_battery=90,
+            social_energy=70,
+            inventory={},
+            current_action=None,
+            version=1,
+        )
+        rows = [(SimpleNamespace(id=char_id_1), st1), (SimpleNamespace(id=char_id_2), st2)]
+
+        pg_open = False
+        redis_called_while_pg_open = False
+        read_pipe_execs = 0
+
+        class _Pipe:
+            def __init__(self, parent: Any) -> None:
+                self._parent = parent
+                self._ops: list[tuple[str, tuple[Any, ...]]] = []
+
+            def exists(self, key: str) -> None:
+                self._ops.append(("exists", (key,)))
+
+            def hgetall(self, key: str) -> None:
+                self._ops.append(("hgetall", (key,)))
+
+            def smembers(self, key: str) -> None:
+                self._ops.append(("smembers", (key,)))
+
+            async def execute(self) -> list[Any]:
+                nonlocal redis_called_while_pg_open, read_pipe_execs
+                if pg_open:
+                    redis_called_while_pg_open = True
+                if any(op == "exists" for op, _ in self._ops):
+                    read_pipe_execs += 1
+                out: list[Any] = []
+                for op, args in self._ops:
+                    if op == "exists":
+                        out.append(1)
+                    elif op == "hgetall":
+                        out.append({"location": "cafe" if str(char_id_1) in args[0] else "park"})
+                    elif op == "smembers":
+                        out.append({str(char_id_1)} if "cafe" in args[0] else {str(char_id_2)})
+                return out
+
+        class _SpyRedis:
+            async def spop(self, key: str) -> None:
+                nonlocal redis_called_while_pg_open
+                del key
+                if pg_open:
+                    redis_called_while_pg_open = True
+                return None
+
+            async def hgetall(self, key: str) -> dict[str, str]:
+                nonlocal redis_called_while_pg_open
+                del key
+                if pg_open:
+                    redis_called_while_pg_open = True
+                return {"cafe": "1", "park": "1"}
+
+            def pipeline(self, transaction: bool = False) -> _Pipe:
+                del transaction
+                return _Pipe(self)
+
+        @asynccontextmanager
+        async def _factory() -> Any:
+            nonlocal pg_open
+            pg_open = True
+            try:
+
+                class _Sess:
+                    async def execute(self, stmt: Any) -> Any:
+                        del stmt
+                        return SimpleNamespace(unique=lambda: SimpleNamespace(all=lambda: rows))
+
+                yield _Sess()
+            finally:
+                pg_open = False
+
+        stats = await run_reconciliation(cast(Redis, _SpyRedis()), _factory)
+        assert redis_called_while_pg_open is False
+        assert read_pipe_execs == 1
+        assert stats["repairs"] == 0
+
+    async def test_inactive_character_excluded_from_occupancy_tool_invoke_schema_and_ws_ping(self) -> None:
+        from src.api.tools import invoke_tool
+        from src.core.reconcile import _expected_occupancy
+        from src.messaging.websocket import _extract_bearer_header, _is_ping_frame, _safe_tick_id
+        from src.schemas.api_out import ToolInvokeOut
+
+        # 1. 停用角色（is_active=False）不得计入场景在场人数，与 /town/map 口径一致
+        rows = [
+            (SimpleNamespace(id=UUID(int=1), is_active=True), SimpleNamespace(location="cafe")),
+            (SimpleNamespace(id=UUID(int=2), is_active=False), SimpleNamespace(location="cafe")),
+            (SimpleNamespace(id=UUID(int=3), is_active=False), SimpleNamespace(location="park")),
+        ]
+        assert _expected_occupancy(cast(Any, rows)) == {"cafe": 1}
+
+        # 2. invoke_tool 响应必须携带 ToolInvokeOut 必填字段 endpoint，避免 FastAPI 500 校验异常
+        out = await invoke_tool("world.list_scenes", user={"user_id": "admin", "role": "admin"}, args={})
+        validated = ToolInvokeOut.model_validate(out)
+        assert validated.success is True
+        assert validated.endpoint == "in-process"
+
+        # 3. WS 心跳 ping 识别、RFC 7235 大小写无关 Bearer 解析、tick_id 脏值容错
+        assert _is_ping_frame("ping") is True
+        assert _is_ping_frame('{"type": "ping"}') is True
+        assert _is_ping_frame('{"type": "message", "content": "ping"}') is False
+        assert _extract_bearer_header("bearer abc.def.ghi") == "abc.def.ghi"
+        assert _extract_bearer_header("Bearer   tok-1 ") == "tok-1"
+        assert _extract_bearer_header("Basic xyz") is None
+        assert _safe_tick_id('"42"') == 42
+        assert _safe_tick_id("corrupt") == 0
+
+    async def test_actor_stop_timeout_importer_deactivate_and_reconcile_zombie_scene(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import asyncio
+
+        from src.core.character.actor import ActorEvent, ActorEventKind, CharacterActor
+        from src.core.reconcile import _reconcile_scene_visitors
+        from src.modules.character.importer import CharacterImporter
+        from src.modules.town.loader import SceneLoader
+        from src.modules.town.schema import Scene, SceneType
+
+        # 1. CharacterActor.stop(timeout) 遇到阻塞取消清理的 handler 时超时安全返回
+        started = asyncio.Event()
+        release_cleanup = asyncio.Event()
+
+        async def _stubborn_handler(cid: UUID, ev: ActorEvent) -> None:
+            del cid, ev
+            started.set()
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                await release_cleanup.wait()
+
+        actor = CharacterActor(CHAR_ID, _stubborn_handler)
+        actor.start()
+        actor.enqueue(ActorEvent(kind=ActorEventKind.TICK))
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        await asyncio.wait_for(actor.stop(timeout=0.05), timeout=1.0)
+        release_cleanup.set()
+        assert actor._task is None
+
+        # 2. CharacterImporter.update_from_dict 停用角色时立即触发离场，重新激活时立即入场
+        class _SceneRedis:
+            def __init__(self) -> None:
+                self.hashes: dict[str, dict[str, str]] = {
+                    SceneLoader.VISITORS_KEY: {"cafe": "1"},
+                    SceneLoader.SCENE_STATE_KEY.format(scene_id="cafe"): {"current_count": "1"},
+                }
+                self.sets: dict[str, set[str]] = {
+                    SceneLoader.SCENE_CHARACTERS_KEY.format(scene_id="cafe"): {str(CHAR_ID)},
+                }
+
+            async def hset(
+                self,
+                key: str,
+                field: str | None = None,
+                value: str | None = None,
+                mapping: dict[str, str] | None = None,
+            ) -> int:
+                bucket = self.hashes.setdefault(key, {})
+                if mapping:
+                    bucket.update(mapping)
+                    return len(mapping)
+                if field is not None:
+                    bucket[field] = value or ""
+                    return 1
+                return 0
+
+            async def hdel(self, key: str, *fields: str) -> int:
+                bucket = self.hashes.get(key, {})
+                return sum(1 for f in fields if bucket.pop(f, None) is not None)
+
+            async def hincrby(self, key: str, field: str, delta: int) -> int:
+                bucket = self.hashes.setdefault(key, {})
+                val = int(bucket.get(field, "0")) + delta
+                bucket[field] = str(val)
+                return val
+
+            async def sadd(self, key: str, *members: str) -> int:
+                s = self.sets.setdefault(key, set())
+                before = len(s)
+                s.update(members)
+                return len(s) - before
+
+            async def srem(self, key: str, *members: str) -> int:
+                s = self.sets.setdefault(key, set())
+                before = len(s)
+                s.difference_update(members)
+                return before - len(s)
+
+            async def smembers(self, key: str) -> set[str]:
+                return set(self.sets.get(key, set()))
+
+            async def hgetall(self, key: str) -> dict[str, str]:
+                return dict(self.hashes.get(key, {}))
+
+            async def delete(self, *keys: str) -> int:
+                removed = 0
+                for k in keys:
+                    if k in self.sets:
+                        del self.sets[k]
+                        removed += 1
+                    if k in self.hashes:
+                        del self.hashes[k]
+                        removed += 1
+                return removed
+
+            def pipeline(self, transaction: bool = False) -> Any:
+                del transaction
+                parent = self
+
+                class _P:
+                    def __init__(self) -> None:
+                        self._ops: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+
+                    def __getattr__(self, name: str) -> Any:
+                        def _rec(*args: Any, **kwargs: Any) -> None:
+                            self._ops.append((name, args, kwargs))
+
+                        return _rec
+
+                    async def execute(self) -> list[Any]:
+                        out: list[Any] = []
+                        for name, args, kwargs in self._ops:
+                            out.append(await getattr(parent, name)(*args, **kwargs))
+                        return out
+
+                return _P()
+
+        existing_char = SimpleNamespace(
+            id=CHAR_ID,
+            name="小艾",
+            age=18,
+            occupation="咖啡师",
+            is_active=True,
+            traits={"personality": ["温柔"]},
+            backstory="",
+            avatar_url=None,
+            voice_preset=None,
+        )
+        existing_state = SimpleNamespace(
+            character_id=CHAR_ID,
+            location="cafe",
+            stamina=80,
+            satiety=70,
+            mood="calm",
+            mood_valence=0.0,
+            mood_arousal=0.35,
+            money=500,
+            phone_battery=80,
+            social_energy=60,
+            version=1,
+        )
+
+        class _ImportSess:
+            def add(self, obj: Any) -> None:
+                del obj
+
+            async def flush(self) -> None:
+                pass
+
+            async def execute(self, stmt: Any) -> Any:
+                del stmt
+                return SimpleNamespace(scalar_one_or_none=lambda: existing_state)
+
+        scene_redis = _SceneRedis()
+        importer = CharacterImporter(cast(Any, _ImportSess()), cast(Redis, scene_redis))
+        await importer.update_from_dict(
+            cast(Any, existing_char),
+            {"name": "小艾", "occupation": "咖啡师", "is_active": False, "initial_state": {"location": "cafe"}},
+        )
+        assert str(CHAR_ID) not in scene_redis.sets[SceneLoader.SCENE_CHARACTERS_KEY.format(scene_id="cafe")]
+        assert "cafe" not in scene_redis.hashes[SceneLoader.VISITORS_KEY]
+
+        # 3. _reconcile_scene_visitors 扫描已注册空场景中的僵尸成员 Set 并清零
+        scene_redis.sets[SceneLoader.SCENE_CHARACTERS_KEY.format(scene_id="park")] = {"zombie-id"}
+        loader = SceneLoader(cast(Redis, scene_redis))
+        loader._scenes = {
+            "cafe": Scene(id="cafe", name="咖啡店", type=SceneType.INDOOR, open_hours=[7, 22], capacity=10),
+            "park": Scene(id="park", name="公园", type=SceneType.OUTDOOR, open_hours=[0, 24], capacity=20),
+        }
+        monkeypatch.setattr("src.runtime.get_scene_loader", lambda: loader)
+        repaired = await _reconcile_scene_visitors(cast(Redis, scene_redis), [])
+        assert repaired == 1
+        assert scene_redis.sets.get(SceneLoader.SCENE_CHARACTERS_KEY.format(scene_id="park"), set()) == set()
+
+    async def test_importer_deactivation_removes_scene_and_reconcile_cleans_zero_visitor_zombies(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.runtime as rt_mod
+        from src.core.reconcile import _reconcile_scene_visitors
+        from src.db.models.character import Character, CharacterState
+        from src.modules.character.importer import CharacterImporter
+        from src.modules.town.loader import SceneLoader
+        from src.modules.town.schema import Scene, SceneType
+
+        class _SceneRedis:
+            def __init__(self) -> None:
+                self.hashes: dict[str, dict[str, str]] = {
+                    SceneLoader.VISITORS_KEY: {"cafe": "1"},
+                    "scene:cafe:state": {"current_count": "1"},
+                    "scene:park:state": {"current_count": "0"},
+                }
+                self.sets: dict[str, set[str]] = {
+                    "scene:cafe:characters": {str(CHAR_ID)},
+                    # park visitors=0 但残留僵尸成员，验证 _reconcile_scene_visitors 扫描已注册空场景并清理
+                    "scene:park:characters": {"zombie-char-id"},
+                }
+
+            async def hset(
+                self,
+                key: str,
+                field: str | None = None,
+                value: str | None = None,
+                mapping: dict[str, str] | None = None,
+            ) -> int:
+                bucket = self.hashes.setdefault(key, {})
+                if field is not None and value is not None:
+                    bucket[field] = value
+                    return 1
+                if mapping:
+                    bucket.update(mapping)
+                    return len(mapping)
+                return 0
+
+            async def hgetall(self, key: str) -> dict[str, str]:
+                return dict(self.hashes.get(key, {}))
+
+            async def hdel(self, key: str, *fields: str) -> int:
+                bucket = self.hashes.get(key, {})
+                return sum(1 for f in fields if bucket.pop(f, None) is not None)
+
+            async def hincrby(self, key: str, field: str, delta: int) -> int:
+                bucket = self.hashes.setdefault(key, {})
+                val = int(bucket.get(field, "0")) + delta
+                bucket[field] = str(val)
+                return val
+
+            async def sadd(self, key: str, *members: str) -> int:
+                s = self.sets.setdefault(key, set())
+                before = len(s)
+                s.update(members)
+                return len(s) - before
+
+            async def srem(self, key: str, *members: str) -> int:
+                s = self.sets.get(key, set())
+                before = len(s)
+                s.difference_update(members)
+                return before - len(s)
+
+            async def smembers(self, key: str) -> set[str]:
+                return set(self.sets.get(key, set()))
+
+            async def delete(self, *keys: str) -> int:
+                for k in keys:
+                    self.sets.pop(k, None)
+                    self.hashes.pop(k, None)
+                return len(keys)
+
+            def pipeline(self, transaction: bool = False) -> Any:
+                del transaction
+                parent = self
+
+                class _P:
+                    def __init__(self) -> None:
+                        self._ops: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+
+                    def __getattr__(self, name: str) -> Any:
+                        def _rec(*a: Any, **kw: Any) -> None:
+                            self._ops.append((name, a, kw))
+
+                        return _rec
+
+                    async def execute(self) -> list[Any]:
+                        out: list[Any] = []
+                        for name, a, kw in self._ops:
+                            out.append(await getattr(parent, name)(*a, **kw))
+                        return out
+
+                return _P()
+
+        redis = _SceneRedis()
+        existing_char = Character(id=CHAR_ID, name="小艾", is_active=True, traits={})
+        existing_state = CharacterState(character_id=CHAR_ID, location="cafe", stamina=80, satiety=70, money=500)
+
+        class _FakeSession:
+            def add(self, obj: Any) -> None:
+                del obj
+
+            async def flush(self) -> None:
+                pass
+
+            async def execute(self, stmt: Any) -> Any:
+                del stmt
+                return SimpleNamespace(scalar_one_or_none=lambda: existing_state)
+
+        # 1. 重导入将 is_active 设为 False：立即从 cafe 离场并归零人数
+        importer = CharacterImporter(cast(Any, _FakeSession()), cast(Redis, redis))
+        await importer.update_from_dict(existing_char, {"name": "小艾", "is_active": False})
+        assert str(CHAR_ID) not in redis.sets["scene:cafe:characters"]
+        assert redis.hashes["scene:cafe:state"]["current_count"] == "0"
+        assert "cafe" not in redis.hashes[SceneLoader.VISITORS_KEY]
+
+        # 2. 对账扫描注册空场景 park：自动清除残留僵尸成员
+        loader = SceneLoader(cast(Redis, redis))
+        loader._scenes = {
+            "cafe": Scene(id="cafe", name="咖啡店", type=SceneType.INDOOR, open_hours=[7, 22], capacity=10),
+            "park": Scene(id="park", name="公园", type=SceneType.OUTDOOR, open_hours=[0, 24], capacity=20),
+        }
+        monkeypatch.setattr(rt_mod, "get_scene_loader", lambda: loader)
+        repaired = await _reconcile_scene_visitors(cast(Redis, redis), [(existing_char, existing_state)])
+        assert repaired >= 1
+        assert redis.sets.get("scene:park:characters", set()) == set()

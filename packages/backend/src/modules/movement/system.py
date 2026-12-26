@@ -107,12 +107,16 @@ class MovementSystem:
             count_raw = await self.scene_loader.redis.hget(state_key, "current_count")
             if count_raw is not None:
                 count_text = count_raw.decode("utf-8") if isinstance(count_raw, bytes | bytearray) else str(count_raw)
-                if int(count_text) >= scene.capacity:
+                try:
+                    current_count = int(count_text.strip())
+                except (TypeError, ValueError):
+                    current_count = 0
+                if current_count >= scene.capacity:
                     return MovementResult(
                         success=False,
                         path=[from_scene, to_scene],
                         total_minutes=travel_time,
-                        reason=f"场景 {to_scene} 已满（{count_text}/{scene.capacity}）",
+                        reason=f"场景 {to_scene} 已满（{current_count}/{scene.capacity}）",
                     )
 
         return MovementResult(

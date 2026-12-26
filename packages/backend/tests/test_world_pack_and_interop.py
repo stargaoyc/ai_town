@@ -268,9 +268,11 @@ class TestTTSAdapterAndInterop:
         assert town_card["extensions"]["observability"]["w3cTraceContext"] is True
         assert town_card["skills"][0]["name"] == "小艾"
 
+        char_resp = FastAPIResponse()
         char_card = await interop_mod.get_character_agent_card(
-            str(char_id), _make_request(f"/api/v1/characters/{char_id}/agent-card")
+            str(char_id), _make_request(f"/api/v1/characters/{char_id}/agent-card"), char_resp
         )
+        assert char_resp.headers["A2A-Version"] == "1.0"
         assert char_card["protocolVersion"] == "1.0.0"
         assert char_card["name"] == "小艾"
         assert char_card["extensions"]["voicePreset"] == "shimmer"
@@ -401,3 +403,83 @@ class TestCharacterImporterV3Sync:
         cached = redis_writes[f"char:{char.id}:state"]
         assert float(cached["mood_valence"]) == expected_v
         assert float(cached["mood_arousal"]) == expected_a
+
+    def test_schedule_system_marks_pre_sleep_hour_as_drowsy(self) -> None:
+        from src.modules.schedule.system import ActivityLevel, ScheduleSystem
+
+        sys = ScheduleSystem()
+        # normal: sleep_start=23, sleep_end=7 -> 22 点与 7 点为 DROWSY，23 点为 SLEEPING
+        assert sys.get_activity_level("normal", 22) == ActivityLevel.DROWSY
+        assert sys.get_activity_level("normal", 23) == ActivityLevel.SLEEPING
+        assert sys.get_activity_level("normal", 7) == ActivityLevel.DROWSY
+        # night_owl: sleep_start=2, sleep_end=10 -> 1 点为 DROWSY，2 点为 SLEEPING
+        assert sys.get_activity_level("night_owl", 1) == ActivityLevel.DROWSY
+        assert sys.get_activity_level("night_owl", 2) == ActivityLevel.SLEEPING
+
+    async def test_update_from_dict_preserves_live_state_by_default_and_resets_when_requested(self) -> None:
+        from src.db.models.character import Character, CharacterState
+        from src.modules.character.importer import CharacterImporter
+
+        cid = uuid4()
+        existing = Character(
+            id=cid,
+            name="晴夏",
+            age=20,
+            occupation="实习生",
+            traits={"personality": ["开朗"], "evolved_traits": ["更细心"]},
+        )
+        live_state = CharacterState(
+            character_id=cid,
+            location="library",
+            stamina=42,
+            satiety=38,
+            mood="tired",
+            money=1280,
+            phone_battery=55,
+            social_energy=45,
+            version=7,
+        )
+        redis_writes: dict[str, dict[str, str]] = {}
+
+        class _FakeSession:
+            def add(self, obj: Any) -> None:
+                del obj
+
+            async def flush(self) -> None:
+                pass
+
+            async def execute(self, stmt: Any) -> Any:
+                del stmt
+                return SimpleNamespace(scalar_one_or_none=lambda: live_state)
+
+        class _FakeRedis:
+            async def hset(self, key: str, mapping: dict[str, str] | None = None, **kwargs: Any) -> int:
+                del kwargs
+                redis_writes[key] = dict(mapping or {})
+                return len(redis_writes[key])
+
+        importer = CharacterImporter(cast(Any, _FakeSession()), cast(Any, _FakeRedis()))
+        card_data = {
+            "name": "晴夏",
+            "occupation": "主理咖啡师",
+            "backstory": "更新后的背景",
+            "initial_state": {"location": "cafe", "stamina": 90, "money": 500, "mood": "happy"},
+        }
+
+        # 默认 reset_state=False：仅热更静态档案，运行期位置/金钱/体力与成长特质全部保留
+        await importer.update_from_dict(existing, card_data)
+        assert existing.occupation == "主理咖啡师"
+        assert existing.traits["evolved_traits"] == ["更细心"]
+        assert live_state.location == "library"
+        assert live_state.money == 1280
+        assert live_state.stamina == 42
+        assert live_state.version == 7
+        assert redis_writes == {}
+
+        # 显式 reset_state=True：按角色卡重置初始状态、推进乐观锁版本并同步 Redis
+        await importer.update_from_dict(existing, card_data, reset_state=True)
+        assert live_state.location == "cafe"
+        assert live_state.money == 500
+        assert live_state.stamina == 90
+        assert live_state.version == 8
+        assert f"char:{cid}:state" in redis_writes

@@ -35,14 +35,15 @@ def rate_limit(
                 raise HTTPException(status_code=503, detail="Rate limiter unavailable")
             return  # 限流器不可用时放行（fail-open）
 
-        # 从请求中提取用户标识（IP 或用户名）
+        # 从请求中提取用户标识（IP 或用户名；按 RFC 7235 大小写无关解析 Bearer scheme）
         client_ip = request.client.host if request.client else "unknown"
         auth_header = request.headers.get("authorization", "")
-        if auth_header.startswith("Bearer "):
+        auth_parts = auth_header.split(" ", 1)
+        if len(auth_parts) == 2 and auth_parts[0].lower() == "bearer" and auth_parts[1].strip():
             from src.auth import decode_token
 
             try:
-                payload = decode_token(auth_header[7:])
+                payload = decode_token(auth_parts[1].strip())
                 user_id = payload.get("sub", client_ip)
             except Exception:
                 user_id = client_ip

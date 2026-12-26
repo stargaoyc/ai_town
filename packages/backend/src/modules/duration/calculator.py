@@ -149,23 +149,25 @@ class DurationCalculator:
     def _crowdedness_multiplier(crowdedness: float) -> float:
         """拥挤度对耗时的影响
 
-        crowdedness > 0.5 后线性增加，最高 +50%。
+        crowdedness > 0.5 后线性增加，最高 +50%（输入钳制至 [0.0, 1.0]）。
         """
-        if crowdedness <= 0.5:
+        clamped = min(1.0, max(0.0, float(crowdedness)))
+        if clamped <= 0.5:
             return 1.0
         # 0.5 -> 1.0, 1.0 -> 1.5
-        return 1.0 + (crowdedness - 0.5) * 1.0
+        return 1.0 + (clamped - 0.5) * 1.0
 
     @staticmethod
     def _stamina_multiplier(stamina: int) -> float:
         """体力对耗时的影响
 
-        stamina < 30 后线性增加，最低体力时 +50%。
+        stamina < 30 后线性增加，最低体力时 +50%（输入钳制至 [0, 100]）。
         """
-        if stamina >= 30:
+        clamped = min(100, max(0, int(stamina)))
+        if clamped >= 30:
             return 1.0
         # 30 -> 1.0, 0 -> 1.5
-        return 1.0 + (30 - stamina) / 30 * 0.5
+        return 1.0 + (30 - clamped) / 30 * 0.5
 
     @staticmethod
     def _mood_multiplier(mood: str) -> float:

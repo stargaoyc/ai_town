@@ -3,8 +3,18 @@
 from urllib.parse import urlparse, urlunparse
 
 # 敏感键名模式：键名命中即整值打码。日志管线（logging.mask_sensitive_keys）
-# 与手动脱敏（sanitize_value）共用此单一真相源
-SENSITIVE_KEY_PATTERNS: tuple[str, ...] = ("password", "secret", "api_key", "token", "authorization")
+# 与追踪脱敏（tracing.trace_span）共用此单一真相源
+SENSITIVE_KEY_PATTERNS: tuple[str, ...] = (
+    "password",
+    "passphrase",
+    "secret",
+    "api_key",
+    "token",
+    "authorization",
+    "cookie",
+    "credential",
+    "private_key",
+)
 
 
 def is_sensitive_key(key: str) -> bool:
@@ -22,19 +32,14 @@ def sanitize_url(url: str) -> str:
         return url
     try:
         parsed = urlparse(url)
-        if parsed.password:
-            # 替换密码为 ***
-            netloc = parsed.netloc.replace(f":{parsed.password}@", ":***@")
+        if parsed.password is not None:
+            host = parsed.hostname or ""
+            if ":" in host and not host.startswith("["):
+                host = f"[{host}]"
+            port_part = f":{parsed.port}" if parsed.port is not None else ""
+            user_part = parsed.username or ""
+            netloc = f"{user_part}:***@{host}{port_part}"
             return urlunparse(parsed._replace(netloc=netloc))
     except Exception:
         pass
     return url
-
-
-def sanitize_value(key: str, value: object) -> str:
-    """根据字段名判断是否需要脱敏"""
-    if is_sensitive_key(key):
-        return "***"
-    if isinstance(value, str) and ("redis://" in value or "postgresql://" in value):
-        return sanitize_url(value)
-    return str(value)

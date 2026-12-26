@@ -20,6 +20,7 @@ export function useSpeechPlayer(characterId: string, onError?: (message: string)
       audioRef.current.pause();
       audioRef.current.onended = null;
       audioRef.current.onerror = null;
+      audioRef.current.src = "";
       audioRef.current = null;
     }
     if (objectUrlRef.current) {

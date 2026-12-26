@@ -91,6 +91,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     localStorage.removeItem("token");
     localStorage.removeItem("user_id");
     localStorage.removeItem("user_role");
+    localStorage.removeItem("api_key");
     set({
       token: null,
       userId: null,

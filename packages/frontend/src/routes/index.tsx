@@ -6,8 +6,10 @@ import { CharacterAvatar } from "@/components/CharacterAvatar";
 import { RecommendedCharactersCard } from "@/components/RecommendedCharactersCard";
 import { TownDigestCard } from "@/components/TownDigestCard";
 import { TownOnboardingTour } from "@/components/TownOnboardingTour";
+import { DEFAULT_WEATHER_META, WEATHER_LABELS } from "@/components/map/mapConstants";
 import { useHealth, useWorld, useCharacters } from "@/lib/queries";
 import { useAuthStore } from "@/stores/auth";
+import { useEffectiveViewMode } from "@/stores/viewMode";
 
 export const Route = createFileRoute("/")({
   component: HomePage,
@@ -28,10 +30,12 @@ const item = {
 
 function HomePage() {
   const canAccessDirector = useAuthStore((s) => s.canAccessDirector);
+  const isDirectorView = useEffectiveViewMode() === "director";
   const health = useHealth();
   const world = useWorld();
   const characters = useCharacters({ active_only: true });
   const activeList = characters.data?.data ?? [];
+  const weatherMeta = WEATHER_LABELS[world.data?.weather ?? "sunny"] ?? DEFAULT_WEATHER_META;
 
   return (
     <div className="space-y-6 animate-fade-in-up">
@@ -140,33 +144,43 @@ function HomePage() {
         </GlassCard>
       )}
 
-      {/* 次级世界与引擎遥测状态栏 */}
+      {/* 次级小镇状态栏（居民视角温和展示天气与在镇人数；导演视角保留 Tick 与引擎遥测） */}
       <GlassCard hover={false} className="!py-3.5">
         <div className="flex items-center justify-between flex-wrap gap-3 text-xs text-twilight-500">
           <div className="flex items-center gap-3 flex-wrap">
             <span className="font-semibold text-twilight-600 inline-flex items-center gap-1.5">
               <Activity className="w-4 h-4 text-sakura-500" />
-              世界与引擎状态
+              {isDirectorView ? "世界与引擎状态" : "小镇此刻实况"}
             </span>
             {health.data && (
               <>
                 <StatusBadge
                   status={health.data.status === "ok" ? "ok" : "error"}
-                  label={health.data.status === "ok" ? "运行正常" : "降级"}
+                  label={
+                    health.data.status === "ok"
+                      ? isDirectorView
+                        ? "运行正常"
+                        : "小镇运转中"
+                      : "稍显忙碌"
+                  }
                 />
-                <span className="inline-flex items-center gap-1">
-                  <Clock className="w-3.5 h-3.5 text-sakura-400" />
-                  Tick #{health.data.world_tick}
+                {isDirectorView && (
+                  <span className="inline-flex items-center gap-1">
+                    <Clock className="w-3.5 h-3.5 text-sakura-400" />
+                    Tick #{health.data.world_tick}
+                  </span>
+                )}
+                <span>
+                  {weatherMeta.emoji} 天气：{weatherMeta.label}
                 </span>
-                <span>天气：{world.data?.weather ?? "—"}</span>
                 <span className="inline-flex items-center gap-1">
                   <Users className="w-3.5 h-3.5 text-sky-soft-400" />
-                  在镇 {characters.data?.total ?? 0} 人
+                  在镇 {characters.data?.total ?? 0} 位居民
                 </span>
               </>
             )}
           </div>
-          {canAccessDirector && (
+          {canAccessDirector && isDirectorView && (
             <div className="flex items-center gap-3">
               <Link to="/world" className="text-twilight-400 hover:text-sakura-500">
                 世界动态
@@ -177,7 +191,7 @@ function HomePage() {
             </div>
           )}
         </div>
-        {(health.data?.degraded_reasons?.length ?? 0) > 0 && (
+        {isDirectorView && (health.data?.degraded_reasons?.length ?? 0) > 0 && (
           <div className="mt-3 rounded-xl bg-amber-50/80 border border-amber-200/60 px-3 py-2 text-xs text-amber-700">
             ⚠️ 系统降级运行：{health.data?.degraded_reasons?.join("、")}{" "}
             模块未就绪，世界时钟可能仍在推进但角色行为已停滞。

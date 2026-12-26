@@ -115,6 +115,12 @@ async def record_share_sent_to_user(redis: Any | None, user_id: str, character_i
         return
     key = f"{_IGNORED_KEY_PREFIX}{user_id}:{character_id}"
     try:
+        if hasattr(redis, "pipeline") and hasattr(redis, "incr") and hasattr(redis, "expire"):
+            pipe = redis.pipeline(transaction=False)
+            pipe.incr(key)
+            pipe.expire(key, _IGNORED_TTL_SECONDS)
+            await pipe.execute()
+            return
         if hasattr(redis, "incr"):
             await redis.incr(key)
         else:

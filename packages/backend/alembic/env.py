@@ -6,6 +6,7 @@ from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
+import src.db.models  # noqa: F401 - 确保 Base.metadata 注册全部 ORM 表供 autogenerate 识别
 from alembic import context
 from src.config import settings
 from src.db.base import Base

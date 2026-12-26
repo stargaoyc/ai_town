@@ -74,9 +74,6 @@ def has_physiological_emergency(state: dict[str, Any]) -> bool:
     return stamina <= _CRITICAL_STAMINA or satiety <= _CRITICAL_SATIETY
 
 
-_has_physiological_emergency = has_physiological_emergency
-
-
 def evaluate_fast_path(
     *,
     state: dict[str, Any],
@@ -96,7 +93,7 @@ def evaluate_fast_path(
     """
     current_action = state.get("current_action")
     action_id = current_action.get("action_id") if isinstance(current_action, dict) else None
-    emergency = _has_physiological_emergency(state)
+    emergency = has_physiological_emergency(state)
 
     # 1. 进行中动作门控：遵守虚拟动作耗时，不频繁覆写未完成动作
     # wait 动作允许被随时打断；生理危机与外部中断优先抢占

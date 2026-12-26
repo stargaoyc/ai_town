@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import time
-from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -150,12 +149,3 @@ def compute_clock_multiplier_from_world(world_state: dict[str, Any] | None) -> f
         return val if val > 0 else None
     except (TypeError, ValueError):
         return None
-
-
-def remaining_virtual_minutes(action_end: datetime | None, world_now: datetime | None) -> int:
-    """计算动作距离虚拟截止时刻的剩余分钟数。"""
-    if action_end is None or world_now is None:
-        return 0
-    end_dt = action_end if action_end.tzinfo is not None else action_end.replace(tzinfo=world_now.tzinfo)
-    delta_min = int((end_dt - world_now).total_seconds() // 60)
-    return max(0, delta_min)

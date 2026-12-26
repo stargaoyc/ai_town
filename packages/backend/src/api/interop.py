@@ -156,7 +156,7 @@ def _build_character_card(base_url: str, char: Any, tts_enabled: bool) -> dict[s
 @router.get("/.well-known/agent-card.json", dependencies=[Depends(rate_limit("agent_card", 60, 60))])
 @router.get("/.well-known/agent.json", dependencies=[Depends(rate_limit("agent_card", 60, 60))])
 @trace_span("a2a.get_town_agent_card")
-async def get_town_agent_card(request: Request, response: Response | None = None) -> dict[str, Any]:
+async def get_town_agent_card(request: Request, response: Response) -> dict[str, Any]:
     """A2A 1.0 标准服务发现端点：暴露 AI Town 能力矩阵、接口绑定与活跃角色技能目录。"""
     if not settings.a2a_enabled:
         raise HTTPException(status_code=404, detail="A2A discovery is disabled")
@@ -242,7 +242,7 @@ async def get_town_agent_card(request: Request, response: Response | None = None
 async def get_character_agent_card(
     character_id: str,
     request: Request,
-    response: Response | None = None,
+    response: Response,
 ) -> dict[str, Any]:
     """获取单个角色的标准化 A2A 1.0 Agent Card。"""
     if not settings.a2a_enabled:

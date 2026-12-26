@@ -17,6 +17,7 @@ type DashboardMessage = {
 };
 
 const MAX_RETRIES = 10;
+const DASHBOARD_PING_INTERVAL_MS = 30_000;
 
 /**
  * 订阅 /ws/dashboard 实时推送，收到帧即失效对应 react-query 缓存，
@@ -43,12 +44,20 @@ export function useDashboardSocket() {
     let ws: WebSocket | null = null;
     let retryCount = 0;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
     let disposed = false;
 
     const clearRetryTimer = () => {
       if (retryTimer) {
         clearTimeout(retryTimer);
         retryTimer = null;
+      }
+    };
+
+    const clearPingTimer = () => {
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
       }
     };
 
@@ -101,16 +110,26 @@ export function useDashboardSocket() {
       // "bearer, <token>"），不再拼进 URL——访问日志/代理不会记录凭据
       ws = new WebSocket(url, ["bearer", token]);
 
-      // 连接成功即复位重试计数：否则多次偶发断线会累计退避，
-      // 让后续真正的断线在几次内耗尽 MAX_RETRIES 后永久放弃
+      // 连接成功即复位重试计数，并仅在前台标签页可见时每 30s 发一次 ping 心跳，
+      // 供 API 副本跨进程刷新 Redis 人类活跃戳（避免独立 Worker 误判 Eco，同时不让后台静置页架空 Eco）
       ws.onopen = () => {
         retryCount = 0;
+        clearPingTimer();
+        pingTimer = setInterval(() => {
+          if (
+            ws &&
+            ws.readyState === WebSocket.OPEN &&
+            (typeof document === "undefined" || document.visibilityState === "visible")
+          ) {
+            ws.send(JSON.stringify({ type: "ping" }));
+          }
+        }, DASHBOARD_PING_INTERVAL_MS);
         console.debug("[ws/dashboard] connected");
       };
 
       ws.onmessage = (event) => {
         try {
-          const parsed = JSON.parse(event.data as string) as DashboardMessage;
+          const parsed = JSON.parse(event.data as string) as DashboardMessage | { type: "pong" };
           if (parsed.type === "dashboard") applyFrame(parsed);
         } catch {
           // 非 JSON 帧忽略
@@ -118,6 +137,7 @@ export function useDashboardSocket() {
       };
 
       ws.onclose = (event) => {
+        clearPingTimer();
         if (disposed) return;
         // 1008 为服务端鉴权拒绝（token 过期/无效），停止无意义重连风暴
         if (event.code === 1008) return;
@@ -134,6 +154,7 @@ export function useDashboardSocket() {
     return () => {
       disposed = true;
       clearRetryTimer();
+      clearPingTimer();
       if (ws) {
         ws.onclose = null;
         ws.close();

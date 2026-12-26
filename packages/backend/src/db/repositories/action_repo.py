@@ -3,7 +3,6 @@
 ActionRecord 为按月分区表，(idx_action_char_time) 索引支持角色时间线查询。
 """
 
-from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import select
@@ -41,23 +40,6 @@ class ActionRepository(BaseRepository[ActionRecord]):
             # timestamp 为事务时间，同事务批量写入值相同；id (UUIDv7) 作 tiebreaker 保证分页稳定
             .order_by(ActionRecord.timestamp.desc(), ActionRecord.id.desc())
             .limit(limit)
-        )
-        result = await self.session.execute(stmt)
-        return list(result.scalars())
-
-    async def get_recent(self, character_id: UUID, hours: int = 24) -> list[ActionRecord]:
-        """获取角色最近 N 小时的行为（按时间倒序）
-
-        以 UTC 当前时间为基准计算截止点，配合 TIMESTAMPTZ 字段比较。
-        """
-        cutoff = datetime.now(UTC) - timedelta(hours=hours)
-        stmt = (
-            select(ActionRecord)
-            .where(
-                ActionRecord.character_id == character_id,
-                ActionRecord.timestamp >= cutoff,
-            )
-            .order_by(ActionRecord.timestamp.desc())
         )
         result = await self.session.execute(stmt)
         return list(result.scalars())

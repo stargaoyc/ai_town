@@ -37,7 +37,7 @@ class RuntimeConfig(BaseModel):
     share_probability_routine: float | None = Field(default=None, description="日常行为分享概率")
     memory_llm_scoring_enabled: bool | None = Field(default=None, description="LLM 记忆评分")
     world_tick_seconds: int | None = Field(default=None, description="世界 Tick 间隔（秒）")
-    world_tick_minutes: int | None = Field(default=None, description="每 World Tick 推进虚拟分钟数")
+    world_tick_minutes: float | None = Field(default=None, description="每 World Tick 推进虚拟分钟数")
     character_tick_seconds: int | None = Field(default=None, description="角色 Tick 间隔（秒）")
     character_max_concurrent: int | None = Field(default=None, description="角色并发上限")
     llm_daily_budget_usd: float | None = Field(default=None, description="LLM 日预算（美元）")
@@ -64,8 +64,8 @@ class RuntimeConfig(BaseModel):
                 raise ValueError(f"{prob_key} 必须在 0-1 之间")
         if self.world_tick_seconds is not None and self.world_tick_seconds < 5:
             raise ValueError("world_tick_seconds 不能小于 5 秒")
-        if self.world_tick_minutes is not None and not 1 <= self.world_tick_minutes <= 120:
-            raise ValueError("world_tick_minutes 必须在 1-120 分钟之间")
+        if self.world_tick_minutes is not None and not 0.5 <= self.world_tick_minutes <= 120:
+            raise ValueError("world_tick_minutes 必须在 0.5-120 分钟之间")
         if self.character_tick_seconds is not None and self.character_tick_seconds < 5:
             raise ValueError("character_tick_seconds 不能小于 5 秒")
         if self.character_max_concurrent is not None and self.character_max_concurrent < 1:
