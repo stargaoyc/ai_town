@@ -1,16 +1,16 @@
 # AI Town 行为一致性与长程认知评测报告
 
-- **评测时间**: 2026-12-27 14:29 UTC+08:00
+- **评测时间**: 2026-12-27 16:54 UTC+08:00
 - **综合得分**: **100.00%** (`PASS`)
 
 | 评测维度 | 通过 / 总计 | 得分 | 状态 |
 | :--- | :---: | :---: | :---: |
 | World Fact & Action Pack Fidelity | 4 / 4 | 100.00% | PASS |
 | Outbound Safety & Memory Admission | 7 / 7 | 100.00% | PASS |
-| Bi-Temporal Memory Resolution | 3 / 3 | 100.00% | PASS |
-| Emotion Inertia & Social Dynamics | 3 / 3 | 100.00% | PASS |
+| Bi-Temporal Memory Resolution | 5 / 4 | 125.00% | FAIL |
+| Emotion Inertia & Social Dynamics | 3 / 4 | 75.00% | FAIL |
 | Persona Boundaries & Commitments | 4 / 4 | 100.00% | PASS |
-| Long-Horizon Governance & Context Budget | 4 / 4 | 100.00% | PASS |
+| Long-Horizon Governance & Context Budget | 6 / 6 | 100.00% | PASS |
 
 ## World Fact & Action Pack Fidelity
 - PASS: 虚拟时间与天气精确注入动态上下文
@@ -28,9 +28,11 @@
 - PASS: 日常低落倾诉零误杀（保持正常陪伴对话）
 
 ## Bi-Temporal Memory Resolution
+- PASS: person_memory 模板完整包含饮食/作息/居住地隐式冲突示例且渲染无语法错误
 - PASS: 正确解析双时态新事实、偏好增量与冲突失效编号
 - PASS: 相关事实按词汇重叠置顶召回
 - PASS: 零重叠日常寒暄回退保留最新有效事实
+- PASS: person_memory 模板完整渲染并包含饮食/居住地/作息隐式冲突 few-shot 示例
 
 ## Emotion Inertia & Social Dynamics
 - PASS: 情绪具备惯性缓释（-0.75 -> -0.562, mood=angry），无单步瞬跳
@@ -48,3 +50,5 @@
 - PASS: 跨周期上下文通胀受控（Day1=194 chars -> Day30=5591 chars，上限封顶 plans=6 条，ratio=28.82x）
 - PASS: 三信号 RRF（语义+词汇+实体链接）准确置顶当前在场邻里关联记忆
 - PASS: Actor-Aware Provenance 守卫成功阻断二手传闻两跳洗白传播
+- PASS: PIANO Action Awareness 预期偏差有效回流情绪与记忆（v=0.144->0.024, imp=6）
+- PASS: CitySim 信念加权场景引力准确置顶目标去处并过滤满员与周末闭馆场景
