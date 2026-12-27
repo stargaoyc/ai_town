@@ -63,6 +63,16 @@ class PersonMemoryEntry(Base):
         default="user_claimed",
         comment="来源可信度分级（system_verified/agent_observed/user_claimed/gossip_hearsay）",
     )
+    source_message_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("messages.id", ondelete="SET NULL"),
+        nullable=True,
+        comment="溯源原句对应的用户消息 ID（消息超期清理后自动置空，保留 source_quote）",
+    )
+    source_quote: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+        comment="不可变对话原句摘录（最多 160 字，用于记忆抽屉与纪念册可验证溯源）",
+    )
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True),
         server_default="now()",

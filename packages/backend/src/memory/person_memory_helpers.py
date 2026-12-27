@@ -17,6 +17,18 @@ from src.db.models import Conversation, PersonMemory
 logger = get_logger(__name__)
 
 
+def build_source_quote(raw_message: str | None, *, max_chars: int = 160) -> str | None:
+    """将用户原话规整为不可变单行摘录（最多 160 字），用于记忆原文锚定与可验证溯源。"""
+    if not raw_message:
+        return None
+    cleaned = " ".join(raw_message.split()).strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > max_chars:
+        return cleaned[: max_chars - 1] + "…"
+    return cleaned
+
+
 def char_bigrams(text: str) -> set[str]:
     """字符二元组集合：中文无分词场景的轻量相似度原语。"""
     cleaned = text.strip()
@@ -133,6 +145,33 @@ def resolve_invalidate_ids(raw_ids: list[Any], active_entries: list[tuple[UUID, 
     return resolved
 
 
+def extract_source_quote(fact: str, user_message: str, *, max_chars: int = 160) -> str | None:
+    """从用户原话中提取与抽取事实重叠度最高的锚定原句（防多轮合并或压缩造成记忆失真）。"""
+    cleaned = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", user_message or "")
+    cleaned = " ".join(cleaned.split()).strip()
+    if not cleaned:
+        return None
+    segments = [seg.strip() for seg in re.split(r"(?<=[。！？!?；;\n])", cleaned) if seg.strip()]
+    if len(segments) <= 1:
+        return cleaned[:max_chars]
+
+    fact_grams = char_bigrams(fact)
+    if not fact_grams:
+        return segments[-1][:max_chars]
+
+    best_seg = segments[-1]
+    best_score = -1.0
+    for seg in segments:
+        seg_grams = char_bigrams(seg)
+        if not seg_grams:
+            continue
+        score = len(fact_grams & seg_grams) / max(len(fact_grams), 1)
+        if score > best_score:
+            best_score = score
+            best_seg = seg
+    return best_seg[:max_chars] if best_score > 0 else cleaned[:max_chars]
+
+
 def strip_stale_sentences(text_val: str, target: str | None) -> str:
     """按句子剥离与被遗忘/纠正事实高度重叠的旧句，保留无关稳定记忆；无 target 时清空整段待重算。"""
     if not text_val or not text_val.strip():
@@ -218,3 +257,90 @@ async def invalidate_derived_summaries_in_db(
         "profiles_updated": profiles_updated,
         "conversations_cleared": conversations_cleared,
     }
+
+
+async def materialize_commitments_in_db(
+    session_factory: Any,
+    character_id: UUID,
+    user_id: str,
+    commitments: list[dict[str, str]],
+) -> int:
+    """对话承诺 → 真实短期计划桥接（自 person_memory_service.py 抽离以控文件规模）。"""
+    from src.core.character.plan_applier import PlanChangeApplier
+    from src.core.clock import world_time_from_state
+    from src.db.repositories import PlanRepository
+    from src.memory.admission import TrustLevel, admit_memory_text
+    from src.runtime import get_redis
+
+    world_now: datetime | None = None
+    redis = get_redis()
+    if redis is not None:
+        try:
+            world_now = world_time_from_state(await redis.hgetall("world:state"))
+        except Exception:
+            world_now = None
+
+    display_uid = str(user_id).split("_", 1)[-1]
+    plan_changes: list[dict[str, Any]] = []
+    for item in commitments[:2]:
+        ok, cleaned_title, _reason = admit_memory_text(item.get("title", ""), trust_level=TrustLevel.USER_CLAIMED.value)
+        if not ok or not cleaned_title:
+            continue
+        raw_desc = str(item.get("description") or "").strip()
+        desc_ok, cleaned_desc, _ = (
+            admit_memory_text(raw_desc, trust_level=TrustLevel.USER_CLAIMED.value) if raw_desc else (True, "", None)
+        )
+        final_desc = cleaned_desc if desc_ok and cleaned_desc else f"答应过 {display_uid} 要去完成这件事"
+        entry: dict[str, Any] = {
+            "title": cleaned_title[:160],
+            "type": "short_term",
+            "priority": 4,
+            "reason": f"与远方朋友 {display_uid} 聊天时的约定",
+            "description": final_desc[:240],
+            "source_user_id": str(user_id)[:100],
+        }
+        deadline_iso = resolve_commitment_deadline(item.get("deadline_hint", ""), world_now)
+        if deadline_iso:
+            entry["deadline"] = deadline_iso
+        plan_changes.append(entry)
+
+    if not plan_changes:
+        return 0
+
+    try:
+        created_plans: list[Any] = []
+        async with session_factory() as session:
+            created = await PlanChangeApplier.create_plans(
+                PlanRepository(session),
+                character_id,
+                plan_changes,
+                world_time=world_now,
+                created_out=created_plans,
+                allow_source_user_id=True,
+            )
+        if created and redis is not None:
+            for plan_obj in created_plans:
+                plan_id = getattr(plan_obj, "id", None)
+                if plan_id is not None and hasattr(redis, "set"):
+                    try:
+                        payload = json.dumps(
+                            {"user_id": user_id, "title": str(getattr(plan_obj, "title", "") or "")},
+                            ensure_ascii=False,
+                        )
+                        await redis.set(f"plan:commitment_user:{plan_id}", payload, ex=14 * 86400)
+                    except Exception:
+                        pass
+            from src.core.wakeup import trigger_immediate_wakeup
+
+            await trigger_immediate_wakeup(redis, character_id)
+        if created:
+            logger.info(
+                "person_memory_commitments_materialized",
+                character_id=str(character_id),
+                user_id=user_id,
+                created=created,
+            )
+        return created
+    except Exception as exc:
+        logger.warning("person_memory_commitments_failed", character_id=str(character_id), error=str(exc))
+        return 0

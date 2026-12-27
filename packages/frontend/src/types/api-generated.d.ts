@@ -2694,6 +2694,10 @@ export interface components {
             valid_from?: string | null;
             /** Created At */
             created_at?: string | null;
+            /** Source Message Id */
+            source_message_id?: string | null;
+            /** Source Quote */
+            source_quote?: string | null;
         };
         /** PersonMemoryGetOut */
         PersonMemoryGetOut: {

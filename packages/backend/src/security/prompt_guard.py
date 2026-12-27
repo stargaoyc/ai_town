@@ -66,6 +66,8 @@ _DANGEROUS_PATTERNS: list[tuple[str, str]] = [
 
 # 控制字符（\x00-\x1f 除 \n \r \t）与零宽/双向排版隐身字符（防零宽空格拆词绕过注入检测）
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
+# 剥离用户消息中伪造的 Prompt 边界定界符，防止提前闭合 [USER_MESSAGE_END] 实现指令逃逸
+_MESSAGE_DELIMITER_RE = re.compile(r"\[/?USER_MESSAGE_(?:START|END)\]", re.IGNORECASE)
 
 
 class PromptGuard:
@@ -153,8 +155,9 @@ class PromptGuard:
         if not text:
             return ""
 
-        # 1. 移除控制字符（保留 \n \r \t）
+        # 1. 移除控制字符（保留 \n \r \t）并剥离伪造消息边界定界符
         sanitized = _CONTROL_CHARS_RE.sub("", text)
+        sanitized = _MESSAGE_DELIMITER_RE.sub("", sanitized)
 
         # 2. ASCII 引号全角化：chat 链路要求 LLM 输出 JSON，
         #    半角引号可被用于闭合 JSON 字符串结构注入；全角等价字符

@@ -30,6 +30,7 @@ logger = get_logger(__name__)
 _local_retrieval_cache: OrderedDict[str, tuple[float, list[dict[str, Any]]]] = OrderedDict()
 _CACHE_KEY_PREFIX = "mem:ret:"
 _UUID_FIELDS = frozenset({"id", "character_id"})
+_UUID_LIST_FIELDS = frozenset({"related_characters"})
 _DATETIME_FIELDS = frozenset({"timestamp", "event_time"})
 
 
@@ -97,6 +98,19 @@ def _restore_row_types(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     copied[field] = UUID(raw_id)
                 except ValueError:
                     pass
+        for field in _UUID_LIST_FIELDS:
+            raw_list = copied.get(field)
+            if isinstance(raw_list, list):
+                restored_ids: list[Any] = []
+                for item in raw_list:
+                    if isinstance(item, str) and item:
+                        try:
+                            restored_ids.append(UUID(item))
+                        except ValueError:
+                            restored_ids.append(item)
+                    else:
+                        restored_ids.append(item)
+                copied[field] = restored_ids
         for field in _DATETIME_FIELDS:
             raw_ts = copied.get(field)
             if isinstance(raw_ts, str) and raw_ts:

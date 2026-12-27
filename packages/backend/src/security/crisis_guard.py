@@ -16,6 +16,9 @@ from src.config import settings
 
 logger = get_logger(__name__)
 
+# 剥离控制/零宽/双向隐身字符，防止复制粘贴或隐身字符拆词导致危机信号漏检
+_INVISIBLE_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
+
 # 明确的高风险危机信号正则（谨慎收敛，避免误杀日常低落倾诉或讨论新闻/剧情）
 _CRISIS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
@@ -60,7 +63,7 @@ class CrisisGuard:
         """
         if not settings.crisis_guard_enabled or not text:
             return False, None
-        cleaned = " ".join(text.split())
+        cleaned = " ".join(_INVISIBLE_CHARS_RE.sub("", text).split())
         for rule_name, pattern in _CRISIS_PATTERNS:
             if pattern.search(cleaned):
                 try:

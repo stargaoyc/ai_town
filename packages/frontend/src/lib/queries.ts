@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { queryKeys } from "./queries-keys";
 
@@ -44,9 +44,11 @@ export function useMemories(characterId: string, limit = 20, enabled = true) {
 }
 export function useMessages(characterId: string, limit = 20) {
   return useQuery({
-    queryKey: queryKeys.messages(characterId),
+    // 将 limit 纳入缓存键避免详情页(5条)与聊天页(30条)互相污染；前缀 ["messages", characterId] 仍被 WS invalidateQueries 命中
+    queryKey: [...queryKeys.messages(characterId), limit] as const,
     queryFn: () => api.getHistory(characterId, limit),
     enabled: !!characterId,
+    placeholderData: keepPreviousData,
   });
 }
 export function useScenes() {

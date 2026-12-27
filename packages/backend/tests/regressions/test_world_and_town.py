@@ -140,6 +140,7 @@ class TestWorldEvolutionAndMigrationsRegressions:
             "0001_core_world_characters.py",
             "0002_memory_and_cognition.py",
             "0003_social_and_messaging.py",
+            "0004_person_memory_provenance.py",
         ]
 
         revisions: dict[str, str | None] = {}
@@ -158,6 +159,7 @@ class TestWorldEvolutionAndMigrationsRegressions:
             "0001_core_world_characters": None,
             "0002_memory_and_cognition": "0001_core_world_characters",
             "0003_social_and_messaging": "0002_memory_and_cognition",
+            "0004_person_memory_provenance": "0003_social_and_messaging",
         }
 
     async def test_rebuild_scene_occupancy_clears_stale_empty_scenes(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2019,3 +2021,123 @@ class TestTownEndpointsRegressions:
         assert savepoint_entered == 2
         assert marked_failed == [ep1]
         assert updated_ok == [ep2]
+
+    async def test_provenance_budget_stale_surrogate_pair_plan_security_and_cache_uuid_restore(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import asyncio
+        import time
+
+        from src.api.memory import render_keepsake_markdown
+        from src.core.character.plan_applier import PlanChangeApplier
+        from src.core.clock import WORLD_TIMEZONE
+        from src.core.locks import watch_locks
+        from src.cost_control.budget_manager import _RESERVE_STALE_SECONDS, BudgetManager
+        from src.memory.person_memory_helpers import build_source_quote
+        from src.memory.retrieval_service import _restore_row_types, _serialize_rows
+        from src.messaging.reply_utils import JsonFieldStreamExtractor
+        from src.security.crisis_guard import CrisisGuard
+
+        # 1. 记忆原文锚定：规整摘录 + 纪念册渲染原话引用块
+        quote = build_source_quote("  其实我每天早上  \n  都要喝热乌龙茶  ")
+        assert quote == "其实我每天早上 都要喝热乌龙茶"
+        md = render_keepsake_markdown(
+            character_name="林汐",
+            occupation="书店店员",
+            user_id="resident",
+            generated_at="2026-12-27T10:00:00Z",
+            evolved_traits=[],
+            profile_summary="",
+            facts=[
+                {
+                    "content": "用户每天早上习惯喝热乌龙茶",
+                    "trust_level": "user_confirmed",
+                    "created_at": "2026-12-27T09:00:00+08:00",
+                    "source_quote": quote,
+                }
+            ],
+            gifts=[],
+            recent_messages=[],
+        )
+        assert "> 原话：「其实我每天早上 都要喝热乌龙茶」" in md
+
+        # 2. BudgetManager.get_today_usage 对超时未释放的崩溃遗留预留按 0.0 计，防次日前预算死锁
+        class _StaleBudgetRedis:
+            async def hgetall(self, key: str) -> dict[str, str]:
+                del key
+                return {
+                    "tokens": "100",
+                    "cost": "1.0",
+                    "count": "2",
+                    "reserved": "9.5",
+                    "reserved_at": str(time.time() - _RESERVE_STALE_SECONDS - 30),
+                }
+
+        mgr = BudgetManager(cast(Redis, _StaleBudgetRedis()), daily_budget_usd=10.0)
+        usage = await mgr.get_today_usage()
+        assert usage["reserved"] == 0.0
+        status = await mgr.check_budget()
+        assert status["exceeded"] is False and status["tier"] == "ok"
+
+        # 3. JsonFieldStreamExtractor 正确合成 UTF-16 代理对 Emoji，不抛 UTF-8 编码异常
+        ext = JsonFieldStreamExtractor("response")
+        out = ext.feed('{"response": "早安\\ud83c') + ext.feed('\\udf38今天很开心"}')
+        assert out == "早安🌸今天很开心"
+        out.encode("utf-8")
+
+        # 4. RetrievalService 缓存反序列化还原 related_characters 为 list[UUID]
+        rel_uid = UUID("01964000-0000-7000-8000-000000000991")
+        ser = _serialize_rows([{"id": CHAR_ID, "related_characters": [rel_uid], "content": "hi"}])
+        restored = _restore_row_types(ser)
+        assert restored[0]["related_characters"] == [rel_uid]
+        assert isinstance(restored[0]["related_characters"][0], UUID)
+
+        # 5. PlanChangeApplier 默认剥离 LLM 传入的 source_user_id，且超期补救兼容 naive deadline
+        untrusted = PlanChangeApplier.normalize_creates([{"title": "去书店", "source_user_id": "victim"}])
+        assert "source_user_id" not in untrusted[0]
+        trusted = PlanChangeApplier.normalize_creates(
+            [{"title": "去书店", "source_user_id": "resident"}], allow_source_user_id=True
+        )
+        assert trusted[0]["source_user_id"] == "resident"
+
+        expired_ids: list[UUID] = []
+
+        class _NaivePlanRepo:
+            async def get_active_short_term(self, cid: UUID) -> list[Any]:
+                del cid
+                return [
+                    SimpleNamespace(
+                        id=UUID("01964000-0000-7000-8000-000000000777"),
+                        title="去看画展",
+                        deadline=datetime(2026, 12, 26, 10, 0),  # naive datetime
+                        extend_count=0,
+                    )
+                ]
+
+            async def mark_expired(self, pid: UUID) -> None:
+                expired_ids.append(pid)
+
+        handled = await PlanChangeApplier.remedy_short_term_plans(
+            cast(Any, _NaivePlanRepo()), CHAR_ID, datetime(2026, 12, 27, 10, 0, tzinfo=WORLD_TIMEZONE)
+        )
+        assert handled == 1 and len(expired_ids) == 1
+
+        # 6. CrisisGuard 剥离零宽字符防拆词绕过；watch_locks 失锁后立即退出循环
+        hit, rule = CrisisGuard().check_crisis("我真的不\u200b想活了")
+        assert hit is True and rule is not None
+
+        renew_calls = 0
+
+        class _FailRenewRedis:
+            async def eval(self, *_a: Any, **_kw: Any) -> int:
+                nonlocal renew_calls
+                renew_calls += 1
+                return 0
+
+        stop_ev = asyncio.Event()
+        lost_ev = asyncio.Event()
+        await asyncio.wait_for(
+            watch_locks(cast(Redis, _FailRenewRedis()), stop_ev, {"k": "t"}, ttl=1, lock_lost=lost_ev),
+            timeout=2.0,
+        )
+        assert lost_ev.is_set() and renew_calls == 1

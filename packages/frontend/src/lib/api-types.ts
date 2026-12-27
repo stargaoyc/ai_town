@@ -259,6 +259,8 @@ export interface PersonMemoryFactEntry {
   trust_level: string;
   valid_from?: string | null;
   created_at?: string | null;
+  source_message_id?: string | null;
+  source_quote?: string | null;
 }
 
 export interface SharePreferences {

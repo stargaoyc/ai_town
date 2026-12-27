@@ -377,6 +377,9 @@ def render_keepsake_markdown(
             badge = "（已确认）" if f.get("trust_level") == "user_confirmed" else ""
             ts_tag = format_memory_time_tag(f.get("created_at"))
             lines.append(f"- {ts_tag}{f.get('content', '')}{badge}")
+            quote = str(f.get("source_quote") or "").strip()
+            if quote:
+                lines.append(f"  > 原话：「{quote}」")
         lines.append("")
     if gifts:
         lines.extend(["## 寄往小镇的礼物与心意", *[f"- {g}" for g in gifts], ""])

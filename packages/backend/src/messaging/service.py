@@ -617,6 +617,7 @@ class MessageService(ChatContextMixin):
                     platform=platform,
                     user_message=content,
                     character_reply=reply_text,
+                    source_message_id=user_msg_id if isinstance(user_msg_id, UUID) else None,
                 )
             except Exception as e:
                 logger.warning("person_memory_spawn_failed", error=str(e))  # 记忆更新失败不影响主流程

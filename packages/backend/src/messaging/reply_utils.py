@@ -26,6 +26,7 @@ class JsonFieldStreamExtractor:
         self._state: str = "seeking"  # seeking | reading | done
         self._escape = False
         self._unicode_buf: str | None = None
+        self._pending_high_surrogate: int | None = None
 
     def feed(self, chunk: str) -> str:
         """喂入一段原始 token，返回本段解码出的纯文本增量（无新增则返回空串）。"""
@@ -46,6 +47,13 @@ class JsonFieldStreamExtractor:
 
     def _consume_value(self, text: str) -> str:
         out: list[str] = []
+
+        def _flush_pending_surrogate() -> None:
+            # 孤立高代理绝不原样吐出，避免 UTF-8 序列化抛 UnicodeEncodeError
+            if self._pending_high_surrogate is not None:
+                out.append("\ufffd")
+                self._pending_high_surrogate = None
+
         for ch in text:
             if self._state == "done":
                 break
@@ -53,27 +61,47 @@ class JsonFieldStreamExtractor:
                 self._unicode_buf += ch
                 if len(self._unicode_buf) == 4:
                     try:
-                        out.append(chr(int(self._unicode_buf, 16)))
+                        codepoint = int(self._unicode_buf, 16)
                     except ValueError:
+                        _flush_pending_surrogate()
                         out.append("\\u" + self._unicode_buf)
+                    else:
+                        if 0xD800 <= codepoint <= 0xDBFF:
+                            _flush_pending_surrogate()
+                            self._pending_high_surrogate = codepoint
+                        elif 0xDC00 <= codepoint <= 0xDFFF:
+                            if self._pending_high_surrogate is not None:
+                                combined = 0x10000 + (
+                                    ((self._pending_high_surrogate - 0xD800) << 10) | (codepoint - 0xDC00)
+                                )
+                                out.append(chr(combined))
+                                self._pending_high_surrogate = None
+                            else:
+                                out.append("\ufffd")
+                        else:
+                            _flush_pending_surrogate()
+                            out.append(chr(codepoint))
                     self._unicode_buf = None
                 continue
             if self._escape:
                 self._escape = False
+                if ch == "u":
+                    self._unicode_buf = ""
+                    continue
+                _flush_pending_surrogate()
                 if ch == "n":
                     out.append("\n")
                 elif ch == "r":
                     out.append("\r")
                 elif ch == "t":
                     out.append("\t")
-                elif ch == "u":
-                    self._unicode_buf = ""
                 else:
                     out.append(ch)
                 continue
             if ch == "\\":
                 self._escape = True
                 continue
+            _flush_pending_surrogate()
             if ch == '"':
                 self._state = "done"
                 break

@@ -162,6 +162,18 @@ class EventEvolution(WorldEvolution):
                     pass
             changed = True
 
+        # 2.2 跨虚拟日补货：多日限量微事件进入新的一天时按 daily_stock 刷新当日供应量
+        today_iso = today.isoformat()
+        for eid, ev in current.items():
+            if not isinstance(ev, dict) or not isinstance(ev.get("limited_item"), dict):
+                continue
+            last_stock_date = str(ev.get("stock_refreshed_date") or ev.get("start_date") or "")
+            if last_stock_date and last_stock_date < today_iso:
+                await init_story_event_stock(redis, eid, ev, force_reset=True)
+                ev["stock_refreshed_date"] = today_iso
+                changed = True
+                logger.info("story_director_daily_stock_replenished", event_id=eid, day=today_iso, tick_id=tick_id)
+
         # 2.5 轻量 Story Director：无活跃节日时按虚拟日周期投放一条小镇生活微事件，打破日常同质化
         if settings.story_director_enabled and not current:
             picked = select_story_event_for_day(
@@ -172,6 +184,8 @@ class EventEvolution(WorldEvolution):
             )
             if picked is not None:
                 story_id, story_payload = picked
+                if isinstance(story_payload.get("limited_item"), dict):
+                    story_payload["stock_refreshed_date"] = today_iso
                 current[story_id] = story_payload
                 await init_story_event_stock(redis, story_id, story_payload)
                 changed = True

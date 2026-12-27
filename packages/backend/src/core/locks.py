@@ -265,4 +265,5 @@ async def watch_locks(
                 if not renewed:
                     logger.warning("lock_watchdog_renew_failed", lock_key=lock_key)
                     lost.set()
+                    return lost
     return lost

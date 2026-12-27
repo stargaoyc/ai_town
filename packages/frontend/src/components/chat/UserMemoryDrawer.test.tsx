@@ -21,6 +21,8 @@ vi.mock("@/lib/queries", () => ({
           platform: "web",
           trust_level: "user_tentative",
           created_at: "2026-12-24T10:00:00Z",
+          source_message_id: "01964000-0000-7000-8000-000000000099",
+          source_quote: "每天早上都要来一杯冰美式才能开机",
         },
       ],
     },
@@ -65,6 +67,7 @@ describe("UserMemoryDrawer", () => {
     );
 
     expect(screen.getByText("用户最喜欢喝美式咖啡")).toBeTruthy();
+    expect(screen.getByText("原话：「每天早上都要来一杯冰美式才能开机」")).toBeTruthy();
     expect(screen.getByText("近期推测")).toBeTruthy();
 
     fireEvent.click(screen.getByText("确认"));

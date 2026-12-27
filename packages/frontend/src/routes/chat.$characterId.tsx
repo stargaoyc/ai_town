@@ -1,5 +1,4 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useQueryClient } from "@tanstack/react-query";
 import { useState, useRef, useEffect } from "react";
 import { motion } from "framer-motion";
 import {
@@ -25,7 +24,6 @@ import { UserMemoryDrawer } from "@/components/chat/UserMemoryDrawer";
 import { MOOD_EMOJI } from "@/components/map/mapConstants";
 import { describeScene } from "@/lib/companionStatus";
 import {
-  queryKeys,
   useCharacter,
   useMessages,
   useSendMessage,
@@ -80,7 +78,6 @@ function buildIcebreakers(
 function ChatPage() {
   const { characterId } = Route.useParams();
   const { starter } = Route.useSearch();
-  const queryClient = useQueryClient();
   const userId = useAuthStore((s) => s.userId);
   const [messageLimit, setMessageLimit] = useState(30);
   const [sessionTurns, setSessionTurns] = useState(0);
@@ -93,6 +90,7 @@ function ChatPage() {
   const sendMutation = useSendMessage();
   const [wsPending, setWsPending] = useState(false);
   const [optimisticText, setOptimisticText] = useState<string | null>(null);
+  const pendingWsDraftRef = useRef<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [safetyNotice, setSafetyNotice] = useState<{
     kind: "crisis" | "guard";
@@ -120,9 +118,21 @@ function ChatPage() {
     cancel: wsCancel,
     streamingContent,
   } = useChatSocket(characterId, {
-    onError: (msg) => setErrorBanner(msg),
-    onReply: (frame) => handleReplyMeta(frame.content, frame.message_id, frame.error),
+    onError: (msg) => {
+      setErrorBanner(msg);
+      // WebSocket 发送失败/限流/断连时若输入框为空，自动回填草稿防止长文本丢失
+      const draft = pendingWsDraftRef.current;
+      if (draft) {
+        pendingWsDraftRef.current = null;
+        setInput((prev) => (prev.trim() ? prev : draft));
+      }
+    },
+    onReply: (frame) => {
+      pendingWsDraftRef.current = null;
+      handleReplyMeta(frame.content, frame.message_id, frame.error);
+    },
     onSettled: () => {
+      pendingWsDraftRef.current = null;
       setWsPending(false);
       setOptimisticText(null);
     },
@@ -160,6 +170,7 @@ function ChatPage() {
     setMessageLimit(30);
     setWsPending(false);
     setOptimisticText(null);
+    pendingWsDraftRef.current = null;
     setErrorBanner(null);
     setSafetyNotice(null);
     setMemoryDrawerOpen(false);
@@ -167,12 +178,6 @@ function ChatPage() {
       textareaRef.current?.focus();
     }
   }, [characterId, starter]);
-
-  useEffect(() => {
-    if (messageLimit > 30) {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.messages(characterId) });
-    }
-  }, [characterId, messageLimit, queryClient]);
 
   // 后端 GET /characters/{id}/messages 已按时间正序（旧到新）返回，直接展示无需反转
   const allMessages = messages?.data ?? [];
@@ -192,6 +197,7 @@ function ChatPage() {
     // 优先走 WebSocket，WS 离线时允许平滑降级至 REST
     const sent = wsSend(text);
     if (sent) {
+      pendingWsDraftRef.current = text;
       setWsPending(true);
       setOptimisticText(text);
     } else {
@@ -218,6 +224,7 @@ function ChatPage() {
 
   const handleCancelGeneration = () => {
     if (wsCancel()) {
+      pendingWsDraftRef.current = null;
       setWsPending(false);
       setOptimisticText(null);
     }

@@ -255,7 +255,17 @@ export function UserMemoryDrawer({ open, characterId, userId, onClose }: UserMem
                       </button>
                     </div>
                   ) : (
-                    <p className="text-twilight-600 leading-relaxed">{entry.content}</p>
+                    <>
+                      <p className="text-twilight-600 leading-relaxed">{entry.content}</p>
+                      {entry.source_quote && (
+                        <p
+                          className="text-[11px] text-twilight-400 bg-sakura-50/50 border-l-2 border-sakura-200 pl-2 py-0.5 rounded-r-md line-clamp-2"
+                          title={entry.source_quote}
+                        >
+                          原话：「{entry.source_quote}」
+                        </p>
+                      )}
+                    </>
                   )}
                   <div className="flex items-center gap-1.5 text-[10px] text-twilight-300 flex-wrap">
                     <span>来源：{entry.platform}</span>

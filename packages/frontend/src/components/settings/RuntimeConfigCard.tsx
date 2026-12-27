@@ -38,9 +38,13 @@ export function RuntimeConfigCard({ isAdmin }: RuntimeConfigCardProps) {
           toast.error(`「${item.label}」不能为空`);
           return;
         }
-        const parsed = item.type === "float" ? Number(strVal) : parseInt(strVal, 10);
-        if (Number.isNaN(parsed)) {
+        const parsed = Number(strVal);
+        if (!Number.isFinite(parsed)) {
           toast.error(`「${item.label}」请输入有效数字`);
+          return;
+        }
+        if (item.type === "int" && !Number.isInteger(parsed)) {
+          toast.error(`「${item.label}」请输入整数`);
           return;
         }
         if (parsed !== item.current) {

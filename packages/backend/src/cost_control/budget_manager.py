@@ -235,11 +235,22 @@ class BudgetManager:
         raw = await self.redis.hgetall(key)
         if not raw:
             return {"tokens": 0, "cost": 0.0, "count": 0, "reserved": 0.0}
+        reserved = float(raw.get("reserved", 0.0))
+        if reserved > 0:
+            raw_reserved_at = raw.get("reserved_at")
+            try:
+                last_ts = float(raw_reserved_at) if raw_reserved_at is not None else 0.0
+            except (TypeError, ValueError):
+                last_ts = 0.0
+            # 与 _LUA_RESERVE 同口径自愈：滞留超过 _RESERVE_STALE_SECONDS 的在途预留视作已过期，
+            # 避免 check_budget() 误判 exceeded 永久阻断 character_tick_loop 到达 reserve() 触发回收
+            if last_ts > 0 and (time.time() - last_ts) > _RESERVE_STALE_SECONDS:
+                reserved = 0.0
         return {
             "tokens": int(raw.get("tokens", 0)),
             "cost": float(raw.get("cost", 0.0)),
             "count": int(raw.get("count", 0)),
-            "reserved": float(raw.get("reserved", 0.0)),
+            "reserved": reserved,
         }
 
     async def record_usage(self, tokens: int, cost: float) -> dict[str, Any]:

@@ -222,8 +222,14 @@ def story_stock_key(event_id: str) -> str:
     return f"{STORY_STOCK_KEY_PREFIX}{event_id}"
 
 
-async def init_story_event_stock(redis: Any | None, event_id: str, payload: dict[str, Any]) -> int | None:
-    """为携带 limited_item 的微事件幂等初始化真实 Redis 限量库存计数器（SET NX）。"""
+async def init_story_event_stock(
+    redis: Any | None,
+    event_id: str,
+    payload: dict[str, Any],
+    *,
+    force_reset: bool = False,
+) -> int | None:
+    """为携带 limited_item 的微事件初始化或按新虚拟日重置真实 Redis 限量库存计数器。"""
     if redis is None or not isinstance(payload, dict):
         return None
     limited = payload.get("limited_item")
@@ -233,10 +239,16 @@ async def init_story_event_stock(redis: Any | None, event_id: str, payload: dict
     key = story_stock_key(event_id)
     if hasattr(redis, "set"):
         try:
-            await redis.set(key, str(daily_stock), ex=_STORY_STOCK_TTL_SECONDS, nx=True)
+            if force_reset:
+                await redis.set(key, str(daily_stock), ex=_STORY_STOCK_TTL_SECONDS)
+            else:
+                await redis.set(key, str(daily_stock), ex=_STORY_STOCK_TTL_SECONDS, nx=True)
             return daily_stock
         except TypeError:
             # 兼容不接受 nx/ex 的轻量测试替身
+            if force_reset:
+                await redis.set(key, str(daily_stock))
+                return daily_stock
             existing = await redis.get(key) if hasattr(redis, "get") else None
             if existing is None:
                 await redis.set(key, str(daily_stock))

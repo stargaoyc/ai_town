@@ -147,8 +147,12 @@ class SocialConversationService:
                 return conv
 
         conv = SocialConversation.new(char_a, char_b, scene, topic)
-        # 原子抢占 pair 键（SET ... NX），防止同 Tick 双角色并发互聊各自创建孤立会话
         ttl = _conv_ttl()
+        # 先按唯一 conv.id 写好会话本体 Hash，再原子抢占 pair_key（SET ... NX）：
+        # 确保竞争失败方读取 winner_id 时胜出者的会话本体必已存在，消除先抢键后写本体导致败者覆盖 pair_key 的竞态
+        conv_key = SocialConversation.key(conv.id)
+        await redis.hset(conv_key, mapping=conv.to_redis())  # type: ignore[arg-type]
+        await redis.expire(conv_key, ttl)
         try:
             claimed = await redis.set(pkey, conv.id, ex=ttl, nx=True)
         except TypeError:
@@ -159,6 +163,8 @@ class SocialConversationService:
                 winner_str = winner_id.decode("utf-8") if isinstance(winner_id, (bytes, bytearray)) else str(winner_id)
                 winner = await self.get(winner_str)
                 if winner is not None and winner.status != "ended":
+                    if hasattr(redis, "delete"):
+                        await redis.delete(conv_key)
                     winner.status = "active"
                     await self._save(winner)
                     return winner

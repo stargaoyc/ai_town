@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -23,9 +22,11 @@ from src.db.models import PersonMemory, PersonMemoryEntry
 from src.memory.admission import TrustLevel, admit_memory_text, classify_user_fact_trust
 from src.memory.person_memory_helpers import (
     bigram_select,
+    build_source_quote,
     char_bigrams,
     cosine_similarity,
     invalidate_derived_summaries_in_db,
+    materialize_commitments_in_db,
     parse_memory_response_v3,
     resolve_commitment_deadline,
     resolve_invalidate_ids,
@@ -36,7 +37,7 @@ logger = get_logger(__name__)
 
 
 # 会话轮次防抖缓冲：按 (character_id, user_id) 合并短时间连发的多轮消息，降低重复 LLM 抽取与写竞争
-_debounce_buffers: dict[tuple[UUID, str], list[tuple[str, str]]] = {}
+_debounce_buffers: dict[tuple[UUID, str], list[tuple[str, str, UUID | None]]] = {}
 _debounce_tasks: dict[tuple[UUID, str], asyncio.Task[Any]] = {}
 
 
@@ -49,6 +50,7 @@ def schedule_debounced_person_memory_update(
     platform: str,
     user_message: str,
     character_reply: str,
+    source_message_id: UUID | None = None,
     debounce_seconds: float | None = None,
 ) -> asyncio.Task[Any]:
     """按配置窗口防抖合并同一用户的连续对话后统一抽取 Person Memory（0 秒时退化为立即异步执行）。"""
@@ -64,12 +66,13 @@ def schedule_debounced_person_memory_update(
                 platform=platform,
                 user_message=user_message,
                 character_reply=character_reply,
+                source_message_id=source_message_id,
             ),
             name=f"person_memory_update:{character_id}",
         )
 
     key = (character_id, user_id)
-    _debounce_buffers.setdefault(key, []).append((user_message, character_reply))
+    _debounce_buffers.setdefault(key, []).append((user_message, character_reply, source_message_id))
     prev_task = _debounce_tasks.get(key)
     if prev_task is not None and not prev_task.done():
         prev_task.cancel()
@@ -80,8 +83,9 @@ def schedule_debounced_person_memory_update(
         _debounce_tasks.pop(key, None)
         if not turns:
             return
-        merged_user = "\n".join(u for u, _r in turns)[-800:]
-        merged_reply = "\n".join(r for _u, r in turns)[-800:]
+        merged_user = "\n".join(u for u, _r, _mid in turns)[-800:]
+        merged_reply = "\n".join(r for _u, r, _mid in turns)[-800:]
+        latest_msg_id = next((mid for _u, _r, mid in reversed(turns) if mid is not None), None)
         await service.update_memory(
             character_id=character_id,
             character_name=character_name,
@@ -89,6 +93,7 @@ def schedule_debounced_person_memory_update(
             platform=platform,
             user_message=merged_user,
             character_reply=merged_reply,
+            source_message_id=latest_msg_id,
         )
 
     task = spawn_background(_flush_after_delay(), name=f"person_memory_debounce:{character_id}:{user_id}")
@@ -172,6 +177,10 @@ class PersonMemoryService:
                 "trust_level": getattr(entry, "trust_level", "user_claimed"),
                 "valid_from": entry.valid_from.isoformat() if getattr(entry, "valid_from", None) else None,
                 "created_at": entry.created_at.isoformat() if entry.created_at else None,
+                "source_message_id": (
+                    str(entry.source_message_id) if getattr(entry, "source_message_id", None) else None
+                ),
+                "source_quote": getattr(entry, "source_quote", None),
             }
             for entry in entries
         ]
@@ -277,6 +286,8 @@ class PersonMemoryService:
                 embedding=vec,
                 valid_from=now,
                 trust_level=TrustLevel.USER_CONFIRMED.value,
+                source_message_id=getattr(old_entry, "source_message_id", None),
+                source_quote=getattr(old_entry, "source_quote", None),
             )
             session.add(new_entry)
             await session.flush()
@@ -300,6 +311,10 @@ class PersonMemoryService:
                 "trust_level": new_entry.trust_level,
                 "valid_from": new_entry.valid_from.isoformat() if new_entry.valid_from else now.isoformat(),
                 "created_at": new_entry.created_at.isoformat() if new_entry.created_at else now.isoformat(),
+                "source_message_id": (
+                    str(new_entry.source_message_id) if getattr(new_entry, "source_message_id", None) else None
+                ),
+                "source_quote": getattr(new_entry, "source_quote", None),
                 "superseded_entry_id": str(entry_id),
                 "_old_content": str(old_entry.content or ""),
             }
@@ -336,6 +351,8 @@ class PersonMemoryService:
         platform: str,
         user_message: str,
         character_reply: str,
+        *,
+        source_message_id: UUID | None = None,
     ) -> dict[str, Any] | None:
         """交互后更新角色对用户的记忆（两层结构·抽取式）
 
@@ -425,14 +442,27 @@ class PersonMemoryService:
 
             all_tentative = all(t == TrustLevel.USER_TENTATIVE.value for t in fact_trust_levels)
             invalidate_uuids = [] if all_tentative else self._resolve_invalidate_ids(raw_invalidate, active_entries)
-            created_ids = await self._append_entries(
-                character_id,
-                user_id,
-                platform,
-                admitted_facts,
-                invalidate_ids=invalidate_uuids,
-                trust_levels=fact_trust_levels,
-            )
+            source_quote = build_source_quote(user_message)
+            try:
+                created_ids = await self._append_entries(
+                    character_id,
+                    user_id,
+                    platform,
+                    admitted_facts,
+                    invalidate_ids=invalidate_uuids,
+                    trust_levels=fact_trust_levels,
+                    source_message_id=source_message_id,
+                    source_quote=source_quote,
+                )
+            except TypeError:
+                created_ids = await self._append_entries(
+                    character_id,
+                    user_id,
+                    platform,
+                    admitted_facts,
+                    invalidate_ids=invalidate_uuids,
+                    trust_levels=fact_trust_levels,
+                )
             # 若本轮全为情绪化待确认事实，仅累加互动热度，不覆盖既有结构化 preferences
             await self._upsert_memory(
                 character_id,
@@ -510,86 +540,8 @@ class PersonMemoryService:
         user_id: str,
         commitments: list[dict[str, str]],
     ) -> int:
-        """对话承诺 → 真实短期计划桥接：经写前准入与去重写入 plans 表，使角色在后续 Tick 真正履约。"""
-        from src.core.character.plan_applier import PlanChangeApplier
-        from src.core.clock import world_time_from_state
-        from src.db.repositories import PlanRepository
-        from src.runtime import get_redis
-
-        world_now: datetime | None = None
-        redis = get_redis()
-        if redis is not None:
-            try:
-                world_now = world_time_from_state(await redis.hgetall("world:state"))
-            except Exception:
-                world_now = None
-
-        display_uid = str(user_id).split("_", 1)[-1]
-        plan_changes: list[dict[str, Any]] = []
-        for item in commitments[:2]:
-            ok, cleaned_title, _reason = admit_memory_text(
-                item.get("title", ""), trust_level=TrustLevel.USER_CLAIMED.value
-            )
-            if not ok or not cleaned_title:
-                continue
-            raw_desc = str(item.get("description") or "").strip()
-            desc_ok, cleaned_desc, _ = (
-                admit_memory_text(raw_desc, trust_level=TrustLevel.USER_CLAIMED.value) if raw_desc else (True, "", None)
-            )
-            final_desc = cleaned_desc if desc_ok and cleaned_desc else f"答应过 {display_uid} 要去完成这件事"
-            entry: dict[str, Any] = {
-                "title": cleaned_title[:160],
-                "type": "short_term",
-                "priority": 4,
-                "reason": f"与远方朋友 {display_uid} 聊天时的约定",
-                "description": final_desc[:240],
-                "source_user_id": str(user_id)[:100],
-            }
-            deadline_iso = self._resolve_commitment_deadline(item.get("deadline_hint", ""), world_now)
-            if deadline_iso:
-                entry["deadline"] = deadline_iso
-            plan_changes.append(entry)
-
-        if not plan_changes:
-            return 0
-
-        try:
-            created_plans: list[Any] = []
-            async with self.session_factory() as session:
-                created = await PlanChangeApplier.create_plans(
-                    PlanRepository(session),
-                    character_id,
-                    plan_changes,
-                    world_time=world_now,
-                    created_out=created_plans,
-                )
-            if created and redis is not None:
-                # 绑定承诺计划 ID -> 提出约定的 user_id（TTL 14 天），供履约完成后定向回信
-                for plan_obj in created_plans:
-                    plan_id = getattr(plan_obj, "id", None)
-                    if plan_id is not None and hasattr(redis, "set"):
-                        try:
-                            payload = json.dumps(
-                                {"user_id": user_id, "title": str(getattr(plan_obj, "title", "") or "")},
-                                ensure_ascii=False,
-                            )
-                            await redis.set(f"plan:commitment_user:{plan_id}", payload, ex=14 * 86400)
-                        except Exception:
-                            pass
-                from src.core.wakeup import trigger_immediate_wakeup
-
-                await trigger_immediate_wakeup(redis, character_id)
-            if created:
-                logger.info(
-                    "person_memory_commitments_materialized",
-                    character_id=str(character_id),
-                    user_id=user_id,
-                    created=created,
-                )
-            return created
-        except Exception as exc:
-            logger.warning("person_memory_commitments_failed", character_id=str(character_id), error=str(exc))
-            return 0
+        """对话承诺 → 真实短期计划桥接（委托 person_memory_helpers.materialize_commitments_in_db）。"""
+        return await materialize_commitments_in_db(self.session_factory, character_id, user_id, commitments)
 
     @staticmethod
     def _resolve_invalidate_ids(raw_ids: list[Any], active_entries: list[tuple[UUID, str]]) -> list[UUID]:
@@ -605,8 +557,10 @@ class PersonMemoryService:
         *,
         invalidate_ids: list[UUID] | None = None,
         trust_levels: list[str] | None = None,
+        source_message_id: UUID | None = None,
+        source_quote: str | None = None,
     ) -> list[UUID]:
-        """追加事实条目并在同事务内将冲突旧条目标记失效（先在事务外生成向量，释放 DB 连接）。"""
+        """追加事实条目并在同事务内将冲突旧条目标记失效（附带不可变原文锚定 source_message_id / source_quote）。"""
         embedded: list[tuple[str, list[float] | None]] = [(fact, await self._embed_fact(fact)) for fact in facts]
         now = datetime.now(UTC)
         created_entries: list[PersonMemoryEntry] = []
@@ -625,6 +579,8 @@ class PersonMemoryService:
                     embedding=vec,
                     valid_from=now,
                     trust_level=entry_trust,
+                    source_message_id=source_message_id,
+                    source_quote=source_quote,
                 )
                 session.add(entry)
                 created_entries.append(entry)

@@ -151,10 +151,14 @@ class PlanChangeApplier:
                 completed_out.append((plan_id, str(updates.get("title") or "")))
 
     @staticmethod
-    def normalize_creates(changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def normalize_creates(
+        changes: list[dict[str, Any]],
+        *,
+        allow_source_user_id: bool = False,
+    ) -> list[dict[str, Any]]:
         """归一化 LLM 新建计划条目：类型白名单/优先级钳制/标题截断/截止日解析
 
-        与 apply_changes 同样的容错哲学：非法条目跳过并告警，不抛异常。
+        默认剥离 source_user_id（防 LLM 决策伪造跨用户承诺回信），仅内部可信桥接显式开启。
         """
         normalized: list[dict[str, Any]] = []
         for change in changes:
@@ -184,10 +188,12 @@ class PlanChangeApplier:
             # 0025：制定理由（与 action_records.reason 同源语义，供 auto_complete 对照）
             reason = change.get("reason")
             # 0028：对话承诺来源用户 ID（仅可信内部服务写入，供计划完成后定向异步回信）
-            raw_source_uid = change.get("source_user_id")
-            source_user_id = (
-                raw_source_uid.strip()[:100] if isinstance(raw_source_uid, str) and raw_source_uid.strip() else None
-            )
+            source_user_id: str | None = None
+            if allow_source_user_id:
+                raw_source_uid = change.get("source_user_id")
+                source_user_id = (
+                    raw_source_uid.strip()[:100] if isinstance(raw_source_uid, str) and raw_source_uid.strip() else None
+                )
             item_out: dict[str, Any] = {
                 "title": title.strip()[:200],
                 "description": description.strip()[:2000] if isinstance(description, str) else None,
@@ -266,11 +272,12 @@ class PlanChangeApplier:
         world_time: datetime | None = None,
         *,
         created_out: list[Any] | None = None,
+        allow_source_user_id: bool = False,
     ) -> int:
         """将 LLM 决策的新建计划落库；创建前按标题重叠度与 deadline 时间窗去重（含同批次内去重）。"""
         created = 0
         seen_plans: list[Any] = list(await plan_repo.get_active_plans(character_id, world_time=world_time))
-        for fields in PlanChangeApplier.normalize_creates(changes):
+        for fields in PlanChangeApplier.normalize_creates(changes, allow_source_user_id=allow_source_user_id):
             if PlanChangeApplier._is_duplicate(fields, seen_plans):
                 logger.info(
                     "plan_create_skipped_duplicate",
@@ -380,6 +387,7 @@ class PlanChangeApplier:
         """短期计划超期处理：事件型直接过期，任务型按上限顺延，超出总量按 FIFO 淘汰。"""
         if not settings.plan_remedy_enabled:
             return 0
+        norm_now = PlanChangeApplier._normalize_dt(world_now)
         plans = await plan_repo.get_active_short_term(character_id)
         handled = 0
         # 跟踪超限阶段已处理的计划 ID，避免主循环重复处理
@@ -389,11 +397,11 @@ class PlanChangeApplier:
         over_limit = len(plans) - settings.plan_max_active_short_term
         if over_limit > 0:
             expired_count = 0
-            # 第一步：过期已过期的（deadline < world_now）
+            # 第一步：过期已过期的（deadline < norm_now）
             for plan in plans:
                 if expired_count >= over_limit:
                     break
-                if plan.deadline is not None and plan.deadline < world_now:
+                if plan.deadline is not None and PlanChangeApplier._normalize_dt(plan.deadline) < norm_now:
                     await plan_repo.mark_expired(plan.id)
                     handled += 1
                     expired_count += 1
@@ -410,7 +418,7 @@ class PlanChangeApplier:
                 for plan in plans:
                     if expired_count >= over_limit:
                         break
-                    if plan.deadline is None or plan.deadline >= world_now:
+                    if plan.deadline is None or PlanChangeApplier._normalize_dt(plan.deadline) >= norm_now:
                         await plan_repo.mark_expired(plan.id)
                         handled += 1
                         expired_count += 1
@@ -426,7 +434,7 @@ class PlanChangeApplier:
         for plan in plans:
             if plan.id in limit_handled_ids:
                 continue  # 超限阶段已处理，跳过
-            if plan.deadline is None or plan.deadline >= world_now:
+            if plan.deadline is None or PlanChangeApplier._normalize_dt(plan.deadline) >= norm_now:
                 continue  # 未到期或无限期，保留
             if plan.extend_count >= settings.plan_remedy_max_extends:
                 # 顺延已到上限：任务拖了太久仍未完成，强制过期收敛

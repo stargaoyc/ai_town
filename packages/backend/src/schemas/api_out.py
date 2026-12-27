@@ -510,6 +510,8 @@ class PersonMemoryEntryOut(BaseModel):
     trust_level: str = "user_claimed"
     valid_from: str | None = None
     created_at: str | None = None
+    source_message_id: str | None = None
+    source_quote: str | None = None
 
 
 class PersonMemoryEntriesListOut(BaseModel):
