@@ -263,7 +263,10 @@ class ActionExecutionMixin:
                 if decision.action == "chat_with":
                     target_id = decision.params.get("target_character_id")
                     if target_id:
-                        related_ids = [UUID(str(target_id))]
+                        try:
+                            related_ids = [UUID(str(target_id))]
+                        except (ValueError, TypeError):
+                            related_ids = []
 
                 record = ActionRecord(
                     character_id=character_id,

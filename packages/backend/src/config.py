@@ -254,6 +254,9 @@ class Settings(BaseSettings):
     world_pack_dir: str = ""
     # 睡时认知整合：角色虚拟夜间睡眠期幂等整理当日记忆并刷新关系印象
     sleep_consolidation_enabled: bool = True
+    # 预存储推理（Pre-Storage EDU）：高重要度事件异步用 utility 模型抽取三元组落入 character_facts
+    pre_storage_reasoning_enabled: bool = True
+    pre_storage_min_importance: int = 7
     # 单机模式默认 API 进程内置运行后台任务；多副本部署时 API 副本设为 False，
     # 由独立 worker 进程（python -m src.worker）统一承载仿真与维护任务。
     run_background_workers: bool = True

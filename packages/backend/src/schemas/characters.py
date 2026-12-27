@@ -17,6 +17,7 @@ class CharacterItem(BaseModel):
     is_active: bool
     avatar_url: str | None = None
     traits: dict[str, Any] | None = None
+    backstory: str | None = None
 
 
 class CharacterListOut(BaseModel):

@@ -66,6 +66,24 @@ async def _delete_in_batches(
     return deleted_total
 
 
+async def _delete_batches_short_txn(
+    factory: Any,
+    build_stmt: Callable[[], Delete],
+    batch_size: int,
+) -> int:
+    """每批独立短会话提交，避免百万行保留清理把多张表锁死在单一长事务内；兼容集成测试外层回滚上下文。"""
+    deleted_total = 0
+    while True:
+        async with factory() as session:
+            result = cast("CursorResult[Any]", await session.execute(build_stmt()))
+            batch_deleted = int(result.rowcount or 0)
+        deleted_total += batch_deleted
+        logger.debug("retention_delete_batch", batch_deleted=batch_deleted, total=deleted_total)
+        if batch_deleted < batch_size:
+            break
+    return deleted_total
+
+
 async def memory_retention_loop() -> None:
     """定期执行记忆压缩归档、分级清理、世界历史清理、消息清理与认知产物修剪。"""
     from src.config import settings as _settings
@@ -104,106 +122,103 @@ async def run_cognition_retention_cycle(session_factory: Any | None = None) -> d
         "character_facts": 0,
     }
 
-    async with factory() as session:
-        days = _settings.reflection_retention_days
-        if days > 0:
-            refl_cutoff = now - timedelta(days=days)
-            deleted["reflections"] = await _delete_in_batches(
-                session,
-                lambda: _pk_batched_delete(
-                    Reflection,
-                    Reflection.tier == 1,
-                    Reflection.created_at < refl_cutoff,
-                    batch_size=batch_size,
-                ),
-                batch_size,
-            )
+    days = _settings.reflection_retention_days
+    if days > 0:
+        refl_cutoff = now - timedelta(days=days)
+        deleted["reflections"] = await _delete_batches_short_txn(
+            factory,
+            lambda: _pk_batched_delete(
+                Reflection,
+                Reflection.tier == 1,
+                Reflection.created_at < refl_cutoff,
+                batch_size=batch_size,
+            ),
+            batch_size,
+        )
 
-        days = _settings.diary_retention_days
-        if days > 0:
-            diary_cutoff = now - timedelta(days=days)
-            deleted["diaries"] = await _delete_in_batches(
-                session,
-                lambda: _pk_batched_delete(
-                    CharacterDiary,
-                    CharacterDiary.generated_at < diary_cutoff,
-                    batch_size=batch_size,
-                ),
-                batch_size,
-            )
+    days = _settings.diary_retention_days
+    if days > 0:
+        diary_cutoff = now - timedelta(days=days)
+        deleted["diaries"] = await _delete_batches_short_txn(
+            factory,
+            lambda: _pk_batched_delete(
+                CharacterDiary,
+                CharacterDiary.generated_at < diary_cutoff,
+                batch_size=batch_size,
+            ),
+            batch_size,
+        )
 
-        days = _settings.person_memory_entry_retention_days
-        if days > 0:
-            pm_cutoff = now - timedelta(days=days)
-            deleted["pm_entries"] = await _delete_in_batches(
-                session,
-                lambda: _pk_batched_delete(
-                    PersonMemoryEntry,
-                    or_(PersonMemoryEntry.compacted.is_(True), PersonMemoryEntry.invalidated_at.is_not(None)),
-                    PersonMemoryEntry.created_at < pm_cutoff,
-                    batch_size=batch_size,
-                ),
-                batch_size,
-            )
+    days = _settings.person_memory_entry_retention_days
+    if days > 0:
+        pm_cutoff = now - timedelta(days=days)
+        deleted["pm_entries"] = await _delete_batches_short_txn(
+            factory,
+            lambda: _pk_batched_delete(
+                PersonMemoryEntry,
+                or_(PersonMemoryEntry.compacted.is_(True), PersonMemoryEntry.invalidated_at.is_not(None)),
+                PersonMemoryEntry.created_at < pm_cutoff,
+                batch_size=batch_size,
+            ),
+            batch_size,
+        )
 
-        days = _settings.archive_episode_retention_days
-        if days > 0:
-            archive_cutoff = now - timedelta(days=days)
-            deleted["archive_episodes"] = await _delete_in_batches(
-                session,
-                lambda: _pk_batched_delete(
-                    MemoryEpisode,
-                    MemoryEpisode.source_type == "archive",
-                    MemoryEpisode.created_at < archive_cutoff,
-                    batch_size=batch_size,
-                ),
-                batch_size,
-            )
+    days = _settings.archive_episode_retention_days
+    if days > 0:
+        archive_cutoff = now - timedelta(days=days)
+        deleted["archive_episodes"] = await _delete_batches_short_txn(
+            factory,
+            lambda: _pk_batched_delete(
+                MemoryEpisode,
+                MemoryEpisode.source_type == "archive",
+                MemoryEpisode.created_at < archive_cutoff,
+                batch_size=batch_size,
+            ),
+            batch_size,
+        )
 
-        days = _settings.plans_retention_days
-        if days > 0:
-            plans_cutoff = now - timedelta(days=days)
-            deleted["plans"] = await _delete_in_batches(
-                session,
-                lambda: _pk_batched_delete(
-                    Plan,
-                    Plan.status.in_(("completed", "abandoned", "expired")),
-                    Plan.updated_at < plans_cutoff,
-                    batch_size=batch_size,
-                ),
-                batch_size,
-            )
+    days = _settings.plans_retention_days
+    if days > 0:
+        plans_cutoff = now - timedelta(days=days)
+        deleted["plans"] = await _delete_batches_short_txn(
+            factory,
+            lambda: _pk_batched_delete(
+                Plan,
+                Plan.status.in_(("completed", "abandoned", "expired")),
+                Plan.updated_at < plans_cutoff,
+                batch_size=batch_size,
+            ),
+            batch_size,
+        )
 
-        days = _settings.outbox_events_retention_days
-        if days > 0:
-            outbox_cutoff = now - timedelta(days=days)
-            deleted["outbox_events"] = await _delete_in_batches(
-                session,
-                lambda: _pk_batched_delete(
-                    OutboxEvent,
-                    OutboxEvent.published_at.is_not(None),
-                    OutboxEvent.published_at < outbox_cutoff,
-                    batch_size=batch_size,
-                ),
-                batch_size,
-            )
+    days = _settings.outbox_events_retention_days
+    if days > 0:
+        outbox_cutoff = now - timedelta(days=days)
+        deleted["outbox_events"] = await _delete_batches_short_txn(
+            factory,
+            lambda: _pk_batched_delete(
+                OutboxEvent,
+                OutboxEvent.published_at.is_not(None),
+                OutboxEvent.published_at < outbox_cutoff,
+                batch_size=batch_size,
+            ),
+            batch_size,
+        )
 
-        # 清理已被新事实取代（invalidated_at 非空）且超期的历史语义事实行，防止账本无限膨胀
-        days = _settings.person_memory_entry_retention_days
-        if days > 0:
-            facts_cutoff = now - timedelta(days=days)
-            deleted["character_facts"] = await _delete_in_batches(
-                session,
-                lambda: _pk_batched_delete(
-                    CharacterFact,
-                    CharacterFact.invalidated_at.is_not(None),
-                    CharacterFact.invalidated_at < facts_cutoff,
-                    batch_size=batch_size,
-                ),
-                batch_size,
-            )
-
-        await session.commit()
+    # 清理已被新事实取代（invalidated_at 非空）且超期的历史语义事实行，防止账本无限膨胀
+    days = _settings.person_memory_entry_retention_days
+    if days > 0:
+        facts_cutoff = now - timedelta(days=days)
+        deleted["character_facts"] = await _delete_batches_short_txn(
+            factory,
+            lambda: _pk_batched_delete(
+                CharacterFact,
+                CharacterFact.invalidated_at.is_not(None),
+                CharacterFact.invalidated_at < facts_cutoff,
+                batch_size=batch_size,
+            ),
+            batch_size,
+        )
 
     if any(deleted.values()):
         logger.info("cognition_retention_done", **deleted)
@@ -221,12 +236,11 @@ async def run_messages_retention_cycle(session_factory: Any | None = None) -> in
     cutoff = datetime.now(UTC) - timedelta(days=retention_days)
     batch_size = _settings.retention_delete_batch_size
     factory = session_factory or db.session
-    async with factory() as session:
-        deleted = await _delete_in_batches(
-            session,
-            lambda: _pk_batched_delete(Message, Message.created_at < cutoff, batch_size=batch_size),
-            batch_size,
-        )
+    deleted = await _delete_batches_short_txn(
+        factory,
+        lambda: _pk_batched_delete(Message, Message.created_at < cutoff, batch_size=batch_size),
+        batch_size,
+    )
 
     if deleted:
         logger.info("messages_retention_done", deleted=deleted, retention_days=retention_days)
@@ -243,30 +257,29 @@ async def run_world_retention_cycle(session_factory: Any | None = None) -> tuple
     keep = _settings.world_snapshots_keep_latest
     batch_size = _settings.retention_delete_batch_size
 
-    async with factory() as session:
-        deleted_events = 0
-        if events_days > 0:
-            deleted_events = await _delete_in_batches(
-                session,
-                lambda: _pk_batched_delete(WorldEvent, WorldEvent.created_at < cutoff, batch_size=batch_size),
-                batch_size,
-            )
+    deleted_events = 0
+    if events_days > 0:
+        deleted_events = await _delete_batches_short_txn(
+            factory,
+            lambda: _pk_batched_delete(WorldEvent, WorldEvent.created_at < cutoff, batch_size=batch_size),
+            batch_size,
+        )
 
-        deleted_snapshots = 0
-        if keep > 0:
-            threshold = (
-                select(WorldSnapshot.tick_id)
-                .order_by(WorldSnapshot.tick_id.desc())
-                .offset(keep - 1)
-                .limit(1)
-                .scalar_subquery()
-            )
-            snap_cond = WorldSnapshot.tick_id < threshold
-            deleted_snapshots = await _delete_in_batches(
-                session,
-                lambda: _pk_batched_delete(WorldSnapshot, snap_cond, batch_size=batch_size),
-                batch_size,
-            )
+    deleted_snapshots = 0
+    if keep > 0:
+        threshold = (
+            select(WorldSnapshot.tick_id)
+            .order_by(WorldSnapshot.tick_id.desc())
+            .offset(keep - 1)
+            .limit(1)
+            .scalar_subquery()
+        )
+        snap_cond = WorldSnapshot.tick_id < threshold
+        deleted_snapshots = await _delete_batches_short_txn(
+            factory,
+            lambda: _pk_batched_delete(WorldSnapshot, snap_cond, batch_size=batch_size),
+            batch_size,
+        )
 
     if deleted_events or deleted_snapshots:
         logger.info(

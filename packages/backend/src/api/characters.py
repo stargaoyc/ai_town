@@ -58,11 +58,11 @@ def _world_hour_from_state(world_state: dict[bytes | str, bytes | str]) -> int:
 
 
 @router.get("/characters", response_model=CharacterListOut)
-async def list_characters(limit: int = 20, active_only: bool = False) -> dict[str, Any]:
+async def list_characters(limit: int = 100, active_only: bool = False) -> dict[str, Any]:
     """获取角色列表
 
     Args:
-        limit: 返回数量限制（默认 20，最大 200）
+        limit: 返回数量限制（默认 100，最大 200，避免 24+ 居民被默认 20 静默截断）
         active_only: 是否只返回活跃角色（默认 False）
 
     Returns:
@@ -72,7 +72,7 @@ async def list_characters(limit: int = 20, active_only: bool = False) -> dict[st
     async with db.session() as session:
         repo = CharacterRepository(session)
         if active_only:
-            characters = await repo.get_active_characters()
+            characters = (await repo.get_active_characters())[:limit]
         else:
             characters = await repo.list_all(limit)
 
@@ -86,6 +86,7 @@ async def list_characters(limit: int = 20, active_only: bool = False) -> dict[st
                 "is_active": c.is_active,
                 "avatar_url": c.avatar_url,
                 "traits": c.traits,
+                "backstory": c.backstory,
             }
             for c in characters
         ],

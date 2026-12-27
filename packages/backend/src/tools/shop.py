@@ -186,23 +186,69 @@ def _resource_key_for_item(item: ShopItem, resources: dict[str, dict[str, Any]])
     return None
 
 
-async def _deduct_market_resource_inventory(resource_key: str, quantity: int) -> None:
-    """购买常规商品后同步扣减 `world:state:resources` 对应库存（非阻塞，失败不影响交易）。"""
+# 原子校验并扣减常规世界资源库存（防并发购买超卖与 HGET/HSET 丢失更新）
+# 返回: {remaining, 1} 成功 | {-1, current} 库存不足 | {-2, 0} 未追踪库存（放行）
+_LUA_DEDUCT_MARKET_STOCK = """
+local raw = redis.call('HGET', KEYS[1], ARGV[1])
+if not raw then
+  return {-2, 0}
+end
+local ok, data = pcall(cjson.decode, raw)
+if not ok or type(data) ~= 'table' or data['inventory'] == nil then
+  return {-2, 0}
+end
+local cur = math.max(0, math.floor(tonumber(data['inventory']) or 0))
+local qty = math.floor(tonumber(ARGV[2]) or 0)
+if cur < qty then
+  return {-1, cur}
+end
+local left = cur - qty
+data['inventory'] = left
+redis.call('HSET', KEYS[1], ARGV[1], cjson.encode(data))
+return {left, 1}
+"""
+
+
+async def _try_deduct_market_resource_inventory(resource_key: str, quantity: int) -> tuple[bool, int | None]:
+    """原子校验并扣减 `world:state:resources` 对应库存。
+
+    返回 `(是否允许购买, 扣减后剩余库存或不足时的当前库存)`；未追踪库存时返回 `(True, None)`。
+    """
     redis = get_redis()
-    if redis is None or not hasattr(redis, "hget") or not hasattr(redis, "hset"):
-        return
+    if redis is None:
+        return True, None
+    if hasattr(redis, "eval"):
+        try:
+            res = await redis.eval(_LUA_DEDUCT_MARKET_STOCK, 1, RESOURCES_KEY, resource_key, int(quantity))
+            if isinstance(res, list | tuple) and len(res) >= 2:
+                status_or_left = int(res[0])
+                flag_or_cur = int(res[1])
+                if status_or_left == -2:
+                    return True, None
+                if status_or_left >= 0 and flag_or_cur == 1:
+                    return True, status_or_left
+                return False, max(0, flag_or_cur)
+        except Exception as exc:
+            logger.debug("market_stock_lua_fallback", resource_key=resource_key, error=str(exc))
+    if not hasattr(redis, "hget") or not hasattr(redis, "hset"):
+        return True, None
     try:
         raw = await redis.hget(RESOURCES_KEY, resource_key)
         if not raw:
-            return
+            return True, None
         text = raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)
         data = json.loads(text)
         if not isinstance(data, dict) or data.get("inventory") is None:
-            return
-        data["inventory"] = max(0, int(data["inventory"]) - quantity)
+            return True, None
+        cur = max(0, int(data["inventory"]))
+        if cur < quantity:
+            return False, cur
+        left = cur - quantity
+        data["inventory"] = left
         await redis.hset(RESOURCES_KEY, resource_key, json.dumps(data, ensure_ascii=False))
+        return True, left
     except Exception:
-        pass
+        return True, None
 
 
 async def _load_active_limited_items() -> dict[str, tuple[str, ShopItem, int]]:
@@ -501,8 +547,9 @@ async def buy_item(
     else:
         res_key = _resource_key_for_item(item, market_resources)
         if res_key is not None and market_resources[res_key].get("inventory") is not None:
-            avail = max(0, int(market_resources[res_key]["inventory"]))
-            if avail < quantity:
+            ok, left = await _try_deduct_market_resource_inventory(res_key, quantity)
+            if not ok:
+                avail = max(0, left or 0)
                 return _error_result(
                     "buy",
                     item_id,
@@ -510,8 +557,9 @@ async def buy_item(
                     f"商店「{item.name}」库存不足（当前仅剩 {avail} 件，请等待补货）",
                     unit_price=unit_price,
                 )
-            await _deduct_market_resource_inventory(res_key, quantity)
-            remaining_stock = max(0, avail - quantity)
+            remaining_stock = (
+                left if left is not None else max(0, int(market_resources[res_key]["inventory"]) - quantity)
+            )
 
     # 计算 deltas
     money_delta = -total_price

@@ -804,3 +804,88 @@ class TestCharacterTickAndToolsRegressions:
         assert ctx2["memories"][0]["id"] == CHAR_ID
         assert "今日已售罄" in ctx2["world_events"]
         invalidate_retrieval_cache()
+
+    async def test_social_tiers_unified_with_relation_graph_and_group_activity_batched_deferred_budget(self) -> None:
+        from src.memory.group_activity_service import GroupActivityService
+        from src.modules.relation.graph import RelationGraph
+        from src.tools.social import _get_relation_tier
+
+        # 1. tools/social.py 与 RelationGraph.UPGRADE_THRESHOLDS 全量 0..100 严格一致（单一真相源）
+        graph = RelationGraph(cast(Any, None), cast(Any, None))
+        for strength in range(0, 101):
+            tier_name, _mult, _limit = _get_relation_tier(strength)
+            assert tier_name == graph._determine_type(strength), f"strength={strength} 等级不一致"
+
+        # 2. GroupActivityService(defer_redis=True) 单次批量预取全部关系边，且在提交前绝不写入 Redis 配额键
+        char_a = UUID("01964000-0000-7000-8000-0000000000a1")
+        char_b = UUID("01964000-0000-7000-8000-0000000000a2")
+        char_c = UUID("01964000-0000-7000-8000-0000000000a3")
+        set_calls: list[str] = []
+        hset_calls: list[str] = []
+        select_count = 0
+
+        class _DeferredRedis:
+            def __init__(self) -> None:
+                self.occupied: set[str] = set()
+
+            async def exists(self, key: str) -> int:
+                return 1 if key in self.occupied else 0
+
+            async def set(self, key: str, value: str, nx: bool = False, ex: int | None = None) -> bool:
+                del value, ex
+                set_calls.append(key)
+                if nx and key in self.occupied:
+                    return False
+                self.occupied.add(key)
+                return True
+
+            async def hset(self, key: str, mapping: dict[str, str] | None = None) -> int:
+                hset_calls.append(key)
+                return len(mapping or {})
+
+            async def expire(self, key: str, ttl: int) -> bool:
+                del key, ttl
+                return True
+
+        class _BatchSession:
+            async def execute(self, stmt: Any) -> Any:
+                nonlocal select_count
+                sql = str(stmt).upper()
+                if sql.startswith("SELECT"):
+                    select_count += 1
+                    return SimpleNamespace(
+                        all=lambda: [
+                            (char_a, char_b, 40, "旧友"),
+                            (char_b, char_a, 42, "默契"),
+                        ]
+                    )
+                return SimpleNamespace(rowcount=1)
+
+        class _EpStub:
+            async def create_episode(self, *args: Any, **kwargs: Any) -> Any:
+                del args, kwargs
+                return object()
+
+        redis = _DeferredRedis()
+        svc = GroupActivityService(cast(Any, _BatchSession()), cast(Any, _EpStub()))
+        await svc.persist(
+            initiator_id=char_a,
+            participants=[
+                {"id": str(char_a), "name": "小艾"},
+                {"id": str(char_b), "name": "林汐"},
+                {"id": str(char_c), "name": "阿澄"},
+            ],
+            location="cafe",
+            narrative="三人一起喝手冲咖啡",
+            redis=redis,
+            defer_redis=True,
+        )
+        # 3 人 6 条有向边仅触发 1 次批量 SELECT 预取，且事务提交前零 Redis 写（回滚不烧配额）
+        assert select_count == 1
+        assert set_calls == []
+        assert hset_calls == []
+
+        flushed = await svc.flush_pending_redis(redis)
+        assert flushed == 6
+        assert len(set_calls) == 6
+        assert len(hset_calls) == 6

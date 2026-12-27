@@ -289,6 +289,11 @@ CRISIS_REFERRALS_TOTAL = Counter(
     "心理危机安全闸门触发与权威求助转介次数（脱敏聚合，不含用户标识）",
     ["rule"],
 )
+PRE_STORAGE_EDU_TOTAL = Counter(
+    "ai_town_pre_storage_edu_total",
+    "高重要度事件预存储结构化分解（EDU）抽取次数",
+    ["status"],  # extracted / skipped / failed
+)
 
 
 class PrometheusMiddleware:

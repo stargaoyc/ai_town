@@ -232,14 +232,10 @@ async def diary_scheduler_loop() -> None:
                 logger.warning("short_term_plan_expire_failed", error=str(e))
 
             # 倍率取自时间演化器落盘的快照，供睡时认知整合与日记系统共享同一时间窗换算口径
+            from src.core.wakeup import compute_clock_multiplier_from_world
+
             time_hash = await redis.hgetall("world:state:time")
-            multiplier: float | None = None
-            multiplier_raw = time_hash.get("clock_multiplier") if time_hash else None
-            if multiplier_raw:
-                try:
-                    multiplier = float(multiplier_raw)
-                except (TypeError, ValueError):
-                    multiplier = None
+            multiplier = compute_clock_multiplier_from_world(time_hash)
 
             # 睡时认知整合：为处于虚拟夜间睡眠窗口的角色幂等整合当日碎片记忆与关系印象
             if settings.sleep_consolidation_enabled:
@@ -411,6 +407,7 @@ async def redis_health_loop() -> None:
     """每 15 秒探活 Redis 并采集 Streams（入站/死信/Outbox）积压深度。"""
     from src.core.outbox_relay import OUTBOX_STREAM
     from src.messaging.event_queue import DLQ_STREAM, STREAM
+    from src.messaging.event_subscriber import OUTBOX_DLQ_STREAM
     from src.observability.metrics import REDIS_CONNECTED, REDIS_STREAM_MESSAGES
 
     interval = 15
@@ -432,7 +429,7 @@ async def redis_health_loop() -> None:
                 continue
             REDIS_CONNECTED.set(1)
 
-            streams = (STREAM, DLQ_STREAM, OUTBOX_STREAM)
+            streams = (STREAM, DLQ_STREAM, OUTBOX_STREAM, OUTBOX_DLQ_STREAM)
             if hasattr(redis, "pipeline"):
                 pipe = redis.pipeline(transaction=False)
                 for stream in streams:
@@ -475,17 +472,6 @@ async def run_person_memory_heat_decay(session_factory: Any | None = None) -> in
     cutoff = datetime.now(UTC) - timedelta(days=14)
     factory = session_factory or db.session
     async with factory() as session:
-        count_stmt = (
-            select(func.count())
-            .select_from(PersonMemory)
-            .where(
-                PersonMemory.heat > 0,
-                PersonMemory.last_interaction_at < cutoff,
-            )
-        )
-        stale_count = int((await session.execute(count_stmt)).scalar_one())
-        if stale_count == 0:
-            return 0
         stmt = (
             update(PersonMemory)
             .where(
@@ -494,9 +480,11 @@ async def run_person_memory_heat_decay(session_factory: Any | None = None) -> in
             )
             .values(heat=func.floor(PersonMemory.heat / 2))
         )
-        await session.execute(stmt)
-        logger.info("person_memory_heat_decayed", rows=stale_count)
-        return stale_count
+        result = cast("CursorResult[Any]", await session.execute(stmt))
+        decayed_rows = int(result.rowcount or 0)
+        if decayed_rows > 0:
+            logger.info("person_memory_heat_decayed", rows=decayed_rows)
+        return decayed_rows
 
 
 async def person_memory_compaction_loop() -> None:

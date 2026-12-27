@@ -74,16 +74,31 @@ DEFAULT_GIFT_CATALOG: list[GiftItem] = [
 # 社交规则常量
 # ============================================================
 
-# 关系强度等级定义：(等级名, 好感度乘数, 礼物价值上限)
-# 价值上限为 None 表示无限制；数值表示礼物价值必须 < 该值
-RELATION_TIERS: list[tuple[str, int, int, float, int | None]] = [
-    # (等级名, 下界, 上界, 好感度乘数, 礼物价值上限)
-    ("stranger", 0, 20, 0.5, 30),
-    ("acquaintance", 21, 40, 1.0, 80),
-    ("friend", 41, 60, 1.2, None),
-    ("close_friend", 61, 80, 1.5, None),
-    ("best_friend", 81, 100, 2.0, None),
-]
+# 关系强度等级定义：(等级名, 下界, 上界, 好感度乘数, 礼物价值上限)
+# 阈值区间与 RelationGraph.UPGRADE_THRESHOLDS 单一真相源严格对齐（0-19/20-39/40-69/70-89/90-100）
+_TIER_GIFT_POLICY: dict[str, tuple[float, int | None]] = {
+    "stranger": (0.5, 30),
+    "acquaintance": (1.0, 80),
+    "friend": (1.2, None),
+    "close_friend": (1.5, None),
+    "best_friend": (2.0, None),
+}
+
+
+def _build_relation_tiers() -> list[tuple[str, int, int, float, int | None]]:
+    from src.modules.relation.graph import RelationGraph
+
+    # UPGRADE_THRESHOLDS 按下界降序排列：[(90, "best_friend"), (70, "close_friend"), ...]
+    asc = sorted(RelationGraph.UPGRADE_THRESHOLDS, key=lambda pair: pair[0])
+    tiers: list[tuple[str, int, int, float, int | None]] = []
+    for idx, (low, tier_name) in enumerate(asc):
+        high = asc[idx + 1][0] - 1 if idx + 1 < len(asc) else 100
+        multiplier, max_value = _TIER_GIFT_POLICY.get(tier_name, (1.0, None))
+        tiers.append((tier_name, low, high, multiplier, max_value))
+    return tiers
+
+
+RELATION_TIERS: list[tuple[str, int, int, float, int | None]] = _build_relation_tiers()
 
 # 约会场景白名单（与 configs/scenes.yaml 对齐）
 DATE_SCENES: set[str] = {"cafe", "park", "coast", "shrine", "shopping_street", "plaza"}

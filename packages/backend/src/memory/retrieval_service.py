@@ -49,14 +49,18 @@ def retrieval_cache_key(
     *,
     query_text: str | None = None,
     entity_ids: Sequence[UUID | str] | None = None,
+    co_present_character_ids: Sequence[UUID | str] | None = None,
 ) -> str:
-    """构造分层检索缓存键（包含角色分区、top_k、归一化文本、关注实体集合与向量指纹）。"""
+    """构造分层检索缓存键（包含角色分区、top_k、归一化文本、同场/关注实体集合与向量指纹）。"""
     vec_fp = _vector_fingerprint(query_vec)
     norm_text = " ".join((query_text or "").strip().lower().split())[:160]
     text_fp = hashlib.blake2b(norm_text.encode("utf-8"), digest_size=6).hexdigest() if norm_text else "0"
-    if entity_ids:
-        norm_entities = ",".join(sorted({str(eid) for eid in entity_ids if eid is not None}))
-        ent_fp = hashlib.blake2b(norm_entities.encode("utf-8"), digest_size=4).hexdigest() if norm_entities else ""
+    merged_entities = sorted(
+        {str(eid) for eid in (*(entity_ids or ()), *(co_present_character_ids or ())) if eid is not None}
+    )
+    if merged_entities:
+        norm_entities = ",".join(merged_entities)
+        ent_fp = hashlib.blake2b(norm_entities.encode("utf-8"), digest_size=4).hexdigest()
     else:
         ent_fp = ""
     suffix = f":{ent_fp}" if ent_fp else ""
@@ -177,13 +181,21 @@ async def get_cached_retrieval_results(
     *,
     query_text: str | None = None,
     entity_ids: Sequence[UUID | str] | None = None,
+    co_present_character_ids: Sequence[UUID | str] | None = None,
 ) -> list[dict[str, Any]] | None:
     """查询两级短 TTL 记忆检索缓存（先 L1 进程内 LRU，再 L2 跨副本 Redis）。"""
     ttl = int(settings.memory_retrieval_cache_ttl_seconds)
     if ttl <= 0 or not query_vec:
         return None
 
-    key = retrieval_cache_key(character_id, query_vec, top_k, query_text=query_text, entity_ids=entity_ids)
+    key = retrieval_cache_key(
+        character_id,
+        query_vec,
+        top_k,
+        query_text=query_text,
+        entity_ids=entity_ids,
+        co_present_character_ids=co_present_character_ids,
+    )
     local_hit = get_local_retrieval_cache(key)
     if local_hit is not None:
         MEMORY_RETRIEVE_CACHE_TOTAL.labels(outcome="hit_local").inc()
@@ -212,12 +224,20 @@ async def set_cached_retrieval_results(
     *,
     query_text: str | None = None,
     entity_ids: Sequence[UUID | str] | None = None,
+    co_present_character_ids: Sequence[UUID | str] | None = None,
 ) -> None:
     """将检索结果写入 L1 进程内 LRU 与 L2 跨副本 Redis 短 TTL 缓存。"""
     ttl = int(settings.memory_retrieval_cache_ttl_seconds)
     if ttl <= 0 or not query_vec:
         return
-    key = retrieval_cache_key(character_id, query_vec, top_k, query_text=query_text, entity_ids=entity_ids)
+    key = retrieval_cache_key(
+        character_id,
+        query_vec,
+        top_k,
+        query_text=query_text,
+        entity_ids=entity_ids,
+        co_present_character_ids=co_present_character_ids,
+    )
     serialized = _serialize_rows(results)
     _put_local_cache(key, serialized, ttl)
     if redis is not None and hasattr(redis, "set"):
@@ -240,10 +260,18 @@ class RetrievalService:
         character_id: UUID,
         query: str,
         top_k: int = 10,
+        *,
+        co_present_character_ids: Sequence[UUID | str] | None = None,
     ) -> list[dict[str, Any]]:
-        """检索相关记忆（向量召回 + 混合排序 + RRF 词汇重排）。"""
+        """检索相关记忆（向量召回 + 混合排序 + RRF 词汇/同场轻图跳边重排）。"""
         query_vec = await self.llm.embed(query)
-        return await self.search_with_vec(character_id, query_vec, top_k, query_text=query)
+        return await self.search_with_vec(
+            character_id,
+            query_vec,
+            top_k,
+            query_text=query,
+            co_present_character_ids=co_present_character_ids,
+        )
 
     async def search_with_vec(
         self,
@@ -253,9 +281,10 @@ class RetrievalService:
         *,
         query_text: str | None = None,
         entity_ids: Sequence[UUID | str] | None = None,
+        co_present_character_ids: Sequence[UUID | str] | None = None,
         use_cache: bool = True,
     ) -> list[dict[str, Any]]:
-        """以现成查询向量执行三信号混合检索，支持两级短 TTL 缓存命中并统一采集检索延迟指标。"""
+        """以现成查询向量执行多智能体轻图混合检索，支持两级短 TTL 缓存命中并统一采集检索延迟指标。"""
         start_perf = time.perf_counter()
         ttl = int(settings.memory_retrieval_cache_ttl_seconds)
         should_cache = use_cache and ttl > 0 and bool(query_vec)
@@ -267,6 +296,7 @@ class RetrievalService:
                 top_k,
                 query_text=query_text,
                 entity_ids=entity_ids,
+                co_present_character_ids=co_present_character_ids,
             )
             if cached is not None:
                 MEMORY_RETRIEVE_LATENCY.observe(time.perf_counter() - start_perf)
@@ -278,12 +308,18 @@ class RetrievalService:
             search_kwargs["query_text"] = query_text
         if entity_ids:
             search_kwargs["entity_ids"] = entity_ids
+        if co_present_character_ids:
+            search_kwargs["co_present_character_ids"] = co_present_character_ids
         try:
             results = await self.repo.search_hybrid(character_id, query_vec, top_k, **search_kwargs)
         except TypeError:
             # 兼容只接收旧签名的轻量测试替身
-            search_kwargs.pop("entity_ids", None)
-            results = await self.repo.search_hybrid(character_id, query_vec, top_k, **search_kwargs)
+            search_kwargs.pop("co_present_character_ids", None)
+            try:
+                results = await self.repo.search_hybrid(character_id, query_vec, top_k, **search_kwargs)
+            except TypeError:
+                search_kwargs.pop("entity_ids", None)
+                results = await self.repo.search_hybrid(character_id, query_vec, top_k, **search_kwargs)
         MEMORY_RETRIEVE_LATENCY.observe(time.perf_counter() - start_perf)
 
         if should_cache:
@@ -295,6 +331,7 @@ class RetrievalService:
                 results,
                 query_text=query_text,
                 entity_ids=entity_ids,
+                co_present_character_ids=co_present_character_ids,
             )
 
         logger.debug(

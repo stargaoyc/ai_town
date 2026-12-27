@@ -25,6 +25,7 @@ import { TownInterventionPanel } from "@/components/map/TownInterventionPanel";
 import { TownReplayBar } from "@/components/map/TownReplayBar";
 import {
   DEFAULT_WEATHER_META,
+  describeDayPhase,
   getCrowdednessColor,
   SCENE_LAYOUT,
   WEATHER_LABELS,
@@ -32,12 +33,14 @@ import {
 import type { MapCharacter, MapScene } from "@/lib/api-types";
 import { useMoveCharacter, useTownMap, useTownReplay } from "@/lib/queries";
 import { toast } from "@/stores/toast";
+import { useEffectiveViewMode } from "@/stores/viewMode";
 
 export const Route = createFileRoute("/map")({
   component: MapPage,
 });
 
 function MapPage() {
+  const isDirectorView = useEffectiveViewMode() === "director";
   const { data, isLoading, error } = useTownMap();
   const moveMutation = useMoveCharacter();
 
@@ -285,7 +288,11 @@ function MapPage() {
           </span>
           <span className="text-twilight-300">|</span>
           <span className="text-twilight-400">
-            {activeFrame ? `历史回放 (${replayHours}h)` : `Tick #${displayWorld.tick_id}`}
+            {activeFrame
+              ? `历史回放 (${replayHours}h)`
+              : isDirectorView
+                ? `Tick #${displayWorld.tick_id}`
+                : describeDayPhase(displayWorld.day_phase)}
           </span>
           {viewMode === "canvas" && (
             <div className="ml-auto flex items-center gap-1">

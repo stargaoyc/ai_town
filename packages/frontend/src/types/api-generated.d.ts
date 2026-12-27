@@ -655,7 +655,7 @@ export interface paths {
          * @description 获取角色列表
          *
          *     Args:
-         *         limit: 返回数量限制（默认 20，最大 200）
+         *         limit: 返回数量限制（默认 100，最大 200，避免 24+ 居民被默认 20 静默截断）
          *         active_only: 是否只返回活跃角色（默认 False）
          *
          *     Returns:
@@ -2109,6 +2109,8 @@ export interface components {
             traits?: {
                 [key: string]: unknown;
             } | null;
+            /** Backstory */
+            backstory?: string | null;
         };
         /** CharacterListOut */
         CharacterListOut: {

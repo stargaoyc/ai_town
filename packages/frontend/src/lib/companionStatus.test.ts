@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { describeDayPhase, MOOD_EMOJI, WEATHER_LABELS } from "@/components/map/mapConstants";
 import {
   describeEmotionAtmosphere,
   describeMood,
@@ -54,5 +55,9 @@ describe("companionStatus 自然状态语映射", () => {
     expect(describeScene("shopping_street")).toBe("商业街");
     expect(describeScene("custom_spot")).toBe("custom_spot");
     expect(describeScene(null)).toBe("小镇某处");
+    expect(WEATHER_LABELS.foggy?.label).toBe("薄雾");
+    expect(MOOD_EMOJI.proud).toBeTruthy();
+    expect(MOOD_EMOJI.anxious).toBeTruthy();
+    expect(describeDayPhase("evening")).toBe("傍晚黄昏");
   });
 });

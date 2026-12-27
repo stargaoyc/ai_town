@@ -29,13 +29,18 @@ _VECTOR_COLUMNS: tuple[tuple[str, str], ...] = (
 _PROBE_TEXT = "embedding dimension probe"
 
 
+def _is_production() -> bool:
+    """大小写与空白无关地判定生产环境，防止 ENVIRONMENT=Production 绕过安全 fail-fast 检查。"""
+    return (settings.environment or "").strip().lower() == "production"
+
+
 def check_onebot_access_token() -> None:
     """Fail fast in production when OneBot reverse WebSocket lacks an access token."""
     global _ONEBOT_TOKEN_WARNED
 
     if settings.onebot_access_token:
         return
-    if settings.environment == "production":
+    if _is_production():
         logger.error("onebot_access_token_missing_blocked")
         raise RuntimeError("ONEBOT_ACCESS_TOKEN must be set when ENVIRONMENT=production")
     if not _ONEBOT_TOKEN_WARNED:
@@ -49,7 +54,7 @@ def check_default_secrets() -> None:
         value = getattr(settings, field, None)
         if value != default:
             continue
-        if settings.environment == "production":
+        if _is_production():
             logger.error("insecure_default_secret_blocked", secret=label)
             raise RuntimeError(f"{label} must be changed from the default in production mode")
         logger.warning(
@@ -63,7 +68,7 @@ def check_cors_origins() -> None:
     """Require explicit CORS origins in production."""
     if settings.cors_origins.strip():
         return
-    if settings.environment == "production":
+    if _is_production():
         logger.error("cors_origins_missing_blocked")
         raise RuntimeError("CORS_ORIGINS must be set when ENVIRONMENT=production")
     logger.warning("cors_origins_not_configured_dev")

@@ -111,6 +111,18 @@ class PlanRepository(BaseRepository[Plan]):
         )
         return (await self.session.execute(stmt)).scalar_one_or_none() is not None
 
+    async def get_character_ids_with_daily_plan_on(self, plan_date: date) -> set[UUID]:
+        """单次查询当日已存在 daily 计划的全部角色 ID 集合（消除 DailyPlanService N+1 查询）。"""
+        stmt = (
+            select(Plan.character_id)
+            .where(
+                Plan.type == "daily",
+                Plan.plan_date == plan_date,
+            )
+            .distinct()
+        )
+        return set((await self.session.execute(stmt)).scalars())
+
     async def create_plan(self, character_id: UUID, **fields: Any) -> Plan:
         """创建角色计划（LLM 新建路径，character_id 服务端绑定防越权）
 

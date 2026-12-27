@@ -87,3 +87,17 @@ async def test_onebot_token_configured_passes_silently(monkeypatch: pytest.Monke
         check_onebot_access_token()
 
     assert not [e for e in logs if "onebot_access_token" in str(e.get("event", ""))]
+
+
+async def test_production_check_is_case_and_whitespace_insensitive(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ENVIRONMENT=Production 或带首尾空白时仍须触发生产安全 fail-fast，防大小写绕过。"""
+    monkeypatch.setattr(settings, "environment", " Production ", raising=False)
+    _patch_all_secure(monkeypatch)
+    monkeypatch.setattr(settings, "admin_password", "admin123", raising=False)
+
+    with pytest.raises(RuntimeError, match="ADMIN_PASSWORD"):
+        check_default_secrets()
+
+    monkeypatch.setattr(settings, "onebot_access_token", None, raising=False)
+    with pytest.raises(RuntimeError, match="ONEBOT_ACCESS_TOKEN"):
+        check_onebot_access_token()

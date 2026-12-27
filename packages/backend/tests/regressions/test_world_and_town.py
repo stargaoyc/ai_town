@@ -1248,3 +1248,223 @@ class TestTownEndpointsRegressions:
         repaired = await _reconcile_scene_visitors(cast(Redis, redis), [(existing_char, existing_state)])
         assert repaired >= 1
         assert redis.sets.get("scene:park:characters", set()) == set()
+
+    async def test_list_characters_default_limit_backstory_atomic_shop_and_digest_scene(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import inspect
+        from datetime import UTC, date
+
+        import src.api.characters as chars_api
+        import src.api.town as town_mod
+        import src.memory.daily_plan_service as dps_mod
+        import src.tools.shop as shop_mod
+        from src.modules.town.loader import SceneLoader
+        from src.modules.town.schema import Scene, SceneType
+
+        # 1. list_characters 默认 limit=100（不再静默截断 24 居民）且返回 backstory
+        sig = inspect.signature(chars_api.list_characters)
+        assert sig.parameters["limit"].default == 100
+
+        fake_char = SimpleNamespace(
+            id=CHAR_ID,
+            name="林汐",
+            age=21,
+            occupation="书店店员",
+            is_active=True,
+            avatar_url=None,
+            traits={"personality": ["温柔"]},
+            backstory="喜欢在雨天整理旧诗集",
+        )
+
+        class _CharRepoStub:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def list_all(self, limit: int = 100) -> list[Any]:
+                assert limit == 100
+                return [fake_char]
+
+        @asynccontextmanager
+        async def _fake_char_session() -> Any:
+            yield object()
+
+        monkeypatch.setattr(chars_api, "CharacterRepository", _CharRepoStub)
+        monkeypatch.setattr(chars_api.db, "session", _fake_char_session)
+        listed = await chars_api.list_characters()
+        assert listed["total"] == 1
+        assert listed["data"][0]["backstory"] == "喜欢在雨天整理旧诗集"
+
+        # 2. shop.buy_item 走原子 Lua 扣减 world:state:resources 库存，库存不足时精准拒绝
+        eval_calls = 0
+
+        class _ShopLuaRedis:
+            def __init__(self, inv: int) -> None:
+                self.inv = inv
+
+            async def hgetall(self, key: str) -> dict[str, str]:
+                if key == shop_mod.RESOURCES_KEY:
+                    return {"food": json.dumps({"inventory": self.inv, "price": 15, "base_price": 15})}
+                return {}
+
+            async def eval(self, script: str, numkeys: int, *args: Any) -> list[int]:
+                nonlocal eval_calls
+                del script, numkeys
+                eval_calls += 1
+                qty = int(args[2])
+                if self.inv < qty:
+                    return [-1, self.inv]
+                self.inv -= qty
+                return [self.inv, 1]
+
+        shop_redis = _ShopLuaRedis(inv=2)
+        monkeypatch.setattr(shop_mod, "get_redis", lambda: shop_redis)
+        ok_buy = await shop_mod.buy_item("bread", quantity=2, current_money=500)
+        assert ok_buy["success"] is True
+        assert ok_buy["remaining_stock"] == 0
+        assert eval_calls == 1
+
+        sold_out = await shop_mod.buy_item("bread", quantity=1, current_money=500)
+        assert sold_out["success"] is False
+        assert "库存不足" in str(sold_out["error"])
+
+        # 3. DailyPlanService 使用单次批量查询 get_character_ids_with_daily_plan_on 消除 N+1
+        batch_queries = 0
+        per_char_queries = 0
+
+        class _BatchPlanRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def get_character_ids_with_daily_plan_on(self, plan_date: date) -> set[UUID]:
+                nonlocal batch_queries
+                del plan_date
+                batch_queries += 1
+                return {CHAR_ID}
+
+            async def has_daily_plan_on(self, character_id: UUID, plan_date: date) -> bool:
+                nonlocal per_char_queries
+                del character_id, plan_date
+                per_char_queries += 1
+                return True
+
+        class _BatchCharRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def get_active_characters(self) -> list[Any]:
+                return [fake_char]
+
+        monkeypatch.setattr(dps_mod, "CharacterRepository", _BatchCharRepo)
+        monkeypatch.setattr(dps_mod, "PlanRepository", _BatchPlanRepo)
+        dps = dps_mod.DailyPlanService(session_factory=_fake_char_session, llm=object(), prompts=cast(Any, object()))
+        assert await dps.generate_for_all_characters(datetime(2026, 12, 26, 7, 0, tzinfo=UTC)) == 0
+        assert batch_queries == 1
+        assert per_char_queries == 0
+
+        # 4. get_town_digest 剥离 weather 引号并把礼物高亮的英文 location 映射为中文场景名
+        class _DigestRedis:
+            async def hgetall(self, key: str) -> dict[str, str]:
+                if key == "world:state":
+                    return {"world_time": '"2026-12-26T10:00:00+08:00"', "weather": '"foggy"', "day_phase": '"morning"'}
+                return {}
+
+            async def lrange(self, key: str, start: int, end: int) -> list[str]:
+                del key, start, end
+                return []
+
+        loader = SceneLoader(cast(Redis, _DigestRedis()))
+        loader._scenes = {
+            "cafe": Scene(id="cafe", name="咖啡店", type=SceneType.INDOOR, open_hours=[7, 22], capacity=10),
+        }
+
+        class _DigestSession:
+            def __init__(self) -> None:
+                self._step = 0
+
+            async def execute(self, stmt: Any) -> Any:
+                del stmt
+                self._step += 1
+                if self._step == 1:
+                    return SimpleNamespace(all=lambda: [(CHAR_ID, "林汐")])
+                if self._step == 2:
+                    return SimpleNamespace(scalars=lambda: [])
+                if self._step == 3:
+                    return SimpleNamespace(
+                        scalars=lambda: [
+                            SimpleNamespace(
+                                character_id=CHAR_ID,
+                                content="收到了草莓蛋糕",
+                                location="cafe",
+                                timestamp=datetime(2026, 12, 26, 9, 30, tzinfo=UTC),
+                            )
+                        ]
+                    )
+                return SimpleNamespace(scalars=lambda: [])
+
+        @asynccontextmanager
+        async def _digest_session() -> Any:
+            yield _DigestSession()
+
+        monkeypatch.setattr(town_mod, "get_redis", lambda: _DigestRedis())
+        monkeypatch.setattr(town_mod, "get_scene_loader", lambda: loader)
+        monkeypatch.setattr(town_mod.db, "session", _digest_session)
+        digest = await town_mod.get_town_digest(hours=24)
+        assert digest["weather"] == "foggy"
+        gift_highlights = [h for h in digest["highlights"] if h["kind"] == "gift"]
+        assert len(gift_highlights) == 1
+        assert gift_highlights[0]["scene"] == "咖啡店"
+
+    async def test_gift_drop_enforces_cas_and_returns_409_when_lock_unavailable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi import HTTPException
+
+        import src.api.town as town_mod
+
+        captured_expected_versions: list[int | None] = []
+
+        class _BusyRedis:
+            async def set(self, *args: Any, **kwargs: Any) -> bool:
+                del args, kwargs
+                return True
+
+        class _ConflictCharRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def get_character_with_state(self, cid: UUID) -> tuple[Any, Any]:
+                return (
+                    SimpleNamespace(id=cid, name="小艾", is_active=True),
+                    SimpleNamespace(
+                        location="cafe",
+                        mood="calm",
+                        mood_valence=0.1,
+                        mood_arousal=0.3,
+                        inventory={"coffee": 1},
+                        version=7,
+                    ),
+                )
+
+            async def update_state(self, cid: UUID, *, expected_version: int | None = None, **fields: Any) -> bool:
+                del cid, fields
+                captured_expected_versions.append(expected_version)
+                return False
+
+        @asynccontextmanager
+        async def _fake_session() -> Any:
+            yield SimpleNamespace(add=lambda _obj: None)
+
+        monkeypatch.setattr(town_mod, "get_redis", lambda: _BusyRedis())
+        monkeypatch.setattr(town_mod, "try_acquire_lock", lambda *_a, **_kw: async_val(None))
+        monkeypatch.setattr(town_mod, "record_human_activity", lambda *_a, **_kw: async_val(None))
+        monkeypatch.setattr(town_mod, "CharacterRepository", _ConflictCharRepo)
+        monkeypatch.setattr(town_mod.db, "session", _fake_session)
+
+        with pytest.raises(HTTPException) as exc_409:
+            await town_mod.drop_gift_to_character(
+                town_mod.GiftDropRequest(character_id=str(CHAR_ID), item_id="cake", note="加油"),
+                {"user_id": "resident"},
+            )
+        assert exc_409.value.status_code == 409
+        assert captured_expected_versions == [7]

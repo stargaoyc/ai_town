@@ -24,10 +24,16 @@ export const SCENE_LAYOUT: Record<string, SceneLayoutItem> = {
 export const MOOD_EMOJI: Record<string, string> = {
   happy: "😊",
   excited: "✨",
+  proud: "🌟",
+  surprised: "😮",
   calm: "😌",
+  relaxed: "🍵",
+  bored: "😑",
   sad: "😔",
   tired: "😪",
+  anxious: "😟",
   angry: "😠",
+  lonely: "🌙",
   curious: "🤔",
 };
 
@@ -44,7 +50,23 @@ export const WEATHER_LABELS: Record<string, WeatherMeta> = {
   rainy: { emoji: "🌧️", label: "小雨" },
   stormy: { emoji: "⛈️", label: "雷雨" },
   snowy: { emoji: "❄️", label: "飘雪" },
+  foggy: { emoji: "🌫️", label: "薄雾" },
 };
+
+export function describeDayPhase(dayPhase?: string | null): string {
+  switch (dayPhase) {
+    case "morning":
+      return "清晨时光";
+    case "afternoon":
+      return "午后时光";
+    case "evening":
+      return "傍晚黄昏";
+    case "night":
+      return "静谧夜晚";
+    default:
+      return "小镇日常";
+  }
+}
 
 const AVATAR_PALETTE: readonly string[] = [
   "#ff6b9d",

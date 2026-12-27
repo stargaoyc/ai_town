@@ -230,6 +230,8 @@ class TestPersonMemoryAndFactsRegressions:
         assert sess.scalar_calls == 1
 
     async def test_character_fact_service_bitemporal_supersede_and_graph_context(self) -> None:
+        from datetime import timedelta
+
         from src.db.models import CharacterFact
         from src.memory.fact_ledger_service import CharacterFactService
 
@@ -272,6 +274,8 @@ class TestPersonMemoryAndFactsRegressions:
         assert all("抹茶蛋糕" not in ln for ln in lines)
 
     async def test_character_fact_trust_guard_attribution_and_procedural_habit(self) -> None:
+        from datetime import timedelta
+
         from src.db.models import CharacterFact
         from src.memory.admission import TrustLevel
         from src.memory.fact_ledger_service import PROCEDURAL_HABIT_PREDICATE, CharacterFactService
@@ -875,6 +879,8 @@ class TestMemoryRetrievalWorkerAndLLMRegressions:
     async def test_procedural_habits_capped_at_max_active(self) -> None:
         from datetime import timedelta
 
+        from datetime import timedelta
+
         from src.db.models import CharacterFact
         from src.memory.fact_ledger_service import (
             MAX_ACTIVE_PROCEDURAL_HABITS,
@@ -1001,6 +1007,8 @@ class TestMemoryRetrievalWorkerAndLLMRegressions:
         assert entity_only[0]["id"] == UUID(int=11)
 
     async def test_build_graph_context_reserves_slots_for_semantic_facts_against_habits(self) -> None:
+        from datetime import timedelta
+
         from src.db.models import CharacterFact
         from src.memory.fact_ledger_service import PROCEDURAL_HABIT_PREDICATE, CharacterFactService
 
@@ -1132,3 +1140,253 @@ class TestMemoryRetrievalWorkerAndLLMRegressions:
         assert conv_row.context is not None
         assert "手冲咖啡" not in conv_row.context["summary"]
         assert "书店" in conv_row.context["summary"]
+
+    async def test_gmemory_co_present_graph_hop_rerank_and_dyadic_fact_priority(self) -> None:
+        from datetime import timedelta
+
+        from src.db.models import CharacterFact
+        from src.db.repositories.memory_repo import MemoryRepository
+        from src.memory.fact_ledger_service import CharacterFactService
+        from src.memory.retrieval_service import retrieval_cache_key
+
+        friend_a = UUID("01964000-0000-7000-8000-000000000a01")
+        friend_b = UUID("01964000-0000-7000-8000-000000000a02")
+        stranger = UUID("01964000-0000-7000-8000-000000000a03")
+
+        # 1. G-Memory 轻图跳边 RRF：同场老友的共同经历（含多人共同群聚）高于高语义分独处记忆
+        candidates = [
+            {"id": "solo-1", "content": "上午独自整理了书架", "importance": 5, "related_characters": []},
+            {"id": "solo-2", "content": "在窗边看云发呆", "importance": 5, "related_characters": []},
+            {"id": "other-1", "content": "和陌生人擦肩而过", "importance": 5, "related_characters": [stranger]},
+            {
+                "id": "dyadic-1",
+                "content": "上次和林汐在海岸看日落",
+                "importance": 7,
+                "related_characters": [friend_a],
+            },
+            {
+                "id": "triadic-1",
+                "content": "和林汐、阿澄一起在咖啡店拼手冲",
+                "importance": 8,
+                "related_characters": [friend_a, friend_b],
+            },
+        ]
+        ranked = MemoryRepository.rerank_with_rrf(
+            candidates,
+            query_text="今天在小镇的经历",
+            top_k=3,
+            co_present_character_ids=[friend_a, friend_b],
+        )
+        assert ranked[0]["id"] == "triadic-1"
+        assert "dyadic-1" in [r["id"] for r in ranked[:3]]
+
+        # 2. 缓存键区分不同同场角色集合，防止“独处缓存”污染“老友重逢”召回
+        key_solo = retrieval_cache_key(CHAR_ID, [0.1, 0.2], 5, query_text="咖啡店")
+        key_with_friend = retrieval_cache_key(
+            CHAR_ID, [0.1, 0.2], 5, query_text="咖啡店", co_present_character_ids=[friend_a]
+        )
+        assert key_solo != key_with_friend
+
+        # 3. search_hybrid 执行 GIN 1-hop 补充召回，把纯向量初筛漏掉的老友共同经历并入 RRF 候选池
+        fetch_sqls: list[str] = []
+
+        class _FakeDbApiConn:
+            async def execute(self, sql: str) -> None:
+                del sql
+
+            async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+                del args
+                fetch_sqls.append(sql)
+                if "related_characters &&" in sql:
+                    return [
+                        {
+                            "id": UUID("01964000-0000-7000-8000-000000000f02"),
+                            "content": "半个月前和林汐在神社约定一起看烟花",
+                            "importance": 9,
+                            "timestamp": datetime(2026, 12, 10, tzinfo=UTC),
+                            "source_type": "action",
+                            "is_reflected": True,
+                            "related_characters": [friend_a],
+                            "sim_score": 0.45,
+                            "final_score": 0.65,
+                        }
+                    ]
+                return [
+                    {
+                        "id": UUID("01964000-0000-7000-8000-000000000f01"),
+                        "content": "刚才路过商业街",
+                        "importance": 4,
+                        "timestamp": datetime(2026, 12, 26, tzinfo=UTC),
+                        "source_type": "action",
+                        "is_reflected": False,
+                        "related_characters": [],
+                        "sim_score": 0.72,
+                        "final_score": 0.70,
+                    }
+                ]
+
+        class _FakeHybridSession:
+            async def connection(self) -> Any:
+                async def _raw() -> Any:
+                    return SimpleNamespace(driver_connection=_FakeDbApiConn())
+
+                return SimpleNamespace(get_raw_connection=_raw)
+
+            async def execute(self, stmt: Any) -> Any:
+                del stmt
+                return SimpleNamespace(rowcount=1)
+
+        repo = MemoryRepository(cast(Any, _FakeHybridSession()))
+        hybrid_rows = await repo.search_hybrid(
+            CHAR_ID,
+            [0.1, 0.2],
+            top_k=2,
+            query_text="今天天气真好",
+            co_present_character_ids=[friend_a],
+        )
+        assert any("related_characters &&" in sql for sql in fetch_sqls)
+        assert any("神社约定一起看烟花" in r["content"] for r in hybrid_rows)
+
+        # 4. CharacterFactService.build_graph_context 优先召回并置顶 source_character_id 命中同场好友的双人事实
+        now_dt = datetime(2026, 12, 26, 10, 0, tzinfo=UTC)
+        global_fact = CharacterFact(
+            id=UUID(int=10),
+            character_id=CHAR_ID,
+            subject="天气",
+            predicate="观测",
+            content="明天可能降温",
+            valid_from=now_dt,
+        )
+        dyadic_fact = CharacterFact(
+            id=UUID(int=11),
+            character_id=CHAR_ID,
+            subject="咖啡店",
+            predicate="共同约定",
+            content="约好周五傍晚一起试新款手冲豆",
+            source_character_id=friend_a,
+            valid_from=now_dt - timedelta(days=1),
+        )
+
+        class _FactSession:
+            async def execute(self, stmt: Any) -> Any:
+                sql = str(stmt)
+                if "FROM characters" in sql:
+                    return SimpleNamespace(all=lambda: [(friend_a, "林汐")])
+                if "FROM relations" in sql:
+                    return SimpleNamespace(all=lambda: [])
+                if "source_character_id" in sql:
+                    return SimpleNamespace(scalars=lambda: [dyadic_fact])
+                return SimpleNamespace(scalars=lambda: [global_fact, dyadic_fact])
+
+        fact_lines = await CharacterFactService(cast(Any, _FactSession())).build_graph_context(
+            CHAR_ID,
+            focus_names=["林汐"],
+            focus_ids=[friend_a],
+            limit=4,
+        )
+        assert len(fact_lines) >= 1
+        assert "手冲豆" in fact_lines[0]
+        assert "来源：林汐" in fact_lines[0]
+
+    async def test_pre_storage_reasoning_edu_extraction_and_threshold_gating(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.memory.pre_storage_reasoning import (
+            decompose_and_store_high_importance_event,
+            parse_edu_units,
+        )
+        from src.observability.metrics import PRE_STORAGE_EDU_TOTAL
+
+        friend_id = UUID("01964000-0000-7000-8000-000000000b01")
+        llm_calls: list[tuple[str, str]] = []
+        upserts: list[dict[str, Any]] = []
+        active_sessions = 0
+        llm_outside_db = False
+
+        class _UtilityLLM:
+            async def structured_output(self, prompt: str, schema: dict[str, Any], model: str = "chat") -> Any:
+                nonlocal llm_outside_db
+                del schema
+                llm_outside_db = active_sessions == 0
+                llm_calls.append((model, prompt))
+                return {
+                    "units": [
+                        {
+                            "who": "林汐",
+                            "where": "咖啡店",
+                            "predicate": "共同约定",
+                            "what": "一起抢到最后一份抹茶巴斯克并约定周末再去",
+                            "emotion_shift": "开心满足",
+                        },
+                        {
+                            "who": "咖啡店",
+                            "where": "咖啡店",
+                            "predicate": "限定活动",
+                            "what": "限定抹茶巴斯克今日售罄",
+                            "emotion_shift": "",
+                        },
+                    ]
+                }
+
+        class _EduFactSvc:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def upsert_fact(self, character_id: UUID, **kwargs: Any) -> Any:
+                upserts.append({"character_id": character_id, **kwargs})
+                return SimpleNamespace(id=UUID(int=99))
+
+        @asynccontextmanager
+        async def _factory() -> Any:
+            nonlocal active_sessions
+            active_sessions += 1
+            try:
+                yield object()
+            finally:
+                active_sessions -= 1
+
+        import src.memory.pre_storage_reasoning as edu_mod
+
+        monkeypatch.setattr(edu_mod, "CharacterFactService", _EduFactSvc)
+        monkeypatch.setattr(settings, "pre_storage_reasoning_enabled", True, raising=False)
+        monkeypatch.setattr(settings, "pre_storage_min_importance", 7, raising=False)
+
+        # 1. 低重要度事件（importance=5 < 7）零 LLM 调用直接跳过
+        skipped_count = await decompose_and_store_high_importance_event(
+            session_factory=_factory,
+            llm=_UtilityLLM(),
+            character_id=CHAR_ID,
+            character_name="小艾",
+            content="在公园随便坐了一会儿",
+            importance=5,
+        )
+        assert skipped_count == 0
+        assert llm_calls == []
+
+        # 2. 高重要度事件（importance=8 >= 7）在事务外调 utility 模型拆解并绑定同场角色 source_character_id
+        before_extracted = PRE_STORAGE_EDU_TOTAL.labels(status="extracted")._value.get()
+        stored_count = await decompose_and_store_high_importance_event(
+            session_factory=_factory,
+            llm=_UtilityLLM(),
+            character_id=CHAR_ID,
+            character_name="小艾",
+            content="和林汐在咖啡店抢到了最后一份限定抹茶巴斯克，约定周末再一起来。",
+            importance=8,
+            location="cafe",
+            mood="excited",
+            nearby_characters=[{"id": str(friend_id), "name": "林汐"}],
+        )
+        assert stored_count == 2
+        assert llm_outside_db is True
+        assert llm_calls[0][0] == "utility"
+        assert upserts[0]["subject"] == "林汐"
+        assert upserts[0]["source_character_id"] == friend_id
+        assert "开心满足" in upserts[0]["content"]
+        assert upserts[1]["subject"] == "咖啡店"
+        assert upserts[1]["source_character_id"] is None
+        assert PRE_STORAGE_EDU_TOTAL.labels(status="extracted")._value.get() == before_extracted + 1
+
+        # 3. parse_edu_units 容错解析 Markdown JSON 围栏
+        fenced = '```json\n{"units": [{"who": "阿澄", "what": "送了一张手绘明信片"}]}\n```'
+        parsed = parse_edu_units(fenced)
+        assert len(parsed) == 1 and parsed[0].subject == "阿澄"

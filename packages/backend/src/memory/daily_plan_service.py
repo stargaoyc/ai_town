@@ -38,8 +38,14 @@ class DailyPlanService:
         async with self.session_factory() as session:
             chars = await CharacterRepository(session).get_active_characters()
             plan_repo = PlanRepository(session)
+            existing_ids: set[Any] | None = None
+            if hasattr(plan_repo, "get_character_ids_with_daily_plan_on"):
+                existing_ids = await plan_repo.get_character_ids_with_daily_plan_on(day_key)
             for char in chars:
-                if await plan_repo.has_daily_plan_on(char.id, day_key):
+                if existing_ids is not None:
+                    if char.id in existing_ids:
+                        continue
+                elif await plan_repo.has_daily_plan_on(char.id, day_key):
                     continue
                 personality = ", ".join((char.traits or {}).get("personality", [])) or "无"
                 pending_chars.append((char.id, char.name, personality, char.backstory or "无"))

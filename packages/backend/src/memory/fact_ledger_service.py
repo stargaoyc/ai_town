@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from structlog import get_logger
 
@@ -166,9 +166,10 @@ class CharacterFactService:
         character_id: UUID,
         *,
         subjects: list[str] | None = None,
+        source_character_ids: list[UUID] | None = None,
         limit: int = 12,
     ) -> list[CharacterFact]:
-        """查询当前有效语义事实（可选按主语列表过滤）。"""
+        """查询当前有效语义事实（支持按主语列表或来源角色 ID 轻图跳边过滤）。"""
         stmt = (
             select(CharacterFact)
             .where(
@@ -178,10 +179,19 @@ class CharacterFactService:
             .order_by(CharacterFact.valid_from.desc())
             .limit(max(1, min(limit, 50)))
         )
+        filters: list[Any] = []
         if subjects:
             cleaned = [s.strip() for s in subjects if s and s.strip()]
             if cleaned:
-                stmt = stmt.where(CharacterFact.subject.in_(cleaned))
+                filters.append(CharacterFact.subject.in_(cleaned))
+        if source_character_ids:
+            unique_src = list(dict.fromkeys(source_character_ids))
+            if unique_src:
+                filters.append(CharacterFact.source_character_id.in_(unique_src))
+        if len(filters) == 1:
+            stmt = stmt.where(filters[0])
+        elif len(filters) > 1:
+            stmt = stmt.where(or_(*filters))
         return list((await self.session.execute(stmt)).scalars())
 
     async def build_graph_context(
@@ -192,20 +202,39 @@ class CharacterFactService:
         focus_ids: list[UUID] | None = None,
         limit: int = 6,
     ) -> list[str]:
-        """SQL-native 轻量 GraphRAG：融合双时态有效事实、归属标注、程序性习惯与 2-hop 共同熟人桥梁。"""
+        """SQL-native 轻量 GraphRAG（G-Memory / MAGMA）：优先加权同场双人事实 + 程序性习惯 + 2-hop 熟人桥梁。"""
         lines: list[str] = []
 
-        # 1. 优先命中当前在场对象/关注主语的有效事实，不足再用近期全局有效事实补齐；
-        #    对程序性习惯实施槽位配额（最多占一半预算），防止连续多晚沉淀习惯挤空语义事实
-        facts = await self.list_active_facts(character_id, subjects=focus_names, limit=limit * 2)
-        if len(facts) < limit * 2 and focus_names:
-            seen_ids = {f.id for f in facts}
-            more = await self.list_active_facts(character_id, limit=limit * 2)
-            facts.extend(f for f in more if f.id not in seen_ids)
+        # 1. 优先召回与当前同场角色相关的双人事实（subject 命中在场姓名 OR source_character_id 命中在场角色 ID），
+        #    不足再用近期全局有效事实补齐；并显式把同场双人事实排在普通全局事实之前
+        focus_name_set = {s.strip() for s in (focus_names or ()) if s and s.strip()}
+        focus_id_set = set(focus_ids or ())
+        if focus_name_set or focus_id_set:
+            facts = await self.list_active_facts(
+                character_id,
+                subjects=list(focus_name_set) or None,
+                source_character_ids=list(focus_id_set) or None,
+                limit=limit * 2,
+            )
+            if len(facts) < limit * 2:
+                seen_ids = {f.id for f in facts}
+                more = await self.list_active_facts(character_id, limit=limit * 2)
+                facts.extend(f for f in more if f.id not in seen_ids)
+        else:
+            facts = await self.list_active_facts(character_id, limit=limit * 2)
+
+        def _is_co_present_fact(fact: CharacterFact) -> bool:
+            if fact.subject in focus_name_set:
+                return True
+            src = getattr(fact, "source_character_id", None)
+            return src is not None and src in focus_id_set
 
         slot_budget = max(limit - 2, 2)
         habit_cap = max(1, slot_budget // 2)
+        # 同场双人语义事实优先排在非同场事实之前（保留各组内的时间倒序）
         semantic_facts = [f for f in facts if f.predicate != PROCEDURAL_HABIT_PREDICATE]
+        if focus_name_set or focus_id_set:
+            semantic_facts.sort(key=lambda f: 0 if _is_co_present_fact(f) else 1)
         habit_facts = [f for f in facts if f.predicate == PROCEDURAL_HABIT_PREDICATE]
         picked_habits = habit_facts[:habit_cap]
         picked_semantic = semantic_facts[: max(0, slot_budget - len(picked_habits))]

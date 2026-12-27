@@ -1540,7 +1540,7 @@
           "characters"
         ],
         "summary": "List Characters",
-        "description": "获取角色列表\n\nArgs:\n    limit: 返回数量限制（默认 20，最大 200）\n    active_only: 是否只返回活跃角色（默认 False）\n\nReturns:\n    角色列表",
+        "description": "获取角色列表\n\nArgs:\n    limit: 返回数量限制（默认 100，最大 200，避免 24+ 居民被默认 20 静默截断）\n    active_only: 是否只返回活跃角色（默认 False）\n\nReturns:\n    角色列表",
         "operationId": "list_characters_api_v1_characters_get",
         "parameters": [
           {
@@ -1549,7 +1549,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "default": 20,
+              "default": 100,
               "title": "Limit"
             }
           },
@@ -4644,6 +4644,17 @@
               }
             ],
             "title": "Traits"
+          },
+          "backstory": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backstory"
           }
         },
         "type": "object",

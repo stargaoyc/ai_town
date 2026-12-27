@@ -126,13 +126,27 @@ async def post_town_bulletin(
         "content": clean_content[:240],
         "created_at": now_iso,
     }
-    await redis.lpush(_BULLETIN_KEY, json.dumps(entry, ensure_ascii=False))
-    await redis.ltrim(_BULLETIN_KEY, 0, _BULLETIN_MAX_ITEMS - 1)
-    await redis.expire(_BULLETIN_KEY, _BULLETIN_TTL_SECONDS)
+    serialized_entry = json.dumps(entry, ensure_ascii=False)
+    if hasattr(redis, "pipeline"):
+        pipe = redis.pipeline(transaction=False)
+        pipe.lpush(_BULLETIN_KEY, serialized_entry)
+        pipe.ltrim(_BULLETIN_KEY, 0, _BULLETIN_MAX_ITEMS - 1)
+        pipe.expire(_BULLETIN_KEY, _BULLETIN_TTL_SECONDS)
+        await pipe.execute()
+    else:
+        await redis.lpush(_BULLETIN_KEY, serialized_entry)
+        await redis.ltrim(_BULLETIN_KEY, 0, _BULLETIN_MAX_ITEMS - 1)
+        await redis.expire(_BULLETIN_KEY, _BULLETIN_TTL_SECONDS)
 
     try:
         raw_tick = await redis.hget("world:state", "tick_id")
-        tick_id = int(raw_tick) if raw_tick else 0
+        tick_id = 0
+        if raw_tick is not None:
+            raw_tick_str = raw_tick.decode("utf-8") if isinstance(raw_tick, bytes | bytearray) else str(raw_tick)
+            try:
+                tick_id = int(raw_tick_str.strip().strip('"'))
+            except (TypeError, ValueError):
+                tick_id = 0
         async with town_mod.db.session() as session:
             await WorldEventRepository(session).add(
                 WorldEvent(
@@ -231,13 +245,35 @@ async def drop_gift_to_character(
             new_a = round(min(1.0, base_a + 0.12), 3)
             new_mood = vector_to_mood(new_v, new_a)
 
-            await char_repo.update_state(
-                cid,
-                inventory=new_inv,
-                mood=new_mood,
-                mood_valence=new_v,
-                mood_arousal=new_a,
-            )
+            state_version = getattr(state, "version", None)
+            if lock_token is None and state_version is not None:
+                try:
+                    updated = await char_repo.update_state(
+                        cid,
+                        expected_version=int(state_version),
+                        inventory=new_inv,
+                        mood=new_mood,
+                        mood_valence=new_v,
+                        mood_arousal=new_a,
+                    )
+                except TypeError:
+                    updated = await char_repo.update_state(
+                        cid,
+                        inventory=new_inv,
+                        mood=new_mood,
+                        mood_valence=new_v,
+                        mood_arousal=new_a,
+                    )
+                if updated is False:
+                    raise HTTPException(status_code=409, detail="角色当前正忙，请稍后再试寄送礼物")
+            else:
+                await char_repo.update_state(
+                    cid,
+                    inventory=new_inv,
+                    mood=new_mood,
+                    mood_valence=new_v,
+                    mood_arousal=new_a,
+                )
 
             sender_label = str(user["user_id"])
             note_suffix = f"，卡片上写着「{note_clean}」" if note_clean else ""
@@ -371,7 +407,7 @@ async def get_town_digest(hours: int = 24) -> dict[str, Any]:
                     except (json.JSONDecodeError, TypeError):
                         pass
                 world_time = raw_wt
-                weather = str(world_map.get("weather") or "sunny")
+                weather = str(world_map.get("weather") or "sunny").strip().strip('"') or "sunny"
                 day_phase = str(world_map.get("day_phase") or "").strip('"') or compute_day_phase(
                     world_hour(world_map, fallback=10)
                 )
@@ -489,6 +525,8 @@ async def get_town_digest(hours: int = 24) -> dict[str, Any]:
         )
         for ep in gift_eps:
             cname = name_by_id.get(ep.character_id, "小镇居民")
+            gift_scene_obj = scene_loader.get_scene(ep.location) if (ep.location and scene_loader is not None) else None
+            gift_scene_label = gift_scene_obj.name if gift_scene_obj is not None else ep.location
             highlights.append(
                 {
                     "kind": "gift",
@@ -496,7 +534,7 @@ async def get_town_digest(hours: int = 24) -> dict[str, Any]:
                     "summary": str(ep.content or "")[:90],
                     "character_id": str(ep.character_id),
                     "character_name": cname,
-                    "scene": ep.location,
+                    "scene": gift_scene_label,
                     "timestamp": ep.timestamp.isoformat() if ep.timestamp else None,
                 }
             )

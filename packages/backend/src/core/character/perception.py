@@ -339,7 +339,11 @@ class PerceptionMixin:
             effective_cache_outcome = prefetched_cache_outcome
             if nearby_entity_ids and query_vec and settings.memory_retrieval_cache_ttl_seconds > 0:
                 ent_cache_key = retrieval_cache_key(
-                    character_id, query_vec, 10, query_text=query, entity_ids=nearby_entity_ids
+                    character_id,
+                    query_vec,
+                    10,
+                    query_text=query,
+                    co_present_character_ids=nearby_entity_ids,
                 )
                 effective_cached = get_local_retrieval_cache(ent_cache_key)
                 effective_cache_outcome = "hit_local" if effective_cached is not None else None
@@ -360,7 +364,7 @@ class PerceptionMixin:
                             query_vec,
                             top_k=10,
                             query_text=query,
-                            entity_ids=nearby_entity_ids or None,
+                            co_present_character_ids=nearby_entity_ids or None,
                             use_cache=False,
                         )
                     except TypeError:
@@ -532,7 +536,7 @@ class PerceptionMixin:
                 10,
                 memories,
                 query_text=query,
-                entity_ids=nearby_entity_ids or None,
+                co_present_character_ids=nearby_entity_ids or None,
             )
 
         known_users_text = "（暂无认识的用户）"

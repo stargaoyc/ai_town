@@ -231,7 +231,7 @@ DEFAULT_KB: list[KBEntry] = [
         category="scene_system",
         title="场景开放时间",
         content=(
-            "部分场景有开放时间限制（如 cafe 07:00-22:00、library 09:00-21:00），"
+            "部分场景有开放时间限制（如 cafe 07:00-22:00、library 09:00-20:00），"
             "非开放时段角色无法进入或执行该场景专属行动。home 场景全天开放。"
         ),
         keywords=["开放时间", "open hours", "cafe", "library", "时段", "限制"],

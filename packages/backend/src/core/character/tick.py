@@ -634,10 +634,11 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin, ActionExecut
             )
 
         # 阶段一（短会话）：仅写入 MemoryEpisode 后立即提交并释放数据库连接
+        saved_episode = None
         async with db.session() as session:
             mem_repo = MemoryRepository(session)
             episode_service = EpisodeService(self.llm, mem_repo, prompts=self.prompts)
-            await episode_service.create_episode(
+            saved_episode = await episode_service.create_episode(
                 character_id,
                 memory_content,
                 action_id=decision.action,
@@ -649,6 +650,29 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin, ActionExecut
                 related_characters=related_ids,
                 skip_llm_scoring=True,
             )
+
+        # 阶段 1.5（异步预存储推理 / EDU）：高重要度事件在后台以低价 utility 模型拆解为结构化三元组落入 character_facts
+        if (
+            saved_episode is not None
+            and settings.pre_storage_reasoning_enabled
+            and scored_importance >= settings.pre_storage_min_importance
+        ):
+            try:
+                from src.memory.pre_storage_reasoning import schedule_pre_storage_reasoning
+
+                schedule_pre_storage_reasoning(
+                    session_factory=db.session,
+                    llm=self.llm,
+                    character_id=character_id,
+                    character_name=character.name,
+                    content=memory_content,
+                    importance=scored_importance,
+                    location=state.get("location"),
+                    mood=state.get("mood"),
+                    nearby_characters=nearby,
+                )
+            except Exception as exc:
+                logger.debug("pre_storage_edu_schedule_failed", character_id=str(character_id), error=str(exc))
 
         # 阶段二（短会话读 → 事务外 LLM/Embed → 短会话写）：解耦反思与记忆写入事务
         await ReflectionService.run_reflection_short_txn(
