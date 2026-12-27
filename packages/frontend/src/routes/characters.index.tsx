@@ -47,15 +47,17 @@ function CharactersListPage() {
     name: string;
   } | null>(null);
 
-  // 记录当前用户与每位居民的最近聊天时间（支持「最近聊过优先排序」与「已结识」筛选）
+  // 记录当前用户与每位居民的最近聊天时间（用毫秒时间戳排序，避免 ISO 字符串微秒/时区字典序错位）
   const lastChatByCharacter = useMemo(() => {
-    const map = new Map<string, string>();
+    const map = new Map<string, { iso: string; ms: number }>();
     for (const conv of conversationsData?.data ?? []) {
       const ts = conv.last_message_at || conv.created_at;
       if (!ts) continue;
+      const ms = Date.parse(ts);
+      if (Number.isNaN(ms)) continue;
       const prev = map.get(conv.character_id);
-      if (!prev || ts > prev) {
-        map.set(conv.character_id, ts);
+      if (!prev || ms > prev.ms) {
+        map.set(conv.character_id, { iso: ts, ms });
       }
     }
     return map;
@@ -79,9 +81,9 @@ function CharactersListPage() {
       );
     });
     return [...list].sort((a, b) => {
-      const tsA = lastChatByCharacter.get(a.id) ?? "";
-      const tsB = lastChatByCharacter.get(b.id) ?? "";
-      if (tsA !== tsB) return tsB.localeCompare(tsA);
+      const msA = lastChatByCharacter.get(a.id)?.ms ?? -1;
+      const msB = lastChatByCharacter.get(b.id)?.ms ?? -1;
+      if (msA !== msB) return msB - msA;
       if (a.is_active !== b.is_active) return a.is_active ? -1 : 1;
       return a.name.localeCompare(b.name, "zh-CN");
     });
@@ -182,9 +184,13 @@ function CharactersListPage() {
         >
           {filteredCharacters.map((char) => (
             <motion.div key={char.id} variants={cardItem}>
-              <Link to="/characters/$characterId" params={{ characterId: char.id }}>
-                <GlassCard className="!p-0 cursor-pointer group" hover>
-                  <div className="p-5 flex items-center gap-4">
+              <GlassCard className="!p-0 group" hover>
+                <div className="p-5 flex items-center gap-4">
+                  <Link
+                    to="/characters/$characterId"
+                    params={{ characterId: char.id }}
+                    className="flex items-center gap-4 flex-1 min-w-0"
+                  >
                     <CharacterAvatar
                       name={char.name}
                       avatarUrl={char.avatar_url}
@@ -195,7 +201,7 @@ function CharactersListPage() {
                       }
                       occupation={char.occupation}
                       size="md"
-                      className="group-hover:scale-105 transition-transform"
+                      className="group-hover:scale-105 transition-transform shrink-0"
                     />
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 mb-1 flex-wrap">
@@ -209,7 +215,7 @@ function CharactersListPage() {
                         {lastChatByCharacter.has(char.id) && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-sky-soft-50 text-sky-soft-600 border border-sky-soft-200/70">
                             <Clock className="w-2.5 h-2.5" />
-                            最近聊过 · {formatRelativeTime(lastChatByCharacter.get(char.id))}
+                            最近聊过 · {formatRelativeTime(lastChatByCharacter.get(char.id)?.iso)}
                           </span>
                         )}
                       </div>
@@ -223,10 +229,11 @@ function CharactersListPage() {
                         </div>
                       )}
                     </div>
+                  </Link>
+                  <div className="flex items-center gap-2 shrink-0">
                     <Link
                       to="/chat/$characterId"
                       params={{ characterId: char.id }}
-                      onClick={(e) => e.stopPropagation()}
                       title={`与 ${char.name} 对话`}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-sakura-50/90 text-sakura-600 border border-sakura-200/70 hover:bg-sakura-400 hover:text-white text-xs font-medium transition-colors shrink-0"
                     >
@@ -237,23 +244,24 @@ function CharactersListPage() {
                       <motion.button
                         whileHover={{ scale: 1.12 }}
                         whileTap={{ scale: 0.9 }}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          setPendingDelete({ id: char.id, name: char.name });
-                        }}
+                        onClick={() => setPendingDelete({ id: char.id, name: char.name })}
                         title="删除角色"
                         className="w-9 h-9 rounded-xl flex items-center justify-center text-twilight-400 hover:bg-red-50 hover:text-red-500 transition-colors shrink-0"
                       >
                         <Trash2 className="w-4 h-4" />
                       </motion.button>
                     )}
-                    <div className="w-8 h-8 rounded-full bg-white/50 flex items-center justify-center text-sakura-400 group-hover:bg-sakura-400 group-hover:text-white transition-colors">
+                    <Link
+                      to="/characters/$characterId"
+                      params={{ characterId: char.id }}
+                      aria-label={`查看 ${char.name} 档案`}
+                      className="w-8 h-8 rounded-full bg-white/50 flex items-center justify-center text-sakura-400 group-hover:bg-sakura-400 group-hover:text-white transition-colors"
+                    >
                       →
-                    </div>
+                    </Link>
                   </div>
-                </GlassCard>
-              </Link>
+                </div>
+              </GlassCard>
             </motion.div>
           ))}
         </motion.div>

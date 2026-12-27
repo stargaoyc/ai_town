@@ -1308,15 +1308,24 @@ class TestMessagingNotificationsAndEventBusRegressions:
             await sys_mod.demo_guest_login()
         assert exc_prod.value.status_code == 404
 
-        # 2. 非生产演示环境开启时签发最低权限 viewer 令牌，且 /health 正确暴露标志
+        # 2. 非生产演示环境默认每次签发隔离访客 ID（guest_visitor_<hex>），防多人试玩互踢；显式开启共享模式才复用固定名
         monkeypatch.setattr(settings, "environment", "development", raising=False)
         monkeypatch.setattr(settings, "demo_guest_username", "guest_visitor", raising=False)
-        res = await sys_mod.demo_guest_login()
-        assert res["user_id"] == "guest_visitor"
-        assert res["role"] == "viewer"
-        payload = decode_token(res["token"])
-        assert payload["sub"] == "guest_visitor"
+        monkeypatch.setattr(settings, "demo_guest_shared_account", False, raising=False)
+        res1 = await sys_mod.demo_guest_login()
+        res2 = await sys_mod.demo_guest_login()
+        assert res1["user_id"].startswith("guest_visitor_")
+        assert res2["user_id"].startswith("guest_visitor_")
+        assert res1["user_id"] != res2["user_id"]
+        assert res1["role"] == "viewer"
+        payload = decode_token(res1["token"])
+        assert payload["sub"] == res1["user_id"]
         assert payload["role"] == "viewer"
+
+        monkeypatch.setattr(settings, "demo_guest_shared_account", True, raising=False)
+        res_shared = await sys_mod.demo_guest_login()
+        assert res_shared["user_id"] == "guest_visitor"
+        assert res_shared["role"] == "viewer"
 
         # 3. 通知持久化透传 character_id / character_name 供前端直达对话
         class _NotifRedis:
@@ -1388,3 +1397,95 @@ class TestMessagingNotificationsAndEventBusRegressions:
         assert len(fetched) == 1
         assert fetched[0]["character_id"] == str(CHAR_ID)
         assert fetched[0]["character_name"] == "小艾"
+
+    async def test_storage_preserves_raw_punctuation_crisis_skips_delta_cues_filter_stopwords_and_dlq(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.messaging.event_subscriber import (
+            _STREAM_MAX_RETRIES,
+            OUTBOX_DLQ_STREAM,
+            DomainEventSubscriber,
+        )
+        from src.messaging.service import MessageService
+        from src.observability.metrics import CRISIS_REFERRALS_TOTAL
+        from src.security.prompt_guard import PromptGuard
+
+        # 1. clean_for_storage 仅剥离控制/零宽字符，不污染 `< > &` 与引号；wrap_user_message 单次转义防二次转义
+        guard = PromptGuard()
+        stored_clean = guard.clean_for_storage('C++ & Rust < 2027, I\'m "ok"\u200b')
+        assert stored_clean == 'C++ & Rust < 2027, I\'m "ok"'
+        wrapped = guard.wrap_user_message(stored_clean)
+        assert "&amp;amp;" not in wrapped
+        assert "C++ &amp; Rust &lt; 2027" in wrapped
+
+        # 2. CrisisGuard 命中时累加脱敏指标，且 WS 链路不调用 on_delta 避免气泡闪现割裂
+        before_val = CRISIS_REFERRALS_TOTAL.labels(rule="self_harm_cn_explicit")._value.get()
+        deltas: list[str] = []
+
+        async def _capture_delta(chunk: str) -> None:
+            deltas.append(chunk)
+
+        svc = MessageService(session=cast(Any, object()), llm=cast(Any, None), prompts=cast(Any, None), redis=None)
+        crisis_res = await svc.handle_user_message(
+            character_id=CHAR_ID,
+            user_id="u-crisis-ws",
+            platform="web",
+            content="我不想活了",
+            on_delta=_capture_delta,
+        )
+        assert crisis_res["error"] == "crisis_safety_routed"
+        assert deltas == []
+        assert CRISIS_REFERRALS_TOTAL.labels(rule="self_harm_cn_explicit")._value.get() == before_val + 1
+
+        # 3. _extract_memory_cues 过滤中文停用二元组，仅共享「今天/喜欢」等虚词不误报伪回忆线索
+        noisy_cues = MessageService._extract_memory_cues(
+            {"person_memory": "- 今天觉得喜欢散步"},
+            "今天我也觉得很喜欢这样的午后呢",
+        )
+        assert noisy_cues == []
+
+        # 4. DomainEventSubscriber 经 XAUTOCLAIM 认领 PEL 遗留消息，连续失败超上限转入 DLQ 并 XACK
+        acked: list[str] = []
+        dlq_entries: list[tuple[str, dict[str, str]]] = []
+        fail_msg = (
+            "1700000000000-0",
+            {"event_type": "share.created", "data": '{"id":"ev-poison","payload":{}}'},
+        )
+
+        class _StreamRedis:
+            async def xgroup_create(self, *args: Any, **kwargs: Any) -> bool:
+                del args, kwargs
+                return True
+
+            async def xautoclaim(self, **kwargs: Any) -> tuple[str, list[Any], list[Any]]:
+                del kwargs
+                return ("0-0", [fail_msg], [])
+
+            async def xadd(self, stream: str, fields: dict[str, str], **kwargs: Any) -> str:
+                del kwargs
+                dlq_entries.append((stream, fields))
+                return "1-0"
+
+            async def xack(self, stream: str, group: str, *ids: str) -> int:
+                del stream, group
+                acked.extend(ids)
+                return len(ids)
+
+        sub = DomainEventSubscriber(cast(Any, _StreamRedis()), handle_shares=True, handle_admin_commands=False)
+
+        async def _always_fail(channel: str, raw_data: str) -> None:
+            del channel, raw_data
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(sub, "handle_message", _always_fail)
+        for _ in range(_STREAM_MAX_RETRIES - 1):
+            await sub.reclaim_pending_once()
+        assert acked == []
+        assert dlq_entries == []
+
+        # 第 _STREAM_MAX_RETRIES 次失败后写入死信流并 XACK，解除 PEL 阻塞
+        await sub.reclaim_pending_once()
+        assert acked == ["1700000000000-0"]
+        assert len(dlq_entries) == 1
+        assert dlq_entries[0][0] == OUTBOX_DLQ_STREAM
+        assert dlq_entries[0][1]["source_msg_id"] == "1700000000000-0"

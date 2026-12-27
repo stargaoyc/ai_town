@@ -42,8 +42,12 @@ logger = get_logger(__name__)
 CHANNEL_SHARE_CREATED = f"{OUTBOX_PUBSUB_PREFIX}share.created"
 CHANNEL_CONFIG_UPDATED = f"{OUTBOX_PUBSUB_PREFIX}config.updated"
 CHANNEL_ADMIN_COMMAND = f"{OUTBOX_PUBSUB_PREFIX}admin.command"
+OUTBOX_DLQ_STREAM = "aitown:events:dlq"
 _EVENT_DEDUP_MAX = 2048
 _STREAM_MAXLEN = 50_000
+_STREAM_CLAIM_IDLE_MS = 60_000
+_STREAM_MAX_RETRIES = 5
+_STREAM_RECLAIM_EVERY_LOOPS = 30
 
 
 async def publish_admin_command(redis: Any, payload: dict[str, Any]) -> str:
@@ -93,6 +97,7 @@ class DomainEventSubscriber:
         self._pubsub: Any = None
         self._stream_group_ready = False
         self._seen_event_ids: OrderedDict[str, None] = OrderedDict()
+        self._stream_fail_counts: dict[str, int] = {}
 
     @property
     def channels(self) -> tuple[str, ...]:
@@ -132,6 +137,99 @@ class DomainEventSubscriber:
             logger.debug("domain_event_stream_group_init_failed", group=self.consumer_group, error=str(exc))
             return False
 
+    async def _process_stream_messages(self, messages: list[tuple[Any, dict[Any, Any]]]) -> int:
+        """统一处理一批 Stream 消息：成功或毒丸转入死信流后统一 XACK，防止 PEL 永久积压。"""
+        processed = 0
+        ack_ids: list[str] = []
+        for msg_id, fields in messages:
+            msg_id_str = msg_id.decode("utf-8") if isinstance(msg_id, bytes) else str(msg_id)
+            decoded_fields = {
+                (k.decode("utf-8") if isinstance(k, bytes) else str(k)): (
+                    v.decode("utf-8") if isinstance(v, bytes) else str(v)
+                )
+                for k, v in (fields or {}).items()
+            }
+            event_type = decoded_fields.get("event_type", "")
+            raw_data = decoded_fields.get("data", "")
+            if event_type and raw_data:
+                channel = f"{OUTBOX_PUBSUB_PREFIX}{event_type}"
+                try:
+                    await self.handle_message(channel, raw_data)
+                    self._stream_fail_counts.pop(msg_id_str, None)
+                    processed += 1
+                except Exception as exc:
+                    attempts = self._stream_fail_counts.get(msg_id_str, 0) + 1
+                    self._stream_fail_counts[msg_id_str] = attempts
+                    logger.warning(
+                        "domain_event_stream_entry_failed",
+                        msg_id=msg_id_str,
+                        event_type=event_type,
+                        attempts=attempts,
+                        error=str(exc),
+                    )
+                    if attempts < _STREAM_MAX_RETRIES:
+                        continue
+                    # 超过重试上限：转入死信流并 XACK，避免毒丸消息永久卡死 PEL
+                    self._stream_fail_counts.pop(msg_id_str, None)
+                    if hasattr(self.redis, "xadd"):
+                        with suppress(Exception):
+                            await self.redis.xadd(
+                                OUTBOX_DLQ_STREAM,
+                                {
+                                    "source_msg_id": msg_id_str,
+                                    "consumer_group": self.consumer_group,
+                                    "event_type": event_type,
+                                    "data": raw_data,
+                                    "error": str(exc)[:300],
+                                },
+                                maxlen=10_000,
+                                approximate=True,
+                            )
+                    logger.error(
+                        "domain_event_stream_entry_dead_lettered",
+                        msg_id=msg_id_str,
+                        event_type=event_type,
+                        attempts=attempts,
+                    )
+            ack_ids.append(msg_id_str)
+
+        if ack_ids and hasattr(self.redis, "xack"):
+            await self.redis.xack(OUTBOX_STREAM, self.consumer_group, *ack_ids)
+        return processed
+
+    async def reclaim_pending_once(
+        self,
+        *,
+        min_idle_ms: int = _STREAM_CLAIM_IDLE_MS,
+        count: int = 20,
+    ) -> int:
+        """经 XAUTOCLAIM 认领因进程崩溃滞留在 PEL 中的超时未确认消息，补齐断点续传闭环。"""
+        if not (self.handle_shares or self.handle_admin_commands):
+            return 0
+        if not hasattr(self.redis, "xautoclaim") or not await self._ensure_stream_group():
+            return 0
+        try:
+            claimed: Any = await self.redis.xautoclaim(
+                name=OUTBOX_STREAM,
+                groupname=self.consumer_group,
+                consumername=self.consumer_name,
+                min_idle_time=min_idle_ms,
+                start_id="0-0",
+                count=count,
+            )
+        except Exception as exc:
+            if "NOGROUP" in str(exc):
+                self._stream_group_ready = False
+            logger.debug("domain_event_stream_reclaim_failed", group=self.consumer_group, error=str(exc))
+            return 0
+        # redis-py xautoclaim 返回 (next_start_id, [(msg_id, fields), ...], deleted_ids)
+        if not claimed or not isinstance(claimed, list | tuple) or len(claimed) < 2:
+            return 0
+        messages = cast(list[tuple[Any, dict[Any, Any]]], claimed[1] or [])
+        if not messages:
+            return 0
+        return await self._process_stream_messages(messages)
+
     async def consume_stream_once(self, *, count: int = 20, block_ms: int = 1000) -> int:
         """从 Redis Stream Consumer Group 拉取并确认一批持久事件，支持 Worker 重启断点续传。"""
         if not (self.handle_shares or self.handle_admin_commands):
@@ -156,35 +254,8 @@ class DomainEventSubscriber:
 
         entries = cast(list[tuple[Any, list[tuple[Any, dict[Any, Any]]]]], raw_entries)
         processed = 0
-        ack_ids: list[str] = []
         for _stream_name, messages in entries:
-            for msg_id, fields in messages:
-                msg_id_str = msg_id.decode("utf-8") if isinstance(msg_id, bytes) else str(msg_id)
-                decoded_fields = {
-                    (k.decode("utf-8") if isinstance(k, bytes) else str(k)): (
-                        v.decode("utf-8") if isinstance(v, bytes) else str(v)
-                    )
-                    for k, v in (fields or {}).items()
-                }
-                event_type = decoded_fields.get("event_type", "")
-                raw_data = decoded_fields.get("data", "")
-                if event_type and raw_data:
-                    channel = f"{OUTBOX_PUBSUB_PREFIX}{event_type}"
-                    try:
-                        await self.handle_message(channel, raw_data)
-                        processed += 1
-                    except Exception as exc:
-                        logger.warning(
-                            "domain_event_stream_entry_failed",
-                            msg_id=msg_id_str,
-                            event_type=event_type,
-                            error=str(exc),
-                        )
-                        continue
-                ack_ids.append(msg_id_str)
-
-        if ack_ids and hasattr(self.redis, "xack"):
-            await self.redis.xack(OUTBOX_STREAM, self.consumer_group, *ack_ids)
+            processed += await self._process_stream_messages(messages)
         return processed
 
     async def _run_pubsub_loop(self) -> None:
@@ -220,8 +291,12 @@ class DomainEventSubscriber:
                 self._pubsub = None
 
     async def _run_stream_loop(self) -> None:
+        loop_count = 0
         while self._running:
             try:
+                if loop_count % _STREAM_RECLAIM_EVERY_LOOPS == 0:
+                    await self.reclaim_pending_once(count=20)
+                loop_count += 1
                 processed = await self.consume_stream_once(count=20, block_ms=1000)
                 if processed == 0:
                     await asyncio.sleep(0.2)

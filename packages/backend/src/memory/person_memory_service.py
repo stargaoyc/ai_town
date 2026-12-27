@@ -297,6 +297,7 @@ class PersonMemoryService:
                 "valid_from": new_entry.valid_from.isoformat() if new_entry.valid_from else now.isoformat(),
                 "created_at": new_entry.created_at.isoformat() if new_entry.created_at else now.isoformat(),
                 "superseded_entry_id": str(entry_id),
+                "_old_content": str(old_entry.content or ""),
             }
 
         logger.info(
@@ -307,6 +308,99 @@ class PersonMemoryService:
             new_entry_id=result["id"],
         )
         return result
+
+    async def invalidate_derived_summaries(
+        self,
+        character_id: UUID,
+        user_id: str,
+        *,
+        stale_text: str | None = None,
+    ) -> dict[str, int]:
+        """记忆遗忘/纠正后的衍生状态连带清理（Derivative Invalidation）。
+
+        当用户主动「忘掉」或「纠正」某条事实时，立即清理可能残留旧事实的衍生摘要：
+        1. `person_memories.content`（长期印象主档）：按句子剔除与被遗忘事实重叠的旧句（无 stale_text 时清空待重算）；
+        2. `conversations.context`（对话压缩摘要）：同步清除对应会话的旧摘要缓存，防止角色下轮继续复述已遗忘信息。
+        """
+        import re
+
+        from src.db.models import Conversation
+
+        def _strip_stale_sentences(text_val: str, target: str | None) -> str:
+            if not text_val or not text_val.strip():
+                return ""
+            if not target or not target.strip():
+                return ""
+            target_grams = _char_bigrams(target)
+            if not target_grams:
+                return ""
+            kept: list[str] = []
+            for seg in re.split(r"(?<=[。！？；\n])", text_val):
+                s = seg.strip()
+                if not s:
+                    continue
+                seg_grams = _char_bigrams(s)
+                overlap = len(seg_grams & target_grams) / max(min(len(seg_grams), len(target_grams)), 1)
+                if overlap >= 0.25:
+                    continue
+                kept.append(s)
+            return "".join(kept).strip()
+
+        profiles_updated = 0
+        conversations_cleared = 0
+        async with self.session_factory() as session:
+            mem = (
+                await session.execute(
+                    select(PersonMemory).where(
+                        PersonMemory.character_id == character_id,
+                        PersonMemory.user_id == user_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if mem is not None and (mem.content or mem.summary):
+                new_content = _strip_stale_sentences(mem.content or "", stale_text)
+                new_summary = _strip_stale_sentences(mem.summary or "", stale_text) if mem.summary else None
+                if new_content != (mem.content or "") or new_summary != mem.summary:
+                    mem.content = new_content
+                    mem.summary = new_summary or None
+                    profiles_updated = 1
+
+            convs = list(
+                (
+                    await session.execute(
+                        select(Conversation).where(
+                            Conversation.character_id == character_id,
+                            Conversation.user_id == user_id,
+                            Conversation.context.is_not(None),
+                        )
+                    )
+                ).scalars()
+            )
+            for conv in convs:
+                if not isinstance(conv.context, dict):
+                    continue
+                summary_text = str(conv.context.get("summary") or "")
+                if not summary_text:
+                    continue
+                cleaned_summary = _strip_stale_sentences(summary_text, stale_text)
+                if cleaned_summary != summary_text:
+                    conv.context = None if not cleaned_summary else {**conv.context, "summary": cleaned_summary}
+                    conversations_cleared += 1
+
+            if profiles_updated or conversations_cleared:
+                await session.commit()
+
+        logger.info(
+            "person_memory_derived_summaries_invalidated",
+            character_id=str(character_id),
+            user_id=user_id,
+            profiles_updated=profiles_updated,
+            conversations_cleared=conversations_cleared,
+        )
+        return {
+            "profiles_updated": profiles_updated,
+            "conversations_cleared": conversations_cleared,
+        }
 
     async def update_memory(
         self,

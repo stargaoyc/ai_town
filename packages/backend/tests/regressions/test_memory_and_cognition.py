@@ -1052,3 +1052,83 @@ class TestMemoryRetrievalWorkerAndLLMRegressions:
         # limit=4 -> slot_budget=2，习惯最多占 1 槽，必须为语义事实留出至少 1 槽
         assert any("限定抹茶巴斯克" in ln for ln in lines)
         assert sum(1 for ln in lines if "[习得习惯]" in ln) == 1
+
+    async def test_person_memory_invalidate_derived_summaries_clears_stale_profile_and_conv(self) -> None:
+        mem_row = SimpleNamespace(
+            content="用户很喜欢喝冰美式咖啡。用户周末常去图书馆看建筑画册。",
+            summary="喜欢冰美式和建筑画册",
+        )
+        conv_row = SimpleNamespace(context={"summary": "聊过用户最爱喝冰美式咖啡。也约好周末去公园。"})
+        committed = False
+
+        class _DerivedSession:
+            async def execute(self, stmt: Any) -> Any:
+                sql = str(stmt)
+                if "person_memories" in sql:
+                    return SimpleNamespace(scalar_one_or_none=lambda: mem_row)
+                return SimpleNamespace(scalars=lambda: [conv_row])
+
+            async def commit(self) -> None:
+                nonlocal committed
+                committed = True
+
+        @asynccontextmanager
+        async def _factory() -> Any:
+            yield _DerivedSession()
+
+        svc = PersonMemoryService(session_factory=_factory)
+        # 1. 带 stale_text 精确剥离命中旧句，保留无关稳定记忆
+        res_surgical = await svc.invalidate_derived_summaries(CHAR_ID, "resident", stale_text="用户喜欢喝冰美式咖啡")
+        assert committed is True
+        assert res_surgical == {"profiles_updated": 1, "conversations_cleared": 1}
+        assert "冰美式" not in mem_row.content
+        assert "图书馆" in mem_row.content
+        assert conv_row.context is not None
+        assert "冰美式" not in conv_row.context["summary"]
+        assert "公园" in conv_row.context["summary"]
+
+        # 2. 不带 stale_text（用户遗忘任意条目兜底）彻底清空衍生摘要防止旧事实泄漏
+        res_full = await svc.invalidate_derived_summaries(CHAR_ID, "resident")
+        assert res_full == {"profiles_updated": 1, "conversations_cleared": 1}
+        assert mem_row.content == ""
+        assert conv_row.context is None
+
+    async def test_invalidate_derived_summaries_clears_stale_profile_and_conversation_context(self) -> None:
+        mem_row = SimpleNamespace(
+            content="用户很喜欢在雨天喝手冲咖啡。用户养了一只三花猫。",
+            summary="雨天喜欢喝手冲咖啡",
+        )
+        conv_row = SimpleNamespace(
+            context={"summary": "上次聊到用户喜欢喝手冲咖啡。还约定周末去书店。"},
+        )
+        committed = False
+
+        class _CleanupSession:
+            async def execute(self, stmt: Any) -> Any:
+                sql = str(stmt)
+                if "FROM person_memories" in sql:
+                    return SimpleNamespace(scalar_one_or_none=lambda: mem_row)
+                return SimpleNamespace(scalars=lambda: [conv_row])
+
+            async def commit(self) -> None:
+                nonlocal committed
+                committed = True
+
+        @asynccontextmanager
+        async def _factory() -> Any:
+            yield _CleanupSession()
+
+        svc = PersonMemoryService(session_factory=_factory)
+        stats = await svc.invalidate_derived_summaries(
+            CHAR_ID,
+            "resident",
+            stale_text="用户喜欢喝手冲咖啡",
+        )
+        assert committed is True
+        assert stats == {"profiles_updated": 1, "conversations_cleared": 1}
+        assert "手冲咖啡" not in mem_row.content
+        assert "三花猫" in mem_row.content
+        assert mem_row.summary is None
+        assert conv_row.context is not None
+        assert "手冲咖啡" not in conv_row.context["summary"]
+        assert "书店" in conv_row.context["summary"]

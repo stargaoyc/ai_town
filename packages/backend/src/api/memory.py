@@ -199,9 +199,31 @@ async def forget_person_memory_entry(
         raise HTTPException(status_code=400, detail="Invalid UUID format") from None
 
     service = _get_person_memory_service()
+    stale_text: str | None = None
+    try:
+        from src.db.models import PersonMemoryEntry
+
+        async with db.session() as lookup_sess:
+            stale_text = await lookup_sess.scalar(
+                select(PersonMemoryEntry.content).where(
+                    PersonMemoryEntry.id == eid,
+                    PersonMemoryEntry.character_id == cid,
+                    PersonMemoryEntry.user_id == target_user_id,
+                    PersonMemoryEntry.invalidated_at.is_(None),
+                )
+            )
+    except Exception:
+        stale_text = None
+
     forgotten = await service.invalidate_entry(cid, target_user_id, eid)
     if not forgotten:
         raise HTTPException(status_code=404, detail="Memory entry not found or already forgotten")
+    # 衍生状态连带清理：按被遗忘事实精准剥离长期印象主档与会话摘要中的旧句，保留其他无关记忆
+    try:
+        if hasattr(service, "invalidate_derived_summaries"):
+            await service.invalidate_derived_summaries(cid, target_user_id, stale_text=stale_text)
+    except Exception as exc:
+        logger.debug("person_memory_forget_derived_cleanup_skipped", error=str(exc))
     return {"success": True, "entry_id": str(eid)}
 
 
@@ -266,6 +288,12 @@ async def correct_person_memory_entry(
         raise HTTPException(status_code=400, detail=str(exc)) from None
     if corrected is None:
         raise HTTPException(status_code=404, detail="Memory entry not found or already invalidated")
+    stale_text = corrected.pop("_old_content", None)
+    try:
+        if hasattr(service, "invalidate_derived_summaries"):
+            await service.invalidate_derived_summaries(cid, target_user_id, stale_text=stale_text)
+    except Exception as exc:
+        logger.debug("person_memory_correct_derived_cleanup_skipped", error=str(exc))
     superseded_id = corrected.pop("superseded_entry_id", str(eid))
     return {"success": True, "superseded_entry_id": superseded_id, "entry": corrected}
 

@@ -203,7 +203,8 @@ async def demo_guest_login() -> dict[str, Any]:
     if not settings.demo_guest_login_enabled or settings.environment.strip().lower() == "production":
         raise HTTPException(status_code=404, detail="Demo guest login is disabled")
 
-    username = (settings.demo_guest_username or "guest_visitor").strip() or "guest_visitor"
+    base_name = (settings.demo_guest_username or "guest_visitor").strip() or "guest_visitor"
+    username = base_name if settings.demo_guest_shared_account else f"{base_name}_{secrets.token_hex(4)}"
     token = create_token(username, claims={"role": ROLE_VIEWER})
     logger.info("auth_demo_guest_login_success", user_id=username, role=ROLE_VIEWER)
     return {

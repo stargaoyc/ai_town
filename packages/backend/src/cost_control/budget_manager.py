@@ -20,6 +20,7 @@ Redis Key 设计：
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -33,6 +34,8 @@ logger = get_logger(__name__)
 # Redis key 模板与字段
 _COST_KEY_TEMPLATE = "llm:cost:{date}"
 _KEY_TTL_SECONDS = 48 * 3600  # 48 小时
+# 在途预留最大静默存活窗（秒）：超过该窗口无任何新预留仍滞留 reserved，视为进程异常崩溃遗留并自动回收
+_RESERVE_STALE_SECONDS = 300
 
 # 原子「检查并记录」Lua 脚本
 # 入参：KEYS[1]=cost key, ARGV=[tokens, cost, budget, ttl]
@@ -61,7 +64,7 @@ return {0, new_tokens, new_cost, new_count}
 # 调用前将预估费用计入 reserved（在途额度），保证「已用 + 在途 <= 预算」；
 # 调用结束按预留时绑定的日期键结算，失败则归还预留，均钳制 reserved >= 0。
 
-# ARGV=[预估费用, 全局预算, 分域预算(<=0 表示不做分域限制), ttl]
+# ARGV=[预估费用, 全局预算, 分域预算(<=0 表示不做分域限制), ttl, 当前时间戳now, 过期回收阈值stale_sec]
 # KEYS[2] 在无分域时传入 KEYS[1]，配合 sbudget<=0 被跳过，保证键声明合法
 _LUA_RESERVE = """
 local gkey = KEYS[1]
@@ -70,10 +73,19 @@ local cost = tonumber(ARGV[1])
 local gbudget = tonumber(ARGV[2])
 local sbudget = tonumber(ARGV[3])
 local ttl = tonumber(ARGV[4])
+local now = tonumber(ARGV[5] or '0')
+local stale_sec = tonumber(ARGV[6] or '0')
 
 local function inuse(key)
   local c = tonumber(redis.call('HGET', key, 'cost') or '0')
   local r = tonumber(redis.call('HGET', key, 'reserved') or '0')
+  if r > 0 and now > 0 and stale_sec > 0 then
+    local last_ts = tonumber(redis.call('HGET', key, 'reserved_at') or '0')
+    if last_ts > 0 and (now - last_ts) > stale_sec then
+      r = 0
+      redis.call('HSET', key, 'reserved', '0')
+    end
+  end
   return c, r
 end
 
@@ -89,9 +101,11 @@ if sbudget > 0 then
 end
 
 redis.call('HINCRBYFLOAT', gkey, 'reserved', cost)
+if now > 0 then redis.call('HSET', gkey, 'reserved_at', tostring(now)) end
 redis.call('EXPIRE', gkey, ttl)
 if sbudget > 0 then
   redis.call('HINCRBYFLOAT', skey, 'reserved', cost)
+  if now > 0 then redis.call('HSET', skey, 'reserved_at', tostring(now)) end
   redis.call('EXPIRE', skey, ttl)
 end
 return {0, gc, gr + cost, 'ok'}
@@ -384,6 +398,8 @@ class BudgetManager:
             str(float(self.daily_budget_usd)),
             str(float(sbudget)),
             _KEY_TTL_SECONDS,
+            str(time.time()),
+            _RESERVE_STALE_SECONDS,
         )
         flag = int(result[0])
         if flag == 1:

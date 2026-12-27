@@ -147,6 +147,21 @@ class SocialConversationService:
                 return conv
 
         conv = SocialConversation.new(char_a, char_b, scene, topic)
+        # 原子抢占 pair 键（SET ... NX），防止同 Tick 双角色并发互聊各自创建孤立会话
+        ttl = _conv_ttl()
+        try:
+            claimed = await redis.set(pkey, conv.id, ex=ttl, nx=True)
+        except TypeError:
+            claimed = True
+        if not claimed:
+            winner_id = await redis.get(pkey)
+            if winner_id:
+                winner_str = winner_id.decode("utf-8") if isinstance(winner_id, (bytes, bytearray)) else str(winner_id)
+                winner = await self.get(winner_str)
+                if winner is not None and winner.status != "ended":
+                    winner.status = "active"
+                    await self._save(winner)
+                    return winner
         await self._save(conv)
         return conv
 

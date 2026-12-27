@@ -209,12 +209,20 @@ async def run_reconciliation(redis: Redis, session_factory: SessionFactory) -> d
     by_id = {character.id: (character, pg_state) for character, pg_state in rows}
 
     prioritized: list[str] = []
-    while True:
-        cid_raw = await redis.spop(_PRIORITIZE_KEY)
-        if cid_raw is None:
-            break
-        cid_str = cid_raw.decode("utf-8") if isinstance(cid_raw, bytes | bytearray) else str(cid_raw)
-        prioritized.append(cid_str)
+    try:
+        popped = await redis.spop(_PRIORITIZE_KEY, 100)
+        if isinstance(popped, list | tuple | set):
+            for cid_raw in popped:
+                prioritized.append(cid_raw.decode("utf-8") if isinstance(cid_raw, bytes | bytearray) else str(cid_raw))
+        elif popped is not None:
+            prioritized.append(popped.decode("utf-8") if isinstance(popped, bytes | bytearray) else str(popped))
+    except TypeError:
+        for _ in range(100):
+            cid_raw = await redis.spop(_PRIORITIZE_KEY)
+            if cid_raw is None:
+                break
+            prioritized.append(cid_raw.decode("utf-8") if isinstance(cid_raw, bytes | bytearray) else str(cid_raw))
+    prioritized_ids: set[Any] = set()
 
     ordered: list[tuple[Character, CharacterState]] = []
     seen: set[Any] = set()
@@ -229,6 +237,7 @@ async def run_reconciliation(redis: Redis, session_factory: SessionFactory) -> d
         if pair is not None and cid not in seen:
             ordered.append(pair)
             seen.add(cid)
+            prioritized_ids.add(cid)
     for character, pg_state in rows:
         if character.id not in seen:
             ordered.append((character, pg_state))
@@ -271,6 +280,8 @@ async def run_reconciliation(redis: Redis, session_factory: SessionFactory) -> d
         repair_token = await try_acquire_lock(redis, tick_lock_key, SHORT_CRITICAL_SECTION_TTL)
         if repair_token is None:
             logger.info("reconcile_repair_skipped_tick_active", character_id=str(character.id))
+            if character.id in prioritized_ids:
+                await request_character_repair(redis, character.id)
             continue
         try:
             async with session_factory() as verify_session:
@@ -305,6 +316,8 @@ async def run_reconciliation(redis: Redis, session_factory: SessionFactory) -> d
                 )
             if not written:
                 logger.warning("reconcile_repair_fenced_rejected", character_id=str(character.id))
+                if character.id in prioritized_ids:
+                    await request_character_repair(redis, character.id)
                 continue
         finally:
             try:

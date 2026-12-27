@@ -1,17 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useState, useRef, useEffect } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { motion } from "framer-motion";
-import {
-  ArrowLeft,
-  Send,
-  RotateCw,
-  MessageCircle,
-  Users,
-  Volume2,
-  Square,
-  Loader2,
-} from "lucide-react";
+import { ArrowLeft, RotateCw, MessageCircle, Users } from "lucide-react";
 import {
   GlassCard,
   LoadingSpinner,
@@ -19,23 +8,11 @@ import {
   ProgressBar,
   StatCard,
   EmptyState,
-  AnimeButton,
-  AnimeInput,
 } from "@/components/ui";
 import { CharacterAvatar } from "@/components/CharacterAvatar";
 import { CharacterArchiveTabs } from "@/components/character/CharacterArchiveTabs";
 import { MOOD_EMOJI } from "@/components/map/mapConstants";
-import {
-  useCharacter,
-  useMessages,
-  useSendMessage,
-  useNearbyCharacters,
-  useVoiceStatus,
-  queryKeys,
-} from "@/lib/queries";
-import { useChatSocket } from "@/hooks/useChatSocket";
-import { useSpeechPlayer } from "@/hooks/useSpeechPlayer";
-import type { Message } from "@/lib/api";
+import { useCharacter, useMessages, useNearbyCharacters } from "@/lib/queries";
 import {
   describeMood,
   describePhoneBattery,
@@ -45,8 +22,6 @@ import {
   describeSocialEnergy,
   describeStamina,
 } from "@/lib/companionStatus";
-import { useAuthStore } from "@/stores/auth";
-import { toast } from "@/stores/toast";
 import { useEffectiveViewMode } from "@/stores/viewMode";
 
 export const Route = createFileRoute("/characters/$characterId")({
@@ -73,131 +48,14 @@ function cleanCQCodes(text: string): string {
 
 function CharacterDetailPage() {
   const { characterId } = Route.useParams();
-  const currentUserId = useAuthStore((s) => s.userId);
   const viewMode = useEffectiveViewMode();
   const isDirectorView = viewMode === "director";
   const { data: character, isLoading, error } = useCharacter(characterId);
-  // 消息窗口大小本地递增实现「加载更多」；key 契约不含 limit（禁止增删元素），
-  // 扩窗后靠 invalidate 同 key 重取更大窗口
-  const [messageLimit, setMessageLimit] = useState(20);
-  const { data: messagesData, isFetching: messagesFetching } = useMessages(
-    characterId,
-    messageLimit,
-  );
+  // 档案页仅做只读「最近对话预览」，不再建立第二条 /ws/chat 连接（消除双页互踢与能力分裂）
+  const { data: messagesData } = useMessages(characterId, 5);
   const { data: nearbyData } = useNearbyCharacters(characterId);
-  const { data: voiceStatus } = useVoiceStatus();
-  const sendMessage = useSendMessage();
-  const speech = useSpeechPlayer(characterId, (msg) => toast.error(msg));
-  const [input, setInput] = useState("");
-  const [optimisticMessages, setOptimisticMessages] = useState<Message[]>([]);
-  const [wsPending, setWsPending] = useState(false);
-  const [safetyNotice, setSafetyNotice] = useState<string | null>(null);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  const handleReplyMeta = (
-    content: string,
-    messageId: string | null | undefined,
-    error: string | null | undefined,
-  ) => {
-    if (
-      error === "crisis_safety_routed" ||
-      error === "prompt_injection_blocked" ||
-      (!messageId && content)
-    ) {
-      setSafetyNotice(content);
-    }
-  };
-
-  // WS 实时通道优先，收到回复或错误时再清理乐观消息（避免 500ms 定时清理造成消息闪失）
-  const chat = useChatSocket(characterId, {
-    onError: (msg) => toast.error(msg || "消息发送失败"),
-    onReply: (frame) => handleReplyMeta(frame.content, frame.message_id, frame.error),
-    onSettled: () => {
-      setWsPending(false);
-      setOptimisticMessages([]);
-    },
-  });
-  const queryClient = useQueryClient();
-
-  const messageTimestampMs = (m: Message & { timestamp?: string | null }) => {
-    const raw = m.created_at || m.timestamp;
-    if (!raw) return 0;
-    const ms = new Date(raw).getTime();
-    return Number.isNaN(ms) ? 0 : ms;
-  };
-
-  // 合并服务端消息和乐观更新的消息，按时间正序排序
-  const allMessages = [...(messagesData?.data ?? []), ...optimisticMessages].sort(
-    (a, b) => messageTimestampMs(a) - messageTimestampMs(b),
-  );
-
-  // 依赖最后一条消息 id 或流式文本变化：加载更多历史不会误拉到底部
-  const lastMessageId = allMessages[allMessages.length - 1]?.id;
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [lastMessageId, chat.streamingContent]);
-
-  // 切换角色参数时清空旧角色临时聊天态，避免跨角色跳转（如点击同场景邻里）串台
-  useEffect(() => {
-    setInput("");
-    setOptimisticMessages([]);
-    setWsPending(false);
-    setSafetyNotice(null);
-    setMessageLimit(20);
-  }, [characterId]);
-
-  useEffect(() => {
-    if (messageLimit > 20) {
-      queryClient.invalidateQueries({ queryKey: queryKeys.messages(characterId) });
-    }
-  }, [messageLimit, characterId, queryClient]);
-
-  const hasMoreMessages = (messagesData?.data.length ?? 0) >= messageLimit;
-  const loadMoreMessages = () => {
-    setMessageLimit((n) => n + 20);
-  };
-
-  const handleSend = () => {
-    if (!input.trim()) return;
-    const content = input.trim();
-
-    // 乐观更新：立即显示用户消息
-    const optimisticMsg: Message = {
-      id: `temp-${Date.now()}`,
-      conversation_id: "",
-      sender: "user",
-      content,
-      created_at: new Date().toISOString(),
-    };
-    setOptimisticMessages((prev) => [...prev, optimisticMsg]);
-
-    if (chat.status === "open" && chat.send(content)) {
-      setWsPending(true);
-    } else {
-      sendMessage.mutate(
-        { characterId, userId: currentUserId ?? "web_user", content },
-        {
-          onSuccess: (res) => {
-            handleReplyMeta(res.data.content, res.data.message_id, res.data.error);
-            setOptimisticMessages((prev) => prev.filter((m) => m.id !== optimisticMsg.id));
-          },
-          onError: () => {
-            setOptimisticMessages((prev) => prev.filter((m) => m.id !== optimisticMsg.id));
-            setInput((cur) => (cur.trim() ? cur : content));
-            toast.error("消息发送失败，已为你保留草稿");
-          },
-        },
-      );
-    }
-    setInput("");
-  };
-
-  const handleCancelGeneration = () => {
-    if (chat.cancel()) {
-      setWsPending(false);
-      setOptimisticMessages([]);
-    }
-  };
+  const recentMessages = (messagesData?.data ?? []).slice(-3);
 
   if (isLoading) return <LoadingSpinner />;
   if (error) return <ErrorDisplay error={error} />;
@@ -460,130 +318,52 @@ function CharacterDetailPage() {
 
       <motion.div variants={item}>
         <GlassCard>
-          <h3 className="font-semibold text-sakura-600 mb-4 flex items-center gap-2 text-lg flex-wrap">
-            <MessageCircle className="w-5 h-5" /> 快捷对话
+          <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
+            <h3 className="font-semibold text-sakura-600 flex items-center gap-2 text-lg">
+              <MessageCircle className="w-5 h-5" /> 最近对话
+            </h3>
             <Link
               to="/chat/$characterId"
               params={{ characterId }}
-              className="text-xs font-medium text-sakura-500 hover:underline ml-1"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-sakura-400 to-sakura-500 text-white text-xs font-semibold shadow-sm hover:shadow-md transition-all"
             >
-              前往完整沉浸对话页（记忆抽屉 / 破冰话题 / 语音）→
+              <MessageCircle className="w-3.5 h-3.5" />
+              继续沉浸对话（记忆抽屉 / 破冰 / 语音）→
             </Link>
-            {/* 连接状态可见化——open=WS 实时，其余为 REST 兜底 */}
-            <span
-              className={`text-xs px-2 py-0.5 rounded-full ml-auto ${
-                chat.status === "open"
-                  ? "bg-emerald-100/70 text-emerald-600"
-                  : "bg-amber-100/70 text-amber-600"
-              }`}
-            >
-              {chat.status === "open" ? "实时连接" : "轮询模式"}
-            </span>
-          </h3>
-          {hasMoreMessages && (
-            <div className="flex justify-center mb-3">
-              <AnimeButton
-                variant="secondary"
-                disabled={messagesFetching}
-                onClick={loadMoreMessages}
-                className="text-sm px-4 py-1.5"
-              >
-                {messagesFetching ? "加载中..." : "加载更多"}
-              </AnimeButton>
-            </div>
-          )}
-          {safetyNotice && (
-            <div className="mb-3 px-4 py-3 rounded-2xl bg-amber-50/95 border border-amber-300 text-xs text-amber-900 leading-relaxed whitespace-pre-line flex items-start justify-between gap-2">
-              <span>{safetyNotice}</span>
-              <button
-                type="button"
-                onClick={() => setSafetyNotice(null)}
-                className="text-amber-700 hover:underline shrink-0"
-              >
-                关闭
-              </button>
-            </div>
-          )}
-          <div className="space-y-2 mb-4 max-h-96 overflow-y-auto pr-2">
-            {allMessages.length === 0 && (
-              <EmptyState icon="💌" title="暂无消息" subtitle="发送第一条消息开始对话吧" />
-            )}
-            {allMessages.map((msg) => {
-              const displayContent = cleanCQCodes(msg.content);
-              if (!displayContent) return null;
-              return (
-                <motion.div
-                  key={msg.id}
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className={`p-3 rounded-2xl text-sm ${
-                    msg.sender === "user"
-                      ? "bg-gradient-to-r from-sakura-100 to-sakura-200/50 text-sakura-700 ml-8 rounded-tr-sm"
-                      : msg.sender === "character"
-                        ? "bg-gradient-to-r from-sky-soft-100 to-sky-soft-200/50 text-sky-soft-600 mr-8 rounded-tl-sm"
-                        : "bg-white/50 text-twilight-500"
-                  }`}
-                >
-                  {msg.share_type && (
-                    <span className="inline-block mr-1.5 px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-gradient-to-r from-sakura-400 to-twilight-400 text-white align-middle">
-                      分享
-                    </span>
-                  )}
-                  <span>{displayContent}</span>
-                  {voiceStatus?.enabled && msg.sender === "character" && (
-                    <button
-                      type="button"
-                      onClick={() => speech.toggleSpeak(msg.id, displayContent)}
-                      title={speech.playingId === msg.id ? "停止朗读" : "朗读回复"}
-                      className="inline-flex items-center gap-0.5 ml-2 align-middle text-[11px] text-sky-soft-600/80 hover:text-sakura-500 transition-colors"
-                    >
-                      {speech.loadingId === msg.id ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : speech.playingId === msg.id ? (
-                        <Square className="w-3 h-3 text-sakura-500" />
-                      ) : (
-                        <Volume2 className="w-3 h-3" />
-                      )}
-                    </button>
-                  )}
-                </motion.div>
-              );
-            })}
-            {chat.streamingContent !== null && (
-              <div className="p-3 rounded-2xl text-sm bg-gradient-to-r from-sky-soft-100 to-sky-soft-200/60 text-sky-soft-700 mr-8 rounded-tl-sm border border-sky-soft-200/60">
-                {chat.streamingContent || <span className="text-twilight-300">正在输入……</span>}
-                <span className="inline-block w-1.5 h-3.5 ml-0.5 align-middle bg-sakura-400 animate-pulse rounded-sm" />
-              </div>
-            )}
-            <div ref={messagesEndRef} />
           </div>
-          <div className="flex gap-2">
-            <AnimeInput
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && handleSend()}
-              placeholder="输入消息..."
-              className="flex-1 text-sm"
+          {recentMessages.length === 0 ? (
+            <EmptyState
+              icon="💌"
+              title={`还没有和 ${character.name} 聊过天`}
+              subtitle="前往沉浸对话页，使用动态破冰话题开启你们的第一段专属记忆吧"
             />
-            {wsPending || chat.streamingContent !== null ? (
-              <AnimeButton
-                onClick={handleCancelGeneration}
-                variant="danger"
-                className="px-3.5 text-xs shrink-0 flex items-center gap-1"
-              >
-                <Square className="w-3.5 h-3.5 fill-current" />
-                停止生成
-              </AnimeButton>
-            ) : (
-              <AnimeButton
-                onClick={handleSend}
-                disabled={wsPending || sendMessage.isPending || !input.trim()}
-                className="px-4"
-              >
-                <Send className="w-4 h-4" />
-              </AnimeButton>
-            )}
-          </div>
+          ) : (
+            <div className="space-y-2">
+              {recentMessages.map((msg) => {
+                const displayContent = cleanCQCodes(msg.content);
+                if (!displayContent) return null;
+                return (
+                  <div
+                    key={msg.id}
+                    className={`p-3 rounded-2xl text-sm ${
+                      msg.sender === "user"
+                        ? "bg-gradient-to-r from-sakura-100 to-sakura-200/50 text-sakura-700 ml-8 rounded-tr-sm"
+                        : msg.sender === "character"
+                          ? "bg-gradient-to-r from-sky-soft-100 to-sky-soft-200/50 text-sky-soft-600 mr-8 rounded-tl-sm"
+                          : "bg-white/50 text-twilight-500"
+                    }`}
+                  >
+                    {msg.share_type && (
+                      <span className="inline-block mr-1.5 px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-gradient-to-r from-sakura-400 to-twilight-400 text-white align-middle">
+                        分享
+                      </span>
+                    )}
+                    <span className="line-clamp-2">{displayContent}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </GlassCard>
       </motion.div>
 

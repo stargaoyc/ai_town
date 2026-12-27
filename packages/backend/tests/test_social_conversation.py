@@ -28,9 +28,12 @@ class FakeRedis:
     async def get(self, key: str) -> str | None:
         return self.strings.get(key)
 
-    async def set(self, key: str, value: str, ex: int | None = None) -> None:
+    async def set(self, key: str, value: str, ex: int | None = None, nx: bool = False) -> bool:
         del ex
+        if nx and key in self.strings:
+            return False
         self.strings[key] = value
+        return True
 
     async def delete(self, key: str) -> None:
         self.strings.pop(key, None)
@@ -165,3 +168,66 @@ class TestTermination:
         pending = await svc.pending_for("char-b")
         assert len(pending) == 1
         assert pipe_calls == pipe_before + 1
+
+    async def test_create_or_get_nx_race_converges_to_existing_conversation(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _NxRaceRedis(FakeRedis):
+            def __init__(self) -> None:
+                super().__init__()
+                self.nx_failed_once = False
+
+            async def set(self, key: str, value: str, ex: int | None = None, nx: bool = False) -> bool:
+                del ex
+                if nx and not self.nx_failed_once:
+                    self.nx_failed_once = True
+                    # 模拟另一并发协程抢先写入同一对角色的活跃会话
+                    winner_id = "winner-conv-01"
+                    self.strings[key] = winner_id
+                    self.hashes[f"social:conv:{winner_id}"] = {
+                        "id": winner_id,
+                        "char_a": "char-b",
+                        "char_b": "char-a",
+                        "scene": "cafe",
+                        "status": "pending",
+                        "topic": "咖啡",
+                        "turn_count": "0",
+                        "last_turn_at": "9999999999",
+                        "last_speaker": "",
+                        "ended_reason": "",
+                        "transcript": "[]",
+                    }
+                    return False
+                self.strings[key] = value
+                return True
+
+        fake = _NxRaceRedis()
+        svc = _make_service(monkeypatch, fake)
+        conv = await svc.create_or_get("char-a", "char-b", "cafe")
+        assert conv.id == "winner-conv-01"
+        assert conv.status == "active"
+
+    async def test_create_or_get_atomic_nx_reuses_winner_on_concurrent_race(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake = FakeRedis()
+        svc = _make_service(monkeypatch, fake)
+
+        # 预置并发胜出方已经创建的活跃会话，但模拟调用方首查 get(pkey) 时尚未可见
+        winner = await svc.create_or_get("char-a", "char-b", "cafe", topic="抹茶")
+        first_get = True
+        orig_get = fake.get
+
+        async def _racy_get(key: str) -> str | None:
+            nonlocal first_get
+            if first_get:
+                first_get = False
+                return None
+            return await orig_get(key)
+
+        monkeypatch.setattr(fake, "get", _racy_get)
+
+        # 败者调用 SET ... NX 失败后必须回读并复用胜出方会话，而非覆写新建孤立会话
+        reused = await svc.create_or_get("char-b", "char-a", "cafe", topic="咖啡")
+        assert reused.id == winner.id
+        assert reused.status == "active"

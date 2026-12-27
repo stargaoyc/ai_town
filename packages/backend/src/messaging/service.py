@@ -106,6 +106,73 @@ from src.security.prompt_guard import PromptGuard
 if TYPE_CHECKING:
     from redis.asyncio import Redis
 
+# 回忆线索停用二元组：过滤中文高频虚词/寒暄片段，避免“今天/觉得/喜欢”等触发伪回忆芯片
+_MEMORY_CUE_STOP_BIGRAMS: frozenset[str] = frozenset(
+    {
+        "今天",
+        "昨天",
+        "明天",
+        "最近",
+        "现在",
+        "觉得",
+        "喜欢",
+        "时候",
+        "一下",
+        "一个",
+        "我们",
+        "你们",
+        "他们",
+        "可以",
+        "但是",
+        "因为",
+        "所以",
+        "如果",
+        "已经",
+        "没有",
+        "什么",
+        "怎么",
+        "这个",
+        "那个",
+        "这里",
+        "那里",
+        "用户",
+        "比较",
+        "非常",
+        "有点",
+        "经常",
+        "一般",
+        "好像",
+        "就是",
+        "还是",
+        "然后",
+        "虽然",
+        "不是",
+        "都是",
+        "自己",
+        "一起",
+        "时间",
+        "事情",
+        "一直",
+        "很多",
+        "应该",
+        "需要",
+        "知道",
+        "看到",
+        "听到",
+        "希望",
+        "感觉",
+    }
+)
+_MEMORY_CUE_NON_WORD_RE = re.compile(r"[^\w\u4e00-\u9fff]")
+
+
+def _meaningful_bigrams(text: str) -> set[str]:
+    compact = _MEMORY_CUE_NON_WORD_RE.sub("", text.strip().lower())
+    if len(compact) < 2:
+        return set()
+    return {gram for i in range(len(compact) - 1) if (gram := compact[i : i + 2]) not in _MEMORY_CUE_STOP_BIGRAMS}
+
+
 logger = get_logger(__name__)
 
 # Prompt 与危机防护实例（均无状态，进程内复用避免重复构造）
@@ -355,8 +422,7 @@ class MessageService(ChatContextMixin):
 
             MESSAGE_PROCESSED_TOTAL.labels(platform=platform, status="success").inc()
             support_text = CrisisGuard.support_reply()
-            if on_delta is not None:
-                await on_delta(support_text)
+            # 不经 on_delta 推入虚拟角色气泡，直接交由最终 reply 帧渲染为独立权威求助卡片，避免流式闪现割裂
             logger.warning(
                 "crisis_safety_routed",
                 character_id=str(character_id),
@@ -378,8 +444,8 @@ class MessageService(ChatContextMixin):
 
             await reset_share_ignored(self.redis, user_id, str(character_id))
 
-        # 消毒用户输入（移除危险内容 + 控制字符 + 长度截断）
-        content = _prompt_guard.sanitize_user_input(content)
+        # 落库仅做控制/零宽字符清理与长度截断；HTML 转义与引号隔离留到 Prompt 组装期单次执行，防展示污染与二次转义
+        content = _prompt_guard.clean_for_storage(content)
 
         # 1. 获取/创建会话
         conversation = await self.conversation_repo.get_or_create(
@@ -566,11 +632,12 @@ class MessageService(ChatContextMixin):
 
     @staticmethod
     def _extract_memory_cues(context: dict[str, Any], reply_text: str, *, max_cues: int = 2) -> list[str]:
-        """从本轮对话上下文提炼极轻量「回忆线索」（仅保留与回复有语义/关键词交集的高价值记忆）。"""
+        """从本轮对话上下文提炼极轻量「回忆线索」（过滤停用词，要求至少命中 2 个实词二元组防误报）。"""
         if not context or not reply_text:
             return []
-        reply_clean = reply_text.strip().lower()
-        reply_grams = {reply_clean[i : i + 2] for i in range(len(reply_clean) - 1)} if len(reply_clean) > 1 else set()
+        reply_grams = _meaningful_bigrams(reply_text)
+        if len(reply_grams) < 2:
+            return []
         candidates: list[tuple[float, str]] = []
 
         def _collect_lines(raw_text: Any, prefix: str) -> None:
@@ -584,10 +651,12 @@ class MessageService(ChatContextMixin):
                     continue
                 # 剔除待确认后缀与隔离 XML 标签，保留自然语言主体
                 cleaned = _MEMORY_CUE_TAG_RE.sub("", cleaned).replace("（近期情绪推测，待确认）", "").strip()
-                lower = cleaned.lower()
-                grams = {lower[i : i + 2] for i in range(len(lower) - 1)} if len(lower) > 1 else set()
-                overlap = len(grams & reply_grams) / max(len(grams), 1) if grams and reply_grams else 0.0
-                if overlap >= 0.08:
+                grams = _meaningful_bigrams(cleaned)
+                if len(grams) < 2:
+                    continue
+                shared = grams & reply_grams
+                overlap = len(shared) / len(grams)
+                if len(shared) >= 2 and overlap >= 0.14:
                     candidates.append((overlap, f"{prefix}{cleaned[:42]}"))
 
         _collect_lines(context.get("person_memory"), "记得关于你：")

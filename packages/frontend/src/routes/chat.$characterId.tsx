@@ -239,12 +239,17 @@ function ChatPage() {
           />
         )}
         <div className="flex-1 min-w-0">
-          <h1 className="text-lg font-semibold text-twilight-600 truncate">
-            {character ? `与 ${character.name} 对话` : "与角色对话"}
-          </h1>
+          <div className="flex items-center gap-2 min-w-0">
+            <h1 className="text-lg font-semibold text-twilight-600 truncate">
+              {character ? `与 ${character.name} 对话` : "与角色对话"}
+            </h1>
+            <span className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] bg-white/60 text-twilight-400 border border-white/60 shrink-0">
+              虚拟 AI 居民
+            </span>
+          </div>
           <p className="text-xs text-twilight-400">
             {wsStatus === "open"
-              ? "实时连接"
+              ? "实时连接 · AI 虚拟陪伴（非真实人类）"
               : wsStatus === "connecting"
                 ? "连接中（支持 HTTP 发送）"
                 : "离线（将通过 HTTP 发送）"}

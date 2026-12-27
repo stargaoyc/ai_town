@@ -172,6 +172,10 @@ function LoginPage() {
               </code>
             </div>
           )}
+
+          <p className="mt-5 text-center text-[11px] text-twilight-300 leading-relaxed">
+            小镇中的所有居民均为虚拟 AI 智能体（非真实人类），对话内容仅供参考与陪伴体验。
+          </p>
         </div>
       </motion.div>
     </div>

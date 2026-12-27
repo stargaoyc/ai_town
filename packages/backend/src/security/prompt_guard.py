@@ -121,6 +121,19 @@ class PromptGuard:
 
         return True, None
 
+    def clean_for_storage(self, text: str) -> str:
+        """面向持久化存储的最小清洗：仅移除控制/零宽字符并限制长度。
+
+        保留原始标点与 `< > &` 字符，避免 React/前端展示出现 `&amp;` / `＂` 污染，
+        也避免下游 `wrap_user_message()` 再次调用 `sanitize_user_input()` 造成二次转义。
+        """
+        if not text:
+            return ""
+        cleaned = _CONTROL_CHARS_RE.sub("", text)
+        if len(cleaned) > self.max_length:
+            cleaned = cleaned[: self.max_length]
+        return cleaned
+
     def sanitize_user_input(self, text: str) -> str:
         """消毒用户输入
 

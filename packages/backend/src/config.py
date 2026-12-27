@@ -101,6 +101,8 @@ class Settings(BaseSettings):
     # 一键访客试玩开关（仅限非 production 的演示/评估环境；生产环境强制忽略并拒绝）
     demo_guest_login_enabled: bool = False
     demo_guest_username: str = "guest_visitor"
+    # 默认每次访客登录签发隔离会话 ID（guest_visitor_<hex>），防多人试玩共享私聊记录与 WS 互踢
+    demo_guest_shared_account: bool = False
     # Alertmanager webhook 回流鉴权 token：未配置时告警端点返回 403，
     # 与 alertmanager.yml 的 bearer_token 占位符替换值保持一致
     alert_webhook_token: str = ""

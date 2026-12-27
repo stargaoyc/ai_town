@@ -284,6 +284,11 @@ TOWN_IDLE_MODE = Gauge(
     "ai_town_town_idle_mode",
     "小镇是否处于空闲自动降频模式（1=Eco 降频, 0=正常运行）",
 )
+CRISIS_REFERRALS_TOTAL = Counter(
+    "ai_town_crisis_referrals_total",
+    "心理危机安全闸门触发与权威求助转介次数（脱敏聚合，不含用户标识）",
+    ["rule"],
+)
 
 
 class PrometheusMiddleware:

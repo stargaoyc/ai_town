@@ -63,6 +63,12 @@ class CrisisGuard:
         cleaned = " ".join(text.split())
         for rule_name, pattern in _CRISIS_PATTERNS:
             if pattern.search(cleaned):
+                try:
+                    from src.observability.metrics import CRISIS_REFERRALS_TOTAL
+
+                    CRISIS_REFERRALS_TOTAL.labels(rule=rule_name).inc()
+                except Exception:
+                    pass
                 logger.warning(
                     "crisis_safety_triggered",
                     rule=rule_name,
