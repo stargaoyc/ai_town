@@ -23,6 +23,18 @@ logger = get_logger(__name__)
 SOURCE_FAILURE_COOLDOWN_SECONDS = 5 * 60
 
 
+class NonRetryableSourceError(RuntimeError):
+    """流式输出已向调用方吐出部分内容后的中途异常：记源失败并立即上抛，禁止切备源拼接半截回复。"""
+
+    def __init__(self, cause: Exception) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
+
+
+class OutputFormatError(RuntimeError):
+    """上游返回 HTTP 200 但输出不满足 JSON/Schema 契约：不将健康源打入 5 分钟冷却，交由调用方重试。"""
+
+
 @dataclass(frozen=True)
 class ModelSource:
     """单个 OpenAI 兼容模型源配置。"""
@@ -165,6 +177,12 @@ async def invoke_with_fallback[T](
         src = pool.source(index)
         try:
             result = await (run(client, src) if pass_source else run(client))
+        except OutputFormatError:
+            # 协议与连通性均健康，仅单次生成格式偏差：不拉黑源，立即交外层重试
+            raise
+        except NonRetryableSourceError as non_retryable:
+            pool.mark_failure(index)
+            raise non_retryable.cause from non_retryable
         except Exception as exc:  # noqa: BLE001
             last_error = exc
             pool.mark_failure(index)

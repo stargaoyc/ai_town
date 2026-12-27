@@ -35,11 +35,11 @@ export function useWorld() {
 export function useActions() {
   return useQuery({ queryKey: queryKeys.actions, queryFn: api.getActions });
 }
-export function useMemories(characterId: string, limit = 20) {
+export function useMemories(characterId: string, limit = 20, enabled = true) {
   return useQuery({
     queryKey: queryKeys.memories(characterId),
     queryFn: () => api.getMemories(characterId, limit),
-    enabled: !!characterId,
+    enabled: !!characterId && enabled,
   });
 }
 export function useMessages(characterId: string, limit = 20) {
@@ -119,19 +119,19 @@ export function useSendMessage() {
 
 // ===== 扩展查询钩子 =====
 
-export function useReflections(characterId: string) {
+export function useReflections(characterId: string, enabled = true) {
   return useQuery({
     queryKey: queryKeys.reflections(characterId),
     queryFn: () => api.getReflections(characterId),
-    enabled: !!characterId,
+    enabled: !!characterId && enabled,
   });
 }
 
-export function usePlans(characterId: string) {
+export function usePlans(characterId: string, enabled = true) {
   return useQuery({
     queryKey: queryKeys.plans(characterId),
     queryFn: () => api.getPlans(characterId),
-    enabled: !!characterId,
+    enabled: !!characterId && enabled,
   });
 }
 
@@ -143,11 +143,11 @@ export function useCharacterActions(characterId: string, limit = 50) {
   });
 }
 
-export function useRelations(characterId: string) {
+export function useRelations(characterId: string, enabled = true) {
   return useQuery({
     queryKey: queryKeys.relations(characterId),
     queryFn: () => api.getRelations(characterId),
-    enabled: !!characterId,
+    enabled: !!characterId && enabled,
   });
 }
 
@@ -161,31 +161,35 @@ export function useNearbyCharacters(characterId: string) {
   });
 }
 
-export function useStateHistory(characterId: string, limit = 50) {
+export function useStateHistory(characterId: string, limit = 50, enabled = true) {
   return useQuery({
     queryKey: queryKeys.stateHistory(characterId, limit),
     queryFn: () => api.getCharacterStateHistory(characterId, limit),
-    enabled: !!characterId,
+    enabled: !!characterId && enabled,
   });
 }
 
 // ===== 日记系统 =====
 
-export function useDiaries(characterId: string, params?: { period?: string; limit?: number }) {
+export function useDiaries(
+  characterId: string,
+  params?: { period?: string; limit?: number },
+  enabled = true,
+) {
   return useQuery({
     queryKey: queryKeys.diaries(characterId, params),
     queryFn: () => api.getDiaries(characterId, params),
-    enabled: !!characterId,
+    enabled: !!characterId && enabled,
   });
 }
 
 // ===== 角色对用户的记忆 =====
 
-export function usePersonMemory(characterId: string, userId: string) {
+export function usePersonMemory(characterId: string, userId: string, enabled = true) {
   return useQuery({
     queryKey: queryKeys.personMemory(characterId, userId),
     queryFn: () => api.getPersonMemory(characterId, userId),
-    enabled: !!characterId && !!userId,
+    enabled: !!characterId && !!userId && enabled,
   });
 }
 

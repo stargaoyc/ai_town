@@ -11,6 +11,8 @@ from src.llm.fallback import (
     SOURCE_FAILURE_COOLDOWN_SECONDS,
     ModelSource,
     ModelSourcePool,
+    NonRetryableSourceError,
+    OutputFormatError,
     invoke_with_fallback,
 )
 
@@ -110,3 +112,71 @@ class TestInvokeWithFallback:
             await invoke_with_fallback(pool, run)
         assert exc_info.value is errors[-1]
         await pool.close()
+
+    async def test_output_format_error_does_not_cooldown_healthy_primary(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        pool = _make_pool('[{"api_key":"k2","base_url":"https://b.example/v1"}]', monkeypatch)
+        calls = 0
+
+        async def run(_client: Any) -> str:
+            nonlocal calls
+            calls += 1
+            raise OutputFormatError("structured_output_parse_failed: bad json")
+
+        with pytest.raises(OutputFormatError):
+            await invoke_with_fallback(pool, run)
+        # 仅格式偏差不拉黑健康主源，也不盲目切换备源
+        assert calls == 1
+        assert pool.ordered_candidates() == [0, 1]
+        assert not pool._states[0].cooling
+        await pool.close()
+
+    async def test_non_retryable_partial_stream_error_aborts_without_splicing_backup(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        pool = _make_pool('[{"api_key":"k2","base_url":"https://b.example/v1"}]', monkeypatch)
+        calls = 0
+
+        async def run(_client: Any) -> str:
+            nonlocal calls
+            calls += 1
+            raise NonRetryableSourceError(TimeoutError("mid-stream disconnect"))
+
+        with pytest.raises(TimeoutError, match="mid-stream disconnect"):
+            await invoke_with_fallback(pool, run)
+        # 已吐出半截流后严禁切备源拼接，但仍将故障源打入冷却
+        assert calls == 1
+        assert pool._states[0].cooling
+        await pool.close()
+
+    async def test_cancelled_error_releases_budget_without_tripping_circuit_breaker(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.llm.client as client_mod
+        from src.llm.client import LLMClient
+        from src.llm.pricing import _cost_reserved
+
+        breaker_failures = 0
+        released: list[float] = []
+
+        class _FakeBreaker:
+            async def record_failure(self) -> None:
+                nonlocal breaker_failures
+                breaker_failures += 1
+
+        class _FakeBudget:
+            async def release(self, amount: float, **_kwargs: Any) -> None:
+                released.append(amount)
+
+        monkeypatch.setattr(client_mod, "get_circuit_breaker", lambda _cap: _FakeBreaker())
+        monkeypatch.setattr(client_mod, "get_budget_manager", lambda: _FakeBudget())
+
+        llm = LLMClient()
+        tok = _cost_reserved.set((0.05, "2026-12-27"))
+        try:
+            await llm._record_cost_control_failure(capability="chat", count_breaker=False)
+        finally:
+            _cost_reserved.reset(tok)
+        await llm.close()
+
+        assert breaker_failures == 0
+        assert released == [0.05]

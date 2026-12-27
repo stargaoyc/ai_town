@@ -588,9 +588,15 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin, ActionExecut
         return impact["move_multiplier"] if impact else 1.0
 
     @staticmethod
-    def _build_memory_content(character_name: str, state: dict[str, Any], decision: DecisionResult) -> str:
+    def _build_memory_content(
+        character_name: str,
+        state: dict[str, Any],
+        decision: DecisionResult,
+        *,
+        discrepancies: list[dict[str, Any]] | None = None,
+    ) -> str:
         """委托 memory_pipeline.build_memory_content 生成差异化叙事记忆正文。"""
-        return build_memory_content(character_name, state, decision)
+        return build_memory_content(character_name, state, decision, discrepancies=discrepancies)
 
     @staticmethod
     def _should_persist_memory(decision: DecisionResult, context: dict[str, Any], importance: int) -> bool:
@@ -602,8 +608,9 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin, ActionExecut
         """记忆沉淀：计算重要度 -> 显著性门禁 -> 写入 MemoryEpisode -> 触发反思检查。"""
         character = context["character"]
         state = context.get("post_state") or context["state"]
+        discrepancies = context.get("action_discrepancies") or None
 
-        importance = compute_action_importance(decision)
+        importance = compute_action_importance(decision, discrepancies=discrepancies)
 
         if not self._should_persist_memory(decision, context, importance):
             MEMORY_WRITE_GATED_TOTAL.labels(action_id=decision.action).inc()
@@ -615,7 +622,7 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin, ActionExecut
             )
             return
 
-        memory_content = self._build_memory_content(character.name, state, decision)
+        memory_content = self._build_memory_content(character.name, state, decision, discrepancies=discrepancies)
         nearby = context.get("nearby_characters") or []
         related_ids = [UUID(n["id"]) for n in nearby if n.get("id")]
 

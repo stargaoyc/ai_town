@@ -161,12 +161,29 @@ class ReactMixin:
                     }
                 )
         else:
+            error_text = str(result.get("error") or "执行失败")
             logger.warning(
                 "tool_call_failed",
                 character_id=str(character_id),
                 tool_name=tool_name,
-                error=result.get("error"),
+                error=error_text,
             )
+            # PIANO Action Awareness：捕捉工具扑空/受阻（如限量售罄、余额不足、送礼被拒）反馈至情绪与记忆
+            from src.config import settings as _cfg
+
+            if _cfg.action_awareness_enabled and not lost.is_set():
+                is_scarcity_miss = any(k in error_text for k in ("售罄", "库存不足", "不足"))
+                context.setdefault("action_discrepancies", []).append(
+                    {
+                        "kind": "tool_failed",
+                        "intended_action": f"tool:{tool_name}",
+                        "detail": f"尝试调用 {tool_name} 失败（{error_text[:60]}）",
+                        "severity": 0.55 if is_scarcity_miss else 0.35,
+                    }
+                )
+                from src.observability.metrics import ACTION_DISCREPANCY_TOTAL
+
+                ACTION_DISCREPANCY_TOTAL.labels(kind="tool_failed").inc()
 
         return result
 

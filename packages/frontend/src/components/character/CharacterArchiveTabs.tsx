@@ -29,16 +29,30 @@ const TABS: Array<{ id: ArchiveTab; label: string; icon: typeof Brain }> = [
   { id: "history", label: "状态趋势", icon: TrendingUp },
 ];
 
+const PLAN_TYPE_LABELS: Record<string, string> = {
+  daily: "今日计划",
+  short_term: "短期计划",
+  long_term: "长期心愿",
+};
+
+const DIARY_PERIOD_LABELS: Record<string, string> = {
+  day: "日记",
+  week: "周记",
+  month: "月记",
+  year: "年记",
+};
+
 export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
   const [tab, setTab] = useState<ArchiveTab>("memories");
   const isDirectorView = useEffectiveViewMode() === "director";
 
-  const memories = useMemories(characterId, 20);
-  const plans = usePlans(characterId);
-  const reflections = useReflections(characterId);
-  const diaries = useDiaries(characterId, { limit: 10 });
-  const relations = useRelations(characterId);
-  const history = useStateHistory(characterId, 20);
+  // 仅激活当前选中标签的数据查询，首屏从 6 路并发请求降至 1 路（切换标签再按需拉取并复用缓存）
+  const memories = useMemories(characterId, 20, tab === "memories");
+  const plans = usePlans(characterId, tab === "plans");
+  const reflections = useReflections(characterId, tab === "reflections");
+  const diaries = useDiaries(characterId, { limit: 10 }, tab === "diaries");
+  const relations = useRelations(characterId, tab === "relations");
+  const history = useStateHistory(characterId, 20, tab === "history");
 
   return (
     <GlassCard hover={false} className="space-y-4">
@@ -101,7 +115,7 @@ export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
               <div className="flex items-center justify-between gap-2">
                 <span className="text-sm font-medium text-twilight-700">{p.title}</span>
                 <span className="text-xs px-2 py-0.5 rounded-full bg-sakura-50 text-sakura-600">
-                  {p.type} · {p.progress}%
+                  {isDirectorView ? p.type : (PLAN_TYPE_LABELS[p.type] ?? p.type)} · {p.progress}%
                 </span>
               </div>
               {p.description && <p className="text-xs text-twilight-400">{p.description}</p>}
@@ -137,7 +151,8 @@ export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
                   {d.title || "小镇随笔"}
                 </span>
                 <span className="text-xs text-twilight-400">
-                  {d.period} · {d.diary_date?.slice(0, 10)}
+                  {isDirectorView ? d.period : (DIARY_PERIOD_LABELS[d.period] ?? d.period)} ·{" "}
+                  {d.diary_date?.slice(0, 10)}
                 </span>
               </div>
               <p className="text-xs text-twilight-500 leading-relaxed whitespace-pre-line">
@@ -202,7 +217,7 @@ export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
                   <span>😊 {describeMood(h.mood)}</span>
                 </>
               )}
-              {h.action_id && (
+              {isDirectorView && h.action_id && (
                 <span className="px-2 py-0.5 rounded-md bg-white/70 text-sakura-600">
                   {h.action_id}
                 </span>

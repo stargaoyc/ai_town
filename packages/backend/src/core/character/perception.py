@@ -273,6 +273,18 @@ class PerceptionMixin:
                 except Exception:
                     limited_stocks = {}
 
+        # 事务外一次性预取全镇场景拥挤度与在场成员快照（供 CitySim / AgentSociety 2 信念加权引力打分，单次 pipeline）
+        scene_runtime_map: dict[str, tuple[float, list[str]]] = {}
+        if settings.scene_gravity_enabled:
+            try:
+                from src.runtime import get_scene_loader
+
+                loader_for_gravity = get_scene_loader()
+                if loader_for_gravity is not None and hasattr(loader_for_gravity, "get_all_scenes_runtime"):
+                    scene_runtime_map = await loader_for_gravity.get_all_scenes_runtime()
+            except Exception as exc:
+                logger.debug("scene_gravity_runtime_prefetch_failed", error=str(exc))
+
         # 单会话批量加载记忆、世界动态、反思、日报、传闻、关系与同场景角色（全程无外部 HTTP/Redis 阻塞）
         reflections_text = "暂无高层认知"
         diary_text = "暂无日记"
@@ -281,6 +293,7 @@ class PerceptionMixin:
         relation_types: dict[str, str] = {}
         nearby_characters: list[dict[str, Any]] = []
         recent_actions: list[dict[str, Any]] = []
+        graph_fact_lines: list[str] = []
         current_location = state.get("location")
         cache_miss_fetched = False
         nearby_entity_ids: list[UUID] = []
@@ -518,6 +531,7 @@ class PerceptionMixin:
                     limit=4,
                 )
                 if graph_lines:
+                    graph_fact_lines = list(graph_lines)
                     world_event_lines.extend(graph_lines)
                     world_events_text = "\n".join(world_event_lines[:8])
             except Exception as e:
@@ -550,6 +564,43 @@ class PerceptionMixin:
                 error=str(e),
             )
 
+        # 事务外纯确定性计算 CitySim / AgentSociety 2 信念加权场景引力推荐（零额外 LLM/DB/Redis 开销）
+        scene_gravity_hints = ""
+        if settings.scene_gravity_enabled and current_location:
+            try:
+                from src.core.character.scene_gravity import format_scene_gravity_hints, rank_scenes_by_gravity
+                from src.core.world.evolutions.weather_evolution import WEATHER_IMPACT
+                from src.runtime import get_scene_loader
+
+                gravity_loader = get_scene_loader()
+                if gravity_loader is not None:
+                    weather_str = str(world.get("weather") or "sunny").strip().strip('"') or "sunny"
+                    impact = WEATHER_IMPACT.get(weather_str)
+                    move_mult = float(impact["move_multiplier"]) if impact else 1.0
+                    is_workday = world_now.weekday() < 5 if world_now is not None else True
+                    ranked_scenes = rank_scenes_by_gravity(
+                        current_location=str(current_location),
+                        scenes=gravity_loader.get_all_scenes(),
+                        scene_loader=gravity_loader,
+                        scene_runtime=scene_runtime_map,
+                        relations_map=relations_map,
+                        state=state,
+                        character_traits=getattr(character, "traits", None),
+                        character_occupation=getattr(character, "occupation", None),
+                        plans=plans,
+                        fact_texts=graph_fact_lines,
+                        active_events=parsed_active_events,
+                        limited_stocks=limited_stocks,
+                        hour=hour_now,
+                        is_workday=is_workday,
+                        weather=weather_str,
+                        weather_move_multiplier=move_mult,
+                        top_k=3,
+                    )
+                    scene_gravity_hints = format_scene_gravity_hints(ranked_scenes)
+            except Exception as exc:
+                logger.debug("scene_gravity_rank_failed_continue", character_id=str(character_id), error=str(exc))
+
         return {
             **base_context,
             "memories": memories,
@@ -562,6 +613,7 @@ class PerceptionMixin:
             "nearby_characters": nearby_characters,
             "relations": relations_map,
             "known_users": known_users_text,
+            "scene_gravity_hints": scene_gravity_hints,
         }
 
     @trace_span("character.perceive")

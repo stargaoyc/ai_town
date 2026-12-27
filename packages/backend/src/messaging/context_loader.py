@@ -154,7 +154,7 @@ class ChatContextMixin:
                 world_time = parsed if isinstance(parsed, str) else world_time_raw
             except (json.JSONDecodeError, TypeError):
                 world_time = world_time_raw
-            weather = str(world_state_map.get("weather", "sunny"))
+            weather = str(world_state_map.get("weather", "sunny")).strip().strip('"') or "sunny"
 
         # 角色对该用户的长期认知回流对话上下文
         person_memory_text = "（初次与该用户交流）"
@@ -373,11 +373,27 @@ class ChatContextMixin:
                     )
 
                 try:
-                    current_tick = int(str(world.get("tick_id", "0")) or 0)
+                    raw_tick_str = str(world.get("tick_id", "0")).strip().strip('"')
+                    current_tick = int(raw_tick_str) if raw_tick_str else 0
+                    world_lines: list[str] = []
                     if current_tick > 0:
                         notable = await WorldEventRepository(session).get_recent_notable(current_tick)
                         if notable:
-                            world_events_text = "\n".join(f"- {e.event_type}: {str(e.payload)[:120]}" for e in notable)
+                            world_lines.extend(f"- {e.event_type}: {str(e.payload)[:120]}" for e in notable)
+                    # 接入双时态语义事实与 Pre-Storage EDU 预分解三元组，让高重要度预存结构化事实直接赋能用户聊天召回
+                    try:
+                        from src.memory.fact_ledger_service import CharacterFactService
+
+                        fact_lines = await CharacterFactService(session).build_graph_context(
+                            character_id,
+                            limit=4,
+                        )
+                        if fact_lines:
+                            world_lines.extend(fact_lines)
+                    except Exception:
+                        pass
+                    if world_lines:
+                        world_events_text = "\n".join(world_lines[:8])
                 except Exception as e:
                     await session.rollback()
                     logger.warning(

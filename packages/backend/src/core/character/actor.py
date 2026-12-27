@@ -179,6 +179,10 @@ class ActorSupervisor:
             actor = CharacterActor(character_id, self._handler, max_queue_size=self._max_queue_size)
             actor.start()
             self._actors[character_id] = actor
+        elif actor._task is None or actor._task.done():
+            # 协程异常退出或被意外取消时自动拉起，避免邮箱只进不出静默丢弃后续 Tick
+            actor._running = False
+            actor.start()
         return actor
 
     def dispatch(self, character_id: UUID, event: ActorEvent) -> bool:

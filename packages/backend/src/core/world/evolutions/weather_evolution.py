@@ -78,9 +78,12 @@ class WeatherEvolution(WorldEvolution):
         interval = settings.world_weather_interval
         state = await self.hgetall_json(redis, WEATHER_KEY)
 
-        last_updated = state.get("last_updated_tick", 0) if state else 0
-        current_weather = state.get("weather", "sunny") if state else "sunny"
-        current_season = str(state.get("season", "spring")) if state else "spring"
+        try:
+            last_updated = int(str(state.get("last_updated_tick", 0)).strip().strip('"')) if state else 0
+        except (TypeError, ValueError):
+            last_updated = 0
+        current_weather = str(state.get("weather", "sunny")).strip().strip('"') if state else "sunny"
+        current_season = str(state.get("season", "spring")).strip().strip('"') if state else "spring"
         default_impact = WEATHER_IMPACT.get(current_weather, WEATHER_IMPACT["sunny"])
         current_impact = state.get("impact", default_impact) if state else default_impact
         current_temp = (
@@ -89,8 +92,8 @@ class WeatherEvolution(WorldEvolution):
             else self._temperature(current_season, current_weather)
         )
 
-        # 是否到达更新时机（首次或间隔满足）
-        should_update = (not state) or (tick_id - last_updated) >= interval
+        # 是否到达更新时机（首次、tick 回退/重置或间隔满足）
+        should_update = (not state) or tick_id < last_updated or (tick_id - last_updated) >= interval
 
         if should_update:
             season = await self._current_season(redis, world_state)

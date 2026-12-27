@@ -112,9 +112,10 @@ def evolve_emotion(
     stamina: int = 80,
     satiety: int = 60,
     relation_delta: int = 0,
+    discrepancy_severity: float = 0.0,
     decay: float = 0.22,
 ) -> tuple[float, float, str]:
-    """按稳态回拉 + 生理状态 + 动作/社交事件演化情绪向量，返回 `(new_v, new_a, mood)`。"""
+    """按稳态回拉 + 生理状态 + 动作/社交事件 + 预期偏差演化情绪向量，返回 `(new_v, new_a, mood)`。"""
     base_v, base_a = baseline
     # 1. 情绪惯性与稳态回拉：每次向性格基线收敛 decay 比例
     next_v = valence + (base_v - valence) * decay
@@ -144,6 +145,12 @@ def evolve_emotion(
     if relation_delta != 0:
         next_v += _clamp(relation_delta * 0.028, -0.35, 0.35)
         next_a += min(0.20, abs(relation_delta) * 0.02)
+
+    # 5. PIANO Action Awareness 预期偏差冲击（扑空/吃闭门羹/交易失败带来的轻微失落与波澜）
+    if discrepancy_severity > 0:
+        sev = _clamp(discrepancy_severity, 0.0, 1.0)
+        next_v -= round(sev * 0.20, 3)
+        next_a += round(sev * 0.12, 3)
 
     final_v = round(_clamp(next_v, -1.0, 1.0), 3)
     final_a = round(_clamp(next_a, 0.0, 1.0), 3)

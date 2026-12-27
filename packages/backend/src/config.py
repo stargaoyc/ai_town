@@ -268,6 +268,10 @@ class Settings(BaseSettings):
     action_duration_guard_enabled: bool = True
     # 连续二维情绪动力学（Valence-Arousal）：赋予角色情绪惯性与自然回落（零额外 LLM 调用）
     continuous_emotion_enabled: bool = True
+    # PIANO 风格 Action Awareness：检测行动预期与实测偏差（打烊/扑空/受阻）并反馈至情绪与记忆
+    action_awareness_enabled: bool = True
+    # CitySim / AgentSociety 2 信念加权场景引力模型：零 LLM 成本推荐高契合度去处，抑制随机游走与人群扎堆
+    scene_gravity_enabled: bool = True
     # 空闲自动降频（Eco 模式）：无活跃人类交互超过 N 分钟时自动降低角色仿真频率；0 表示禁用
     idle_autopause_minutes: int = 0
     idle_eco_multiplier: int = 5

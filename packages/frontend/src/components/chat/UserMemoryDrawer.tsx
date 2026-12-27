@@ -36,7 +36,7 @@ interface UserMemoryDrawerProps {
  * - 一键导出 Markdown「回忆纪念册」离线珍藏
  */
 export function UserMemoryDrawer({ open, characterId, userId, onClose }: UserMemoryDrawerProps) {
-  const { data: profileData } = usePersonMemory(characterId, userId);
+  const { data: profileData } = usePersonMemory(characterId, userId, open);
   const { data: entriesData, isLoading } = usePersonMemoryEntries(characterId, userId, open);
   const { data: commitmentsData } = useCharacterCommitments(characterId, userId, open);
   const forgetMutation = useForgetPersonMemoryEntry();
@@ -105,8 +105,10 @@ export function UserMemoryDrawer({ open, characterId, userId, onClose }: UserMem
       const a = document.createElement("a");
       a.href = url;
       a.download = `ai-town-keepsake-${characterId.slice(0, 8)}.md`;
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       toast.success("回忆纪念册已导出");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "导出纪念册失败");

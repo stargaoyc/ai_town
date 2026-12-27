@@ -45,7 +45,12 @@ class EmbeddingMixin:
             capability: str = "chat",
         ) -> None: ...
 
-        async def _record_cost_control_failure(self, *, capability: str = "chat") -> None: ...
+        async def _record_cost_control_failure(
+            self,
+            *,
+            capability: str = "chat",
+            count_breaker: bool = True,
+        ) -> None: ...
 
     @staticmethod
     def _fit_dim(vec: list[float]) -> list[float]:
@@ -151,7 +156,7 @@ class EmbeddingMixin:
             logger.debug("embedding_created", dim=len(embedding), model=used_model)
             return embedding
         except asyncio.CancelledError:
-            await self._record_cost_control_failure(capability="embed")
+            await self._record_cost_control_failure(capability="embed", count_breaker=False)
             raise
         except Exception:
             await self._record_cost_control_failure(capability="embed")
@@ -190,7 +195,11 @@ class EmbeddingMixin:
                 raise RuntimeError(
                     f"embedding_batch_result_count_mismatch: expected {len(texts)}, got {len(response.data)}"
                 )
-            embeddings = [self._fit_dim(item.embedding) for item in response.data]
+            ordered_data = sorted(
+                enumerate(response.data),
+                key=lambda pair: getattr(pair[1], "index", pair[0]),
+            )
+            embeddings = [self._fit_dim(item.embedding) for _i, item in ordered_data]
             elapsed = time.perf_counter() - start_perf
             est_tokens = sum(max(1, len(t) // 2) for t in texts)
             est_cost = estimate_cost(est_tokens, 0, model=used_model)
@@ -200,7 +209,7 @@ class EmbeddingMixin:
             logger.debug("embedding_batch_created", count=len(texts), dim=len(embeddings[0]), model=used_model)
             return embeddings
         except asyncio.CancelledError:
-            await self._record_cost_control_failure(capability="embed")
+            await self._record_cost_control_failure(capability="embed", count_breaker=False)
             raise
         except Exception:
             await self._record_cost_control_failure(capability="embed")
@@ -266,7 +275,7 @@ class EmbeddingMixin:
             await self._record_cost_control_success(est_tokens, est_cost, capability="embed")
             return embedding
         except asyncio.CancelledError:
-            await self._record_cost_control_failure(capability="embed")
+            await self._record_cost_control_failure(capability="embed", count_breaker=False)
             raise
         except Exception:
             await self._record_cost_control_failure(capability="embed")

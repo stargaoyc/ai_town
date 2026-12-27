@@ -284,6 +284,9 @@ def format_decision_sections(
             open_hours = f"{scene.open_hours[0]}:00-{scene.open_hours[1]}:00"
             activities_text = "、".join(scene.activities) if scene.activities else "无"
             scenes_text = f"{scene.name}（容量{scene.capacity}人，开放{open_hours}，可做：{activities_text}）"
+    gravity_hints = str(context.get("scene_gravity_hints") or "").strip()
+    if gravity_hints:
+        scenes_text = f"{scenes_text}\n{gravity_hints}" if scenes_text != "（场景信息不可用）" else gravity_hints
 
     recent_actions_text = format_recent_actions_text(context.get("recent_actions") or [])
 

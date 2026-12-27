@@ -314,7 +314,8 @@ class DiaryService:
             """
 
         existing_ids: set[str] | None = None
-        if characters:
+        # 仅在多角色（>1）时走单次批量 SELECT DISTINCT；单角色直接走带 character_id 索引的 LIMIT 1 精确查询
+        if len(characters) > 1:
             try:
                 async with self.session_factory() as session:
                     batch_res = await session.execute(

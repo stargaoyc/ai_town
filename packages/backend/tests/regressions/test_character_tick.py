@@ -889,3 +889,252 @@ class TestCharacterTickAndToolsRegressions:
         assert flushed == 6
         assert len(set_calls) == 6
         assert len(hset_calls) == 6
+
+    async def test_piano_action_awareness_discrepancy_emotion_and_memory_feedback(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.actions import Action, ActionCategory, ActionRegistry, DecisionResult
+        from src.core.character import tick as tick_mod
+        from src.core.character.emotion import evolve_emotion
+        from src.core.character.memory_pipeline import (
+            build_memory_content,
+            compute_action_importance,
+            should_persist_memory,
+        )
+        from src.modules.movement.system import MovementResult
+        from src.modules.town.schema import Scene, SceneType
+        from src.observability.metrics import ACTION_DISCREPANCY_TOTAL
+
+        # 1. 情绪动力学：相同状态下存在预期偏差时效价降低、唤醒度微升
+        base_v, base_a, _ = evolve_emotion(0.3, 0.4, action_id="wait", discrepancy_severity=0.0)
+        disc_v, disc_a, _ = evolve_emotion(0.3, 0.4, action_id="wait", discrepancy_severity=0.6)
+        assert disc_v < base_v
+        assert disc_a > base_a
+
+        # 2. 记忆管道：预期偏差融入叙事、提升重要度至 >=6 且绕过普通 wait 显著性门禁
+        discrepancies = [
+            {
+                "kind": "move_rejected",
+                "intended_action": "move",
+                "detail": "本想前往书店，但场景 bookstore 当前未开放",
+                "severity": 0.55,
+            }
+        ]
+        wait_decision = DecisionResult(action="wait", reason="原计划去书店买诗集")
+        imp_plain = compute_action_importance(wait_decision)
+        imp_disc = compute_action_importance(wait_decision, discrepancies=discrepancies)
+        assert imp_disc >= 6 and imp_disc > imp_plain
+        mem_text = build_memory_content("小艾", {"location": "home"}, wait_decision, discrepancies=discrepancies)
+        assert "事与愿违" in mem_text and "书店" in mem_text
+        assert should_persist_memory(
+            wait_decision,
+            {"state": {"location": "home"}, "post_state": {"location": "home"}, "action_discrepancies": discrepancies},
+            importance=2,
+        )
+
+        # 3. 端到端 _execute_action：目标场景打烊导致 move 回退 wait，写偏差记录、累加指标并压低效价
+        reg = ActionRegistry()
+        reg.register(Action(id="move", name="移动", category=ActionCategory.MOVE, duration_minutes=5, energy_cost=2))
+        reg.register(Action(id="wait", name="等待", category=ActionCategory.LIFE, duration_minutes=10, energy_cost=0))
+
+        recorded_actions: list[Any] = []
+
+        class _FakeActionRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def add(self, record: Any) -> None:
+                recorded_actions.append(record)
+
+        class _FakeCharRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def update_state(self, *args: Any, **kwargs: Any) -> bool:
+                del args, kwargs
+                return True
+
+        class _FakePlanRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def get_active_plans(self, *args: Any, **kwargs: Any) -> list[Any]:
+                del args, kwargs
+                return []
+
+        class _FakeMovement:
+            async def calculate_move(self, *args: Any, **kwargs: Any) -> MovementResult:
+                del args, kwargs
+                return MovementResult(success=False, path=[], total_minutes=5, reason="场景 bookstore 当前未开放")
+
+        class _FakeLoader:
+            def get_scene(self, scene_id: str) -> Scene | None:
+                if scene_id == "bookstore":
+                    return Scene(id="bookstore", name="书店", type=SceneType.INDOOR, open_hours=[9, 20], capacity=10)
+                return None
+
+        class _StubRedis:
+            async def hset(self, *args: Any, **kwargs: Any) -> int:
+                del args, kwargs
+                return 1
+
+        @asynccontextmanager
+        async def _fake_session() -> Any:
+            yield SimpleNamespace(add=lambda _obj: None)
+
+        monkeypatch.setattr(tick_mod, "ActionRepository", _FakeActionRepo)
+        monkeypatch.setattr(tick_mod, "CharacterRepository", _FakeCharRepo)
+        monkeypatch.setattr(tick_mod, "PlanRepository", _FakePlanRepo)
+        monkeypatch.setattr(tick_mod, "get_movement_system", lambda: _FakeMovement())
+        monkeypatch.setattr(tick_mod, "get_scene_loader", lambda: _FakeLoader())
+        monkeypatch.setattr(tick_mod, "get_duration_calculator", lambda: None)
+        monkeypatch.setattr(tick_mod.db, "session", _fake_session)
+        monkeypatch.setattr(settings, "action_awareness_enabled", True, raising=False)
+        monkeypatch.setattr(settings, "continuous_emotion_enabled", True, raising=False)
+
+        before_cnt = ACTION_DISCREPANCY_TOTAL.labels(kind="move_rejected")._value.get()
+        engine = CharacterTickEngine(
+            redis=cast(Redis, _StubRedis()),
+            registry=reg,
+            llm=cast(LLMClient, object()),
+            prompts=PromptTemplates(),
+        )
+        ctx: dict[str, Any] = {
+            "character": SimpleNamespace(id=CHAR_ID, name="小艾", traits={"personality": ["温和"]}),
+            "state": {
+                "location": "home",
+                "stamina": 80,
+                "satiety": 70,
+                "money": 200,
+                "phone_battery": 80,
+                "social_energy": 70,
+                "mood": "calm",
+                "mood_valence": 0.2,
+                "mood_arousal": 0.3,
+            },
+            "world": {"world_time": "2026-12-27T22:30:00+08:00", "weather": "sunny"},
+        }
+        await engine._execute_action(
+            CHAR_ID,
+            DecisionResult(action="move", reason="去书店买诗集", params={"target_scene": "bookstore"}),
+            ctx,
+        )
+        assert ACTION_DISCREPANCY_TOTAL.labels(kind="move_rejected")._value.get() == before_cnt + 1
+        assert len(ctx.get("action_discrepancies", [])) == 1
+        assert ctx["post_state"]["mood_valence"] < 0.2
+        assert len(recorded_actions) == 1
+        assert "[预期偏差]" in str(recorded_actions[0].result)
+
+    def test_belief_weighted_scene_gravity_ranks_social_events_needs_and_filters_closed_full(self) -> None:
+        from src.core.character.decision_builder import format_decision_sections
+        from src.core.character.scene_gravity import format_scene_gravity_hints, rank_scenes_by_gravity
+        from src.modules.town.schema import Scene, SceneType
+
+        scenes = {
+            "home": Scene(id="home", name="家", type=SceneType.INDOOR, open_hours=[0, 24], capacity=5),
+            "cafe": Scene(
+                id="cafe",
+                name="咖啡店",
+                type=SceneType.INDOOR,
+                open_hours=[7, 22],
+                capacity=10,
+                activities=["eat", "chat"],
+            ),
+            "park": Scene(
+                id="park",
+                name="公园",
+                type=SceneType.OUTDOOR,
+                open_hours=[0, 24],
+                capacity=20,
+                activities=["walk"],
+            ),
+            "bookstore": Scene(
+                id="bookstore",
+                name="书店",
+                type=SceneType.INDOOR,
+                open_hours=[9, 20],
+                capacity=8,
+                activities=["read"],
+            ),
+            "library": Scene(
+                id="library",
+                name="图书馆",
+                type=SceneType.INDOOR,
+                open_hours=[9, 20],
+                capacity=10,
+                activities=["study"],
+            ),
+            "school": Scene(
+                id="school",
+                name="学校",
+                type=SceneType.INDOOR,
+                open_hours=[8, 17],
+                capacity=20,
+                workday_only=True,
+            ),
+        }
+
+        class _StubSceneLoader:
+            def get_travel_time(self, src: str, dst: str) -> int | None:
+                del src
+                return {"cafe": 5, "park": 4, "bookstore": 6, "library": 7, "school": 8}.get(dst)
+
+            def is_scene_open(self, scene_id: str, hour: int, is_workday: bool = True) -> bool:
+                s = scenes[scene_id]
+                if s.workday_only and not is_workday:
+                    return False
+                return s.open_hours[0] <= hour < s.open_hours[1]
+
+        ranked = rank_scenes_by_gravity(
+            current_location="home",
+            scenes=scenes,
+            scene_loader=_StubSceneLoader(),
+            scene_runtime={
+                "cafe": (0.2, ["friend-1", "friend-2"]),
+                "park": (0.1, []),
+                "bookstore": (1.0, ["full-1"]),  # 满员应被过滤
+                "library": (0.1, []),
+            },
+            relations_map={"friend-1": 85, "friend-2": 60},
+            state={"stamina": 80, "satiety": 35, "money": 200, "social_energy": 70},
+            character_traits={"personality": ["开朗", "热情"]},
+            plans=[SimpleNamespace(title="去咖啡店尝限定蛋糕")],
+            active_events=[
+                (
+                    "ev-matcha",
+                    {
+                        "name": "咖啡店限定抹茶巴斯克",
+                        "scene": "cafe",
+                        "limited_item": {"item_id": "matcha_basque", "daily_stock": 3},
+                    },
+                )
+            ],
+            limited_stocks={"ev-matcha": 2},
+            hour=10,
+            is_workday=False,  # 周末 school 应被过滤
+            weather="rainy",  # 下雨室外 park 应衰减
+            weather_move_multiplier=1.5,
+            top_k=3,
+        )
+        ranked_ids = [c.scene_id for c in ranked]
+        # 1. 满员 bookstore 与周末闭馆 school 绝不出现在推荐中
+        assert "bookstore" not in ranked_ids
+        assert "school" not in ranked_ids
+        # 2. 咖啡店叠加熟人 + 限量活动 + 饥饿需求 + 计划契合，必须稳居第一
+        assert ranked[0].scene_id == "cafe"
+        assert ranked[0].travel_minutes == 8  # round(5 * 1.5)
+        assert any("熟人" in r for r in ranked[0].reasons)
+        assert any("限定" in r for r in ranked[0].reasons)
+
+        # 3. 格式化并注入 decision_builder 的 scenes 段落
+        hints = format_scene_gravity_hints(ranked)
+        assert "咖啡店(cafe)" in hints
+        sections = format_decision_sections(
+            character=SimpleNamespace(name="小艾", traits={}),
+            state={"location": "home"},
+            world={"world_time": "2026-12-27T10:00:00+08:00"},
+            context={"scene_gravity_hints": hints},
+            candidates=[],
+        )
+        assert "推荐可前往地点" in sections["scenes"]
+        assert "咖啡店(cafe)" in sections["scenes"]

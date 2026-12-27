@@ -40,7 +40,12 @@ class MediaGenerationMixin:
             capability: str = "chat",
         ) -> None: ...
 
-        async def _record_cost_control_failure(self, *, capability: str = "chat") -> None: ...
+        async def _record_cost_control_failure(
+            self,
+            *,
+            capability: str = "chat",
+            count_breaker: bool = True,
+        ) -> None: ...
 
     async def generate_image(
         self,
@@ -85,7 +90,7 @@ class MediaGenerationMixin:
             logger.info("image_generated", prompt_length=len(prompt), size=size, ratio=ratio)
             return result
         except asyncio.CancelledError:
-            await self._record_cost_control_failure(capability="media")
+            await self._record_cost_control_failure(capability="media", count_breaker=False)
             raise
         except Exception:
             await self._record_cost_control_failure(capability="media")
@@ -155,7 +160,7 @@ class MediaGenerationMixin:
             logger.info("video_generated", video_id=video_id, prompt_length=len(prompt))
             return video_url
         except asyncio.CancelledError:
-            await self._record_cost_control_failure(capability="media")
+            await self._record_cost_control_failure(capability="media", count_breaker=False)
             raise
         except Exception:
             await self._record_cost_control_failure(capability="media")

@@ -1593,3 +1593,133 @@ class TestTownEndpointsRegressions:
         assert sql_execs == 1
         assert (summary["success"], summary["skipped"], summary["failed"]) == (1, 1, 0)
         assert generated_ids == [char_b]
+
+    async def test_naive_initial_time_weather_rollback_actor_restart_and_chat_fact_injection(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.core.character.actor import ActorEvent, ActorEventKind, ActorSupervisor
+        from src.core.world.evolutions.time_evolution import _get_initial_world_time
+        from src.core.world.evolutions.weather_evolution import WeatherEvolution
+        from src.messaging.context_loader import ChatContextMixin
+
+        # 1. WORLD_INITIAL_TIME 未带时区偏移时自动附着 WORLD_TIMEZONE，防止 naive/aware 比较报错
+        monkeypatch.setattr(settings, "world_initial_time", "2026-08-15T09:30:00", raising=False)
+        init_dt = _get_initial_world_time()
+        assert init_dt.tzinfo is not None
+        assert init_dt.hour == 9 and init_dt.minute == 30
+
+        # 2. WeatherEvolution 在 tick_id < last_updated（重置/回退）时仍能刷新天气而不永久冻结
+        saved_weather: list[dict[str, Any]] = []
+
+        class _WeatherRedis:
+            async def hgetall(self, key: str) -> dict[str, str]:
+                if key == "world:state:weather":
+                    return {
+                        "weather": '"sunny"',
+                        "season": '"spring"',
+                        "temperature": "18",
+                        "last_updated_tick": "500",
+                    }
+                return {}
+
+            async def hset(self, key: str, mapping: dict[str, str] | None = None) -> int:
+                del key
+                saved_weather.append(dict(mapping or {}))
+                return len(mapping or {})
+
+        we = WeatherEvolution()
+        await we.evolve(cast(Redis, _WeatherRedis()), tick_id=5, world_state={"season": "winter"})
+        assert len(saved_weather) == 1
+
+        # 3. ActorSupervisor.ensure_actor 检测到异常停止的 Actor 时自动拉起新协程
+        handled: list[UUID] = []
+
+        async def _handler(cid: UUID, ev: ActorEvent) -> None:
+            del ev
+            handled.append(cid)
+
+        sup = ActorSupervisor(_handler)
+        actor = sup.ensure_actor(CHAR_ID)
+        await actor.stop()
+        assert actor._task is None
+
+        revived = sup.ensure_actor(CHAR_ID)
+        assert revived._task is not None and not revived._task.done()
+        revived.enqueue(ActorEvent(kind=ActorEventKind.TICK))
+        await sup.drain(timeout=2.0)
+        await sup.stop_all()
+        assert handled == [CHAR_ID]
+
+        # 4. ChatContextMixin._load_recent_context 剥离 tick_id 引号并注入双时态 CharacterFact（含 EDU 事实）
+        class _FakeLLM:
+            async def embed(self, text: str) -> list[float]:
+                del text
+                return [0.1, 0.2]
+
+        class _DummyLoader(ChatContextMixin):
+            def __init__(self) -> None:
+                self.llm = cast(Any, _FakeLLM())
+                self.redis = None
+
+        class _DummySession:
+            async def rollback(self) -> None:
+                pass
+
+        @asynccontextmanager
+        async def _fake_db_session() -> Any:
+            yield _DummySession()
+
+        import src.db.repositories as repos_mod
+        import src.db.session as sess_mod
+        import src.memory.fact_ledger_service as fact_mod
+        import src.messaging.context_loader as cl_mod
+
+        class _FakeMemRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def search_hybrid(self, **_kw: Any) -> list[dict[str, Any]]:
+                return [{"content": "刚才去咖啡店喝了拿铁"}]
+
+            async def fetch_recent_gossip(self, *_a: Any, **_kw: Any) -> list[str]:
+                return []
+
+        class _FakeWorldEventRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def get_recent_notable(self, tick_id: int) -> list[Any]:
+                assert tick_id == 42
+                return []
+
+        class _FakePlanRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def get_active_plans(self, *_a: Any, **_kw: Any) -> list[Any]:
+                return []
+
+        class _FakeFactSvc:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def build_graph_context(self, cid: UUID, limit: int = 4) -> list[str]:
+                assert cid == CHAR_ID and limit == 4
+                return ["- [已知事实·林汐] 在咖啡店约好周末一起试新款手冲豆"]
+
+        monkeypatch.setattr(sess_mod.db, "session", _fake_db_session)
+        monkeypatch.setattr(cl_mod, "MemoryRepository", _FakeMemRepo)
+        monkeypatch.setattr(repos_mod, "WorldEventRepository", _FakeWorldEventRepo)
+        monkeypatch.setattr(repos_mod, "PlanRepository", _FakePlanRepo)
+        monkeypatch.setattr(fact_mod, "CharacterFactService", _FakeFactSvc)
+        monkeypatch.setattr(settings, "memory_retrieval_cache_ttl_seconds", 0, raising=False)
+
+        _exp, _gossip, world_events_text, _plans = await _DummyLoader()._load_recent_context(
+            CHAR_ID,
+            character_name="小艾",
+            location="cafe",
+            mood="happy",
+            user_message="周末有什么安排？",
+            world_state={"tick_id": '"42"', "world_time": "2026-12-27T10:00:00+08:00"},
+        )
+        assert "新款手冲豆" in world_events_text

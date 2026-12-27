@@ -28,10 +28,10 @@ def _get_initial_world_time() -> datetime:
     """
     configured = settings.world_initial_time.strip()
     if configured:
-        try:
-            return datetime.fromisoformat(configured)
-        except (ValueError, TypeError):
-            logger.warning("world_initial_time_parse_failed", value=configured)
+        parsed = parse_world_time(configured)
+        if parsed is not None:
+            return parsed
+        logger.warning("world_initial_time_parse_failed", value=configured)
     # 默认：当前现实日期 08:00（显式携带 WORLD_TIMEZONE，与 realtime 模式及 action_ends_at 统一时区口径）
     return datetime.now(WORLD_TIMEZONE).replace(hour=8, minute=0, second=0, microsecond=0)
 

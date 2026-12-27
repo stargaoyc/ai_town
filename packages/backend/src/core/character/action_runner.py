@@ -123,11 +123,32 @@ class ActionExecutionMixin:
             tick_mod.ACTION_EXECUTION_TOTAL.labels(action_id=decision.action, status="failed").inc()
             return
 
+        def _record_discrepancy(kind: str, intended: str, detail: str, severity: float) -> None:
+            if not settings.action_awareness_enabled:
+                return
+            context.setdefault("action_discrepancies", []).append(
+                {
+                    "kind": kind,
+                    "intended_action": intended,
+                    "detail": detail,
+                    "severity": severity,
+                }
+            )
+            from src.observability.metrics import ACTION_DISCREPANCY_TOTAL
+
+            ACTION_DISCREPANCY_TOTAL.labels(kind=kind).inc()
+
         chat_dialogue: str | None = None
         if decision.action == "chat_with":
             chat_dialogue = await self._handle_character_chat(character_id, decision, context, lock_lost=lost)
             if chat_dialogue is None:
                 logger.warning("chat_with_failed_fallback_to_wait", character_id=str(character_id))
+                _record_discrepancy(
+                    "chat_unavailable",
+                    "chat_with",
+                    "本想找同场朋友聊聊天，但对方暂时没空或已经离开",
+                    0.45,
+                )
                 decision = decision.model_copy(update={"action": "wait", "params": {}})
                 action_def = self.registry.get(decision.action)
                 if action_def is None:
@@ -140,6 +161,12 @@ class ActionExecutionMixin:
             group_narrative = await self._handle_group_activity(character_id, decision, context, lock_lost=lost)
             if group_narrative is None:
                 logger.warning("group_activity_failed_fallback_to_wait", character_id=str(character_id))
+                _record_discrepancy(
+                    "group_unavailable",
+                    "group_activity",
+                    "本想组织大家一起小聚，但没能凑齐同伴",
+                    0.4,
+                )
                 decision = decision.model_copy(update={"action": "wait", "params": {}})
                 action_def = self.registry.get(decision.action)
                 if action_def is None:
@@ -156,6 +183,7 @@ class ActionExecutionMixin:
                     character_id=str(character_id),
                     reason="movement_system_not_initialized",
                 )
+                _record_discrepancy("move_rejected", "move", "想出门换个地方，但暂时无法动身", 0.3)
                 decision = decision.model_copy(update={"action": "wait", "params": {}})
                 action_def = self.registry.get(decision.action)
                 if action_def is None:
@@ -179,6 +207,15 @@ class ActionExecutionMixin:
                         from_scene=current_location,
                         to_scene=target,
                         reason=move_result.reason,
+                    )
+                    scene_loader_ref = tick_mod.get_scene_loader()
+                    target_scene_obj = scene_loader_ref.get_scene(target) if scene_loader_ref is not None else None
+                    target_label = target_scene_obj.name if target_scene_obj is not None else (target or "目的地")
+                    _record_discrepancy(
+                        "move_rejected",
+                        "move",
+                        f"本想前往{target_label}，但{move_result.reason or '暂时无法前往'}",
+                        0.55,
                     )
                     decision = decision.model_copy(update={"action": "wait", "params": {}})
                     action_def = self.registry.get(decision.action)
@@ -226,6 +263,12 @@ class ActionExecutionMixin:
             if tool_mood_override or new_state.get("mood") != context["state"].get("mood"):
                 cur_v, cur_a = mood_to_vector(tool_mood_override or new_state.get("mood"))
 
+            discrepancies = context.get("action_discrepancies") or []
+            discrepancy_severity = (
+                max((float(d.get("severity") or 0.0) for d in discrepancies), default=0.0)
+                if settings.action_awareness_enabled and discrepancies
+                else 0.0
+            )
             next_v, next_a, next_mood = evolve_emotion(
                 cur_v,
                 cur_a,
@@ -234,6 +277,7 @@ class ActionExecutionMixin:
                 stamina=int(new_state.get("stamina", 80) or 0),
                 satiety=int(new_state.get("satiety", 60) or 0),
                 relation_delta=int(context.get("last_relation_delta", 0) or 0),
+                discrepancy_severity=discrepancy_severity,
             )
             new_state["mood_valence"] = next_v
             new_state["mood_arousal"] = next_a
@@ -268,13 +312,20 @@ class ActionExecutionMixin:
                         except (ValueError, TypeError):
                             related_ids = []
 
+                discrepancy_notes = [
+                    str(d.get("detail") or "") for d in (context.get("action_discrepancies") or []) if d.get("detail")
+                ]
+                action_result_text = chat_dialogue or group_narrative
+                if not action_result_text and discrepancy_notes:
+                    action_result_text = f"[预期偏差] {'；'.join(dict.fromkeys(discrepancy_notes))}"
+
                 record = ActionRecord(
                     character_id=character_id,
                     action_id=action_def.id,
                     action_name=action_def.name,
                     params=decision.params,
                     reason=decision.reason,
-                    result=chat_dialogue or group_narrative,
+                    result=action_result_text,
                     duration_minutes=duration,
                     location=new_state.get("location", "unknown"),
                     related_characters=related_ids,

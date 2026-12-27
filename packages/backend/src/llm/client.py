@@ -27,7 +27,13 @@ from src.cost_control import (
     get_circuit_breaker,
 )
 from src.llm.embedding_mixin import EmbeddingMixin
-from src.llm.fallback import ModelSource, ModelSourcePool, invoke_with_fallback
+from src.llm.fallback import (
+    ModelSource,
+    ModelSourcePool,
+    NonRetryableSourceError,
+    OutputFormatError,
+    invoke_with_fallback,
+)
 from src.llm.media_mixin import MediaGenerationMixin
 from src.llm.pricing import (
     EMPTY_USAGE as EMPTY_USAGE,
@@ -246,7 +252,7 @@ class LLMClient(EmbeddingMixin, MediaGenerationMixin):
             await self._record_cost_control_success(total_tokens, cost, capability="chat")
             return content, usage
         except asyncio.CancelledError:
-            await self._record_cost_control_failure(capability="chat")
+            await self._record_cost_control_failure(capability="chat", count_breaker=False)
             raise
         except Exception as e:
             await self._record_cost_control_failure(capability="chat")
@@ -310,19 +316,24 @@ class LLMClient(EmbeddingMixin, MediaGenerationMixin):
 
                 parts: list[str] = []
                 last_usage: Any = None
-                async for chunk in stream:
-                    usage_obj = getattr(chunk, "usage", None)
-                    if usage_obj is not None:
-                        last_usage = usage_obj
-                    choices = getattr(chunk, "choices", None) or []
-                    if not choices:
-                        continue
-                    delta_obj = getattr(choices[0], "delta", None)
-                    piece = getattr(delta_obj, "content", None) if delta_obj is not None else None
-                    if isinstance(piece, str) and piece:
-                        parts.append(piece)
-                        if on_chunk is not None:
-                            await on_chunk(piece)
+                try:
+                    async for chunk in stream:
+                        usage_obj = getattr(chunk, "usage", None)
+                        if usage_obj is not None:
+                            last_usage = usage_obj
+                        choices = getattr(chunk, "choices", None) or []
+                        if not choices:
+                            continue
+                        delta_obj = getattr(choices[0], "delta", None)
+                        piece = getattr(delta_obj, "content", None) if delta_obj is not None else None
+                        if isinstance(piece, str) and piece:
+                            parts.append(piece)
+                            if on_chunk is not None:
+                                await on_chunk(piece)
+                except Exception as stream_exc:
+                    if parts and on_chunk is not None:
+                        raise NonRetryableSourceError(stream_exc) from stream_exc
+                    raise
                 return "".join(parts), last_usage, src.model
 
             (content, raw_usage, used_model), _src_idx = await invoke_with_fallback(self._source_pool, _run_stream)
@@ -371,7 +382,7 @@ class LLMClient(EmbeddingMixin, MediaGenerationMixin):
             await self._record_cost_control_success(total_tokens, cost, capability="chat")
             return content, usage
         except asyncio.CancelledError:
-            await self._record_cost_control_failure(capability="chat")
+            await self._record_cost_control_failure(capability="chat", count_breaker=False)
             raise
         except Exception as e:
             await self._record_cost_control_failure(capability="chat")
@@ -435,7 +446,7 @@ class LLMClient(EmbeddingMixin, MediaGenerationMixin):
             await self._record_cost_control_success(total_tokens, cost, capability="chat")
             return resp_content
         except asyncio.CancelledError:
-            await self._record_cost_control_failure(capability="chat")
+            await self._record_cost_control_failure(capability="chat", count_breaker=False)
             raise
         except Exception as e:
             await self._record_cost_control_failure(capability="chat")
@@ -496,7 +507,7 @@ class LLMClient(EmbeddingMixin, MediaGenerationMixin):
                     payload = json.loads(raw_text)
                     parsed = pydantic_model.model_validate(payload)
                 except Exception as exc:
-                    raise RuntimeError(f"structured_output_parse_failed: {exc}") from exc
+                    raise OutputFormatError(f"structured_output_parse_failed: {exc}") from exc
                 return parsed, resp, src.model
 
             try:
@@ -541,7 +552,7 @@ class LLMClient(EmbeddingMixin, MediaGenerationMixin):
             await self._record_cost_control_success(total_tokens, cost, capability="chat")
             return parsed_model.model_dump(), usage
         except asyncio.CancelledError:
-            await self._record_cost_control_failure(capability="chat")
+            await self._record_cost_control_failure(capability="chat", count_breaker=False)
             raise
         except Exception as e:
             await self._record_cost_control_failure(capability="chat")
@@ -587,7 +598,7 @@ class LLMClient(EmbeddingMixin, MediaGenerationMixin):
                     payload = json.loads(raw_text)
                     parsed = pydantic_model.model_validate(payload)
                 except Exception as exc:
-                    raise RuntimeError(f"multimodal_structured_output_parse_failed: {exc}") from exc
+                    raise OutputFormatError(f"multimodal_structured_output_parse_failed: {exc}") from exc
                 return parsed, resp, src.model
 
             (parsed_model, raw_resp, used_model), _src = await invoke_with_fallback(self._source_pool, _invoke)
@@ -617,7 +628,7 @@ class LLMClient(EmbeddingMixin, MediaGenerationMixin):
             await self._record_cost_control_success(total_tokens, cost, capability="chat")
             return parsed_model.model_dump()
         except asyncio.CancelledError:
-            await self._record_cost_control_failure(capability="chat")
+            await self._record_cost_control_failure(capability="chat", count_breaker=False)
             raise
         except Exception as e:
             await self._record_cost_control_failure(capability="chat")
@@ -715,10 +726,17 @@ class LLMClient(EmbeddingMixin, MediaGenerationMixin):
             scope, identifier = _current_cost_scope()
             await budget_mgr.settle(0.0, cost, tokens, scope=scope, identifier=identifier)
 
-    async def _record_cost_control_failure(self, *, capability: str = "chat") -> None:
-        breaker = get_circuit_breaker(capability)
-        if breaker:
-            await breaker.record_failure()
+    async def _record_cost_control_failure(
+        self,
+        *,
+        capability: str = "chat",
+        count_breaker: bool = True,
+    ) -> None:
+        """失败/取消时归还在途预算预留；仅真实上游异常计入熔断器（主动取消不触发全局熔断）。"""
+        if count_breaker:
+            breaker = get_circuit_breaker(capability)
+            if breaker:
+                await breaker.record_failure()
 
         reserved, date_str = _cost_reserved.get()
         if reserved > 0:

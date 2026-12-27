@@ -27,21 +27,39 @@ _NARRATIVE_SKELETONS: dict[str, str] = {
 _EMOTION_KEYWORDS: tuple[str, ...] = ("开心", "兴奋", "生气", "难过", "惊讶")
 
 
-def build_memory_content(character_name: str, state: dict[str, Any], decision: DecisionResult) -> str:
-    """按动作类别生成差异化叙事骨架，提升记忆向量的语义区分度。"""
+def build_memory_content(
+    character_name: str,
+    state: dict[str, Any],
+    decision: DecisionResult,
+    *,
+    discrepancies: list[dict[str, Any]] | None = None,
+) -> str:
+    """按动作类别生成差异化叙事骨架；若存在 PIANO 预期偏差则融入受阻/扑空反馈。"""
     location = state.get("location") or "路上"
     action = decision.action
     reason = (decision.reason or "").strip().rstrip("。.")
     skeleton = _NARRATIVE_SKELETONS.get(action)
     if skeleton:
-        return skeleton.format(name=character_name, location=location, reason=reason)
-    if reason:
-        return f"{character_name}在{location}{action}。起因是：{reason}"
-    return f"{character_name}在{location}{action}。"
+        base = skeleton.format(name=character_name, location=location, reason=reason)
+    elif reason:
+        base = f"{character_name}在{location}{action}。起因是：{reason}"
+    else:
+        base = f"{character_name}在{location}{action}。"
+
+    if discrepancies:
+        notes = [str(d.get("detail") or "").strip().rstrip("。.") for d in discrepancies if d.get("detail")]
+        if notes:
+            joined = "；".join(dict.fromkeys(notes))[:140]
+            base = f"{base.rstrip('。')}。但事与愿违：{joined}，心里略感遗憾。"
+    return base
 
 
-def compute_action_importance(decision: DecisionResult) -> int:
-    """根据动作基础重要度与理由中的情绪关键词推导记忆重要度（1-10）。"""
+def compute_action_importance(
+    decision: DecisionResult,
+    *,
+    discrepancies: list[dict[str, Any]] | None = None,
+) -> int:
+    """根据动作基础重要度、情绪关键词与预期偏差推导记忆重要度（1-10）。"""
     base_importance = settings.action_base_importance.get(decision.action, 5)
     reason_lower = (decision.reason or "").lower()
     if any(kw in reason_lower for kw in _EMOTION_KEYWORDS):
@@ -50,12 +68,18 @@ def compute_action_importance(decision: DecisionResult) -> int:
             base_importance + settings.action_emotion_importance_boost,
         )
         base_importance = max(base_importance, boosted)
+    if discrepancies:
+        # 行动受阻/扑空属于高信息量经验（PIANO Action Awareness），至少提升至 6 分便于下轮规避或向好友吐槽
+        base_importance = max(base_importance + 1, 6)
+        base_importance = min(base_importance, 8)
     return max(1, min(10, base_importance))
 
 
 def should_persist_memory(decision: DecisionResult, context: dict[str, Any], importance: int) -> bool:
-    """记忆写入显著性门禁：满足重要度达标、同场景社交或位置迁移之一才落库。"""
+    """记忆写入显著性门禁：满足重要度达标、存在预期偏差、同场景社交或位置迁移之一才落库。"""
     if not settings.memory_write_gate_enabled:
+        return True
+    if context.get("action_discrepancies"):
         return True
     if importance >= settings.memory_write_min_importance:
         return True

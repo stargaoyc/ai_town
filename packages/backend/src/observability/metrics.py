@@ -294,6 +294,11 @@ PRE_STORAGE_EDU_TOTAL = Counter(
     "高重要度事件预存储结构化分解（EDU）抽取次数",
     ["status"],  # extracted / skipped / failed
 )
+ACTION_DISCREPANCY_TOTAL = Counter(
+    "ai_town_action_discrepancy_total",
+    "PIANO Action Awareness 检测到的动作预期与实测偏差次数",
+    ["kind"],  # move_rejected / chat_unavailable / group_unavailable / tool_failed
+)
 
 
 class PrometheusMiddleware:

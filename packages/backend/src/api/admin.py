@@ -7,17 +7,27 @@
 """
 
 import json
-from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-import yaml
 from fastapi import APIRouter, Body, Depends, HTTPException, Response
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 from sqlalchemy import desc, select, text
 from structlog import get_logger
 
+from src.api.admin_characters import (
+    delete_character as delete_character,
+)
+from src.api.admin_characters import (
+    import_character_card as import_character_card,
+)
+from src.api.admin_characters import (
+    import_characters_batch as import_characters_batch,
+)
+from src.api.admin_characters import (
+    router as _admin_characters_router,
+)
 from src.api.admin_config import (
     _CONFIG_LABELS as _CONFIG_LABELS,
 )
@@ -40,6 +50,8 @@ from src.api.admin_metrics import (
 )
 from src.auth.rbac import require_role
 from src.config import settings
+from src.core.clock import parse_world_time
+from src.core.world.engine import _parse_tick_id
 from src.core.world.evolutions.time_evolution import (
     TIME_KEY,
     compute_day_phase,
@@ -47,9 +59,10 @@ from src.core.world.evolutions.time_evolution import (
 )
 from src.cost_control import BudgetExceeded, CircuitOpen
 from src.db.models import Conversation, Message, WorldSnapshot
-from src.db.repositories import CharacterRepository, MemoryRepository
-from src.db.session import db
-from src.modules import CharacterImporter
+from src.db.repositories import CharacterRepository as CharacterRepository
+from src.db.repositories import MemoryRepository
+from src.db.session import db as db
+from src.modules import CharacterImporter as CharacterImporter
 from src.runtime import (
     get_character_engine,
     get_duration_calculator,
@@ -57,11 +70,13 @@ from src.runtime import (
     get_llm,
     get_movement_system,
     get_partition_scheduler,
-    get_redis,
     get_registry,
     get_scene_loader,
     get_schedule_system,
     get_world_engine,
+)
+from src.runtime import (
+    get_redis as get_redis,
 )
 from src.schemas.api_out import (
     AdminStatusOut,
@@ -72,10 +87,10 @@ from src.schemas.api_out import (
     SharesListOut,
     SnapshotsListOut,
 )
-from src.security.rate_limit_dep import rate_limit
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
 router.include_router(_admin_config_router)
+router.include_router(_admin_characters_router)
 logger = get_logger(__name__)
 
 # 依赖类型别名（避免 B008：不在函数默认参数中调用 Depends/Body）
@@ -210,12 +225,12 @@ async def reset_world_time(
     if redis is None:
         raise HTTPException(status_code=503, detail="Redis not connected")
 
-    # 提前校验 ISO 时间格式，避免派发无效指令
+    # 提前校验 ISO 时间格式并规范时区（无时区串自动附着 WORLD_TIMEZONE，防止 naive/aware 混用报错）
+    parsed_new_time = None
     if new_time:
-        try:
-            datetime.fromisoformat(new_time)
-        except (ValueError, TypeError):
-            raise HTTPException(status_code=400, detail=f"Invalid time format: {new_time}") from None
+        parsed_new_time = parse_world_time(new_time)
+        if parsed_new_time is None:
+            raise HTTPException(status_code=400, detail=f"Invalid time format: {new_time}")
 
     world_engine = get_world_engine()
     if world_engine is None:
@@ -245,35 +260,32 @@ async def reset_world_time(
     await clear_wakeup_schedule(redis)
 
     # 如果指定了新时间，直接写入（保留单调递增的 world_engine.tick_id，避免重置为 0 引发事件唯一键冲突）
-    if new_time:
-        try:
-            parsed = datetime.fromisoformat(new_time)
-            preserved_tick_id = str(world_engine.tick_id)
-            await redis.hset(
-                TIME_KEY,
-                mapping={
-                    "world_time": parsed.isoformat(),
-                    "tick_id": preserved_tick_id,
-                    "day_phase": compute_day_phase(parsed.hour),
-                    "season": compute_season(parsed.month),
-                },
-            )
-            # 同步到主哈希
-            await redis.hset(
-                "world:state",
-                mapping={
-                    "world_time": parsed.isoformat(),
-                    "tick_id": preserved_tick_id,
-                },
-            )
-            logger.info("world_time_reset", old_time=old_time, new_time=parsed.isoformat(), source="api_specified")
-            return {
-                "message": "World time reset successfully",
-                "old_time": old_time,
-                "new_time": parsed.isoformat(),
-            }
-        except (ValueError, TypeError):
-            raise HTTPException(status_code=400, detail=f"Invalid time format: {new_time}") from None
+    if parsed_new_time is not None:
+        parsed = parsed_new_time
+        preserved_tick_id = str(world_engine.tick_id)
+        await redis.hset(
+            TIME_KEY,
+            mapping={
+                "world_time": parsed.isoformat(),
+                "tick_id": preserved_tick_id,
+                "day_phase": compute_day_phase(parsed.hour),
+                "season": compute_season(parsed.month),
+            },
+        )
+        # 同步到主哈希
+        await redis.hset(
+            "world:state",
+            mapping={
+                "world_time": parsed.isoformat(),
+                "tick_id": preserved_tick_id,
+            },
+        )
+        logger.info("world_time_reset", old_time=old_time, new_time=parsed.isoformat(), source="api_specified")
+        return {
+            "message": "World time reset successfully",
+            "old_time": old_time,
+            "new_time": parsed.isoformat(),
+        }
 
     logger.info(
         "world_time_reset", old_time=old_time, new_time="(will reinitialize on next tick)", source="api_default"
@@ -319,8 +331,9 @@ async def get_admin_status(user: AdminOrOperator) -> dict[str, Any]:
                     current_world_time = wt_raw
             if not cluster_world_running:
                 ws = await redis.hgetall("world:state")
-                if ws and ws.get("tick_id"):
-                    cluster_tick_id = int(ws["tick_id"])
+                parsed_ws_tick = _parse_tick_id(ws.get("tick_id") if ws else None)
+                if parsed_ws_tick is not None:
+                    cluster_tick_id = parsed_ws_tick
                     cluster_world_running = True
         except Exception:
             pass
@@ -358,179 +371,6 @@ async def get_admin_status(user: AdminOrOperator) -> dict[str, Any]:
             "movement_system": movement_system is not None,
             "scenes_loaded": len(scene_loader.get_all_scenes()) if scene_loader else 0,
         },
-    }
-
-
-# === Phase 2 API：角色卡导入 ===
-
-
-@router.post("/characters/import", dependencies=[Depends(rate_limit("char_import", 10, 60))])
-async def import_character_card(
-    payload: BodyDict,
-    user: Admin,
-) -> dict[str, Any]:
-    """导入角色卡 YAML 文件
-
-    通过 JSON body 提供 yaml 字段（值为 YAML 字符串）。
-    同名角色将更新档案与初始状态，保留历史数据（记忆/行为/关系）。
-
-    Args:
-        payload: JSON body，包含 yaml 字段
-
-    Returns:
-        创建或更新的角色信息
-    """
-    redis = get_redis()
-    if not redis:
-        raise HTTPException(status_code=503, detail="Redis not connected")
-
-    yaml_text = payload.get("yaml")
-    if not yaml_text:
-        raise HTTPException(
-            status_code=422,
-            detail="请在 JSON body 中提供 yaml 字段",
-        )
-
-    try:
-        data = yaml.safe_load(yaml_text)
-    except yaml.YAMLError as e:
-        raise HTTPException(status_code=400, detail=f"YAML 解析失败: {e}") from e
-
-    async with db.session() as session:
-        repo = CharacterRepository(session)
-        importer = CharacterImporter(session, redis)
-
-        # 同名角色：默认仅热更静态档案（保留运行期存档），传入 reset_state=True 才重置初始状态
-        reset_state = bool(payload.get("reset_state", False))
-        name = data.get("name") if isinstance(data, dict) else None
-        existing = await repo.get_by_name(name) if name else None
-        updated = False
-        character: Any = None
-
-        try:
-            if existing:
-                character = await importer.update_from_dict(existing, data, reset_state=reset_state)
-                updated = True
-            else:
-                character = await importer.import_from_dict(data)
-        except Exception as e:
-            raise HTTPException(status_code=400, detail=f"角色卡校验失败: {e}") from e
-
-    return {
-        "message": "角色更新成功" if updated else "角色导入成功",
-        "updated": updated,
-        "character": {
-            "id": str(character.id),
-            "name": character.name,
-            "age": character.age,
-            "occupation": character.occupation,
-        },
-    }
-
-
-@router.post("/characters/import-batch", response_model=FlexibleOut)
-async def import_characters_batch(
-    payload: BodyDict,
-    user: Admin,
-) -> dict[str, Any]:
-    """批量导入角色卡（多角色 YAML，用 --- 分隔）
-
-    Args:
-        payload: JSON body，包含 yaml 字段（多角色 YAML 文本）
-
-    Returns:
-        导入结果统计
-    """
-    redis = get_redis()
-    if not redis:
-        raise HTTPException(status_code=503, detail="Redis not connected")
-
-    yaml_text = payload.get("yaml")
-    if not yaml_text:
-        raise HTTPException(
-            status_code=422,
-            detail="请在 JSON body 中提供 yaml 字段",
-        )
-
-    # 解析多文档 YAML（--- 分隔）
-    try:
-        docs = list(yaml.safe_load_all(yaml_text))
-    except yaml.YAMLError as e:
-        raise HTTPException(status_code=400, detail=f"YAML 解析失败: {e}") from e
-
-    docs = [d for d in docs if d]  # 过滤空文档
-
-    async with db.session() as session:
-        repo = CharacterRepository(session)
-        importer = CharacterImporter(session, redis)
-        reset_state = bool(payload.get("reset_state", False))
-        characters = []
-        updated_count = 0
-        for i, data in enumerate(docs):
-            try:
-                # 单条包裹 SAVEPOINT，避免某条失败毒化整个批量事务
-                async with session.begin_nested():
-                    name = data.get("name") if isinstance(data, dict) else None
-                    existing = await repo.get_by_name(name) if name else None
-                    if existing:
-                        character = await importer.update_from_dict(existing, data, reset_state=reset_state)
-                        updated_count += 1
-                    else:
-                        character = await importer.import_from_dict(data)
-                characters.append(character)
-            except Exception as e:
-                logger.warning("batch_import_item_failed", index=i, error=str(e))
-
-    return {
-        "message": f"批量完成: 新增 {len(characters) - updated_count} 个，更新 {updated_count} 个",
-        "characters": [{"id": str(c.id), "name": c.name} for c in characters],
-        "total": len(characters),
-        "updated": updated_count,
-        "created": len(characters) - updated_count,
-    }
-
-
-@router.delete("/characters/{character_id}", response_model=FlexibleOut)
-async def delete_character(
-    character_id: UUID,
-    user: Admin,
-) -> dict[str, Any]:
-    """删除角色及其所有相关数据（管理接口，仅 admin）
-
-    删除范围（依赖 PG ON DELETE CASCADE 自动级联）：
-    - characters / character_states / character_state_history
-    - action_records / memory_episodes / reflections / reflection_sources
-    - plans / person_memories / conversations→messages / relations / character_diaries
-    - Redis 状态键 char:{id}:state
-
-    Args:
-        character_id: 角色 ID
-
-    Returns:
-        删除结果
-
-    Raises:
-        404: 角色不存在
-    """
-    redis = get_redis()
-
-    async with db.session() as session:
-        repo = CharacterRepository(session)
-        deleted = await repo.delete_character(character_id, redis)
-
-    if not deleted:
-        raise HTTPException(status_code=404, detail=f"角色不存在: {character_id}")
-
-    logger.info(
-        "admin_character_deleted",
-        character_id=str(character_id),
-        operator=user.get("user_id"),
-    )
-
-    return {
-        "success": True,
-        "message": f"角色 {character_id} 已删除",
-        "character_id": str(character_id),
     }
 
 
@@ -814,8 +654,8 @@ async def get_detailed_metrics(user: AdminOrOperator) -> dict[str, Any]:
         if redis:
             try:
                 redis_tick_id = await redis.hget("world:state", "tick_id")
-                if redis_tick_id:
-                    redis_tick_int = int(redis_tick_id)
+                redis_tick_int = _parse_tick_id(redis_tick_id)
+                if redis_tick_int is not None:
                     if not result["world"].get("current_tick_id") or result["world"]["current_tick_id"] == 0:
                         result["world"]["current_tick_id"] = redis_tick_int
                     if not result["world"].get("tick_total") or result["world"]["tick_total"] == 0:
