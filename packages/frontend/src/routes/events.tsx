@@ -74,9 +74,12 @@ const filterTabs = [
   { key: "event", label: "事件", icon: "✨" },
 ];
 
-// 格式化时间
+// 格式化时间（防御空串或非法时间戳渲染 Invalid Date）
 function formatTime(dateStr: string): string {
-  return new Date(dateStr).toLocaleString("zh-CN", {
+  if (!dateStr) return "—";
+  const date = new Date(dateStr);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString("zh-CN", {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",

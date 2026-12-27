@@ -276,7 +276,9 @@ function ActionsPage() {
                     result:
                       typeof action.result === "string"
                         ? action.result
-                        : JSON.stringify(action.result),
+                        : typeof action.result === "object" && !Array.isArray(action.result)
+                          ? (action.result as Record<string, unknown>)
+                          : JSON.stringify(action.result),
                   }
                 : {})}
               {...(action.reason !== undefined && action.reason !== null

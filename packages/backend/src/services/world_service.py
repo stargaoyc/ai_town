@@ -52,7 +52,7 @@ class WorldService:
             except (TypeError, ValueError):
                 tick_id = 0
         world_time_raw = str(state.get("world_time", ""))
-        weather = str(state.get("weather", "sunny"))
+        weather = str(state.get("weather", "sunny")).strip().strip('"') or "sunny".strip().strip('"') or "sunny"
         temperature = state.get("temperature")
 
         active_characters = 0

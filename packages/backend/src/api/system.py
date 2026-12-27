@@ -77,8 +77,8 @@ async def health() -> HealthOut:
                         except (TypeError, ValueError):
                             pass
                     current_world_time = {
-                        "world_time": str(ws.get("world_time", "")),
-                        "weather": str(ws.get("weather", "sunny")),
+                        "world_time": str(ws.get("world_time", "")).strip().strip('"'),
+                        "weather": str(ws.get("weather", "sunny")).strip().strip('"') or "sunny",
                     }
             except Exception as exc:
                 logger.debug("health_world_state_read_failed", error=str(exc))

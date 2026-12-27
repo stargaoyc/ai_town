@@ -94,8 +94,13 @@ async def send_commitment_followup(
     async with db.session() as session:
         conv_repo = ConversationRepository(session)
         msg_repo = MessageRepository(session)
-        convs = await conv_repo.list_by_character(character_id=character_id, limit=100)
-        target_convs = [c for c in convs if c.user_id == user_id]
+        if hasattr(conv_repo, "list_by_user_and_character"):
+            target_convs = await conv_repo.list_by_user_and_character(
+                user_id=user_id, character_id=character_id, limit=20
+            )
+        else:
+            convs = await conv_repo.list_by_character(character_id=character_id, limit=100)
+            target_convs = [c for c in convs if c.user_id == user_id]
         if not target_convs:
             platform = "qq" if user_id.startswith("qq_") else "web"
             created_conv = await conv_repo.get_or_create(character_id=character_id, user_id=user_id, platform=platform)

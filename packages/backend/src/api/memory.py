@@ -19,7 +19,7 @@ from src.auth.rbac import (
     assert_owner_or_privileged,
     require_role,
 )
-from src.core.clock import world_time_from_state
+from src.core.clock import format_memory_time_tag, world_time_from_state
 from src.db.models import MemoryEpisode
 from src.db.repositories import CharacterRepository, ConversationRepository, MessageRepository
 from src.db.session import db as db
@@ -375,7 +375,8 @@ def render_keepsake_markdown(
         lines.append("## 共同记下的点滴")
         for f in facts:
             badge = "（已确认）" if f.get("trust_level") == "user_confirmed" else ""
-            lines.append(f"- {f.get('content', '')}{badge}")
+            ts_tag = format_memory_time_tag(f.get("created_at"))
+            lines.append(f"- {ts_tag}{f.get('content', '')}{badge}")
         lines.append("")
     if gifts:
         lines.extend(["## 寄往小镇的礼物与心意", *[f"- {g}" for g in gifts], ""])
@@ -411,8 +412,12 @@ async def export_character_keepsake(
         if char is None:
             raise HTTPException(status_code=404, detail="Character not found")
 
-        convs = await ConversationRepository(session).list_by_character(cid, limit=100)
-        own_convs = [c for c in convs if c.user_id == target_user_id]
+        conv_repo = ConversationRepository(session)
+        if hasattr(conv_repo, "list_by_user_and_character"):
+            own_convs = await conv_repo.list_by_user_and_character(target_user_id, cid, limit=20)
+        else:
+            convs = await conv_repo.list_by_character(cid, limit=100)
+            own_convs = [c for c in convs if c.user_id == target_user_id]
         msg_repo = MessageRepository(session)
         collected_msgs: list[dict[str, Any]] = []
         for conv in own_convs:
@@ -429,19 +434,20 @@ async def export_character_keepsake(
         collected_msgs.sort(key=lambda item: item["created_at"])
         recent_messages = collected_msgs[-message_limit:]
 
+        # 精确匹配寄件人标记并下推至 SQL WHERE，避免全站其他用户送礼超过 20 条时挤出本人礼物记录
+        gift_marker = f"远方朋友 {target_user_id} 寄来的"
         gift_rows = (
             await session.execute(
                 select(MemoryEpisode.content)
                 .where(
                     MemoryEpisode.character_id == cid,
                     MemoryEpisode.action_id == "receive_user_gift",
+                    MemoryEpisode.content.contains(gift_marker, autoescape=True),
                 )
                 .order_by(MemoryEpisode.timestamp.desc())
                 .limit(20)
             )
         ).scalars()
-        # 精确匹配寄件人标记，防止子串匹配导致跨用户礼物泄漏（如 user 与 user_2）
-        gift_marker = f"远方朋友 {target_user_id} 寄来的"
         gifts = [str(g) for g in gift_rows if gift_marker in str(g)]
 
     pm_service = _get_person_memory_service()

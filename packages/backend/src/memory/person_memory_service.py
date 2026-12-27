@@ -721,12 +721,15 @@ class PersonMemoryService:
         memory = await self.get_memory(character_id, user_id)
         profile = str(memory.get("content") or "").strip() if memory else ""
 
+        from src.core.clock import format_memory_time_tag
+
         async with self.session_factory() as session:
             stmt = (
                 select(
                     PersonMemoryEntry.content,
                     PersonMemoryEntry.embedding,
                     PersonMemoryEntry.trust_level,
+                    PersonMemoryEntry.created_at,
                 )
                 .where(
                     PersonMemoryEntry.character_id == character_id,
@@ -743,8 +746,11 @@ class PersonMemoryService:
                 text_val = str(row[0])
                 emb_val = row[1]
                 trust_val = str(row[2]) if len(row) > 2 and row[2] else TrustLevel.USER_CLAIMED.value
+                ts_prefix = format_memory_time_tag(row[3]) if len(row) > 3 else ""
                 display_fact = (
-                    f"{text_val}（近期情绪推测，待确认）" if trust_val == TrustLevel.USER_TENTATIVE.value else text_val
+                    f"{ts_prefix}{text_val}（近期情绪推测，待确认）"
+                    if trust_val == TrustLevel.USER_TENTATIVE.value
+                    else f"{ts_prefix}{text_val}"
                 )
                 rows.append((display_fact, emb_val))
 

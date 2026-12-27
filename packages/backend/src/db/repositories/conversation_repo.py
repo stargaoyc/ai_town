@@ -160,6 +160,25 @@ class ConversationRepository(BaseRepository[Conversation]):
         await self.session.execute(stmt)
         await self.session.flush()
 
+    async def list_by_user_and_character(
+        self,
+        user_id: str,
+        character_id: UUID,
+        limit: int = 20,
+    ) -> list[Conversation]:
+        """精确按 (user_id, character_id) 查询该用户的全部平台会话（不受单角色百人活跃会话截断影响）。"""
+        stmt = (
+            select(Conversation)
+            .where(
+                Conversation.user_id == user_id,
+                Conversation.character_id == character_id,
+            )
+            .order_by(Conversation.last_message_at.desc().nullslast())
+            .limit(limit)
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars())
+
     async def list_by_character(
         self,
         character_id: UUID,

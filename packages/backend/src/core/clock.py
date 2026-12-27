@@ -111,3 +111,20 @@ def is_action_active(current_action: dict[str, Any] | None, world_now: datetime 
     if world_now.tzinfo is None:
         world_now = world_now.replace(tzinfo=WORLD_TIMEZONE)
     return world_now < end_dt
+
+
+def format_memory_time_tag(ts: Any, *, include_time: bool = False) -> str:
+    """将记忆时间戳格式化为紧凑日期前缀（如 `[2026-12-24] ` 或 `[12-24 14:30] `），防止长程记忆时间线扁平化。
+
+    时间戳缺失或无法解析时返回空串，保持向后兼容。
+    """
+    if ts is None:
+        return ""
+    if isinstance(ts, datetime):
+        dt: datetime | None = ts if ts.tzinfo is not None else ts.replace(tzinfo=WORLD_TIMEZONE)
+    else:
+        dt = parse_world_time(ts)
+    if dt is None:
+        return ""
+    local_dt = dt.astimezone(WORLD_TIMEZONE)
+    return f"[{local_dt:%m-%d %H:%M}] " if include_time else f"[{local_dt:%Y-%m-%d}] "

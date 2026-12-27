@@ -1723,3 +1723,166 @@ class TestTownEndpointsRegressions:
             world_state={"tick_id": '"42"', "world_time": "2026-12-27T10:00:00+08:00"},
         )
         assert "新款手冲豆" in world_events_text
+
+    async def test_memory_time_tags_keepsake_sql_filtering_and_quoted_world_state(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from datetime import UTC
+
+        import src.api.memory as mem_api
+        import src.api.system as sys_api
+        import src.services.world_service as ws_mod
+        from src.core.character.decision_builder import format_decision_sections
+        from src.core.clock import WORLD_TIMEZONE, format_memory_time_tag
+        from src.memory.person_memory_service import PersonMemoryService
+
+        # 1. format_memory_time_tag 与 decision_builder 时间前缀（防时间线扁平化）
+        ts = datetime(2026, 12, 24, 6, 30, tzinfo=UTC)  # Asia/Shanghai 14:30
+        assert format_memory_time_tag(ts) == "[2026-12-24] "
+        assert format_memory_time_tag(ts, include_time=True) == "[12-24 14:30] "
+        assert format_memory_time_tag(None) == ""
+
+        sections = format_decision_sections(
+            character=SimpleNamespace(name="小艾", traits={}),
+            state={"location": "cafe"},
+            world={"world_time": "2026-12-27T10:00:00+08:00"},
+            context={"memories": [{"content": "在咖啡店喝了拿铁", "timestamp": ts}]},
+            candidates=[],
+        )
+        assert "[12-24 14:30] 在咖啡店喝了拿铁" in sections["memories"]
+
+        # 2. PersonMemoryService.get_relevant_context 保留 created_at 日期前缀
+        class _PmSess:
+            async def execute(self, stmt: Any) -> Any:
+                del stmt
+                return SimpleNamespace(
+                    all=lambda: [
+                        (
+                            "用户喜欢喝乌龙茶",
+                            None,
+                            "user_confirmed",
+                            datetime(2026, 12, 20, 9, 0, tzinfo=WORLD_TIMEZONE),
+                        )
+                    ]
+                )
+
+        @asynccontextmanager
+        async def _pm_factory() -> Any:
+            yield _PmSess()
+
+        pm_svc = PersonMemoryService(session_factory=_pm_factory)
+
+        async def _fake_get_mem(_cid: UUID, _uid: str) -> dict[str, Any]:
+            return {"content": "很聊得来的朋友"}
+
+        monkeypatch.setattr(pm_svc, "get_memory", _fake_get_mem)
+        pm_ctx = await pm_svc.get_relevant_context(CHAR_ID, "resident", query_hint="乌龙茶")
+        assert "[2026-12-20] 用户喜欢喝乌龙茶" in pm_ctx
+
+        # 3. export_character_keepsake 走 list_by_user_and_character + SQL WHERE 礼物下推 + 事实日期前缀
+        used_user_char_query = False
+        captured_gift_sql: list[str] = []
+        conv_id = UUID("01964000-0000-7000-8000-000000000d01")
+
+        class _KeepsakeCharRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def get_by_id(self, cid: UUID) -> Any:
+                assert cid == CHAR_ID
+                return SimpleNamespace(id=CHAR_ID, name="林汐", occupation="书店店员", traits={})
+
+        class _KeepsakeConvRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def list_by_user_and_character(self, user_id: str, character_id: UUID, limit: int = 20) -> list[Any]:
+                nonlocal used_user_char_query
+                del limit
+                assert user_id == "resident" and character_id == CHAR_ID
+                used_user_char_query = True
+                return [SimpleNamespace(id=conv_id, user_id="resident")]
+
+            async def list_by_character(self, *_a: Any, **_kw: Any) -> list[Any]:
+                raise AssertionError("should use list_by_user_and_character instead of scanning top-100")
+
+        class _KeepsakeMsgRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def list_by_conversation(self, cid: UUID, **_kw: Any) -> list[Any]:
+                assert cid == conv_id
+                return [SimpleNamespace(id=UUID(int=1), sender="user", content="早安", created_at=ts)]
+
+        class _KeepsakeSess:
+            async def execute(self, stmt: Any) -> Any:
+                captured_gift_sql.append(str(stmt))
+                return SimpleNamespace(scalars=lambda: ["收到远方朋友 resident 寄来的草莓蛋糕"])
+
+        @asynccontextmanager
+        async def _keepsake_session() -> Any:
+            yield _KeepsakeSess()
+
+        class _KeepsakePmSvc:
+            async def get_memory(self, _cid: UUID, _uid: str) -> dict[str, Any]:
+                return {"content": "喜欢逛书店"}
+
+            async def list_active_entries(self, _cid: UUID, _uid: str, limit: int = 100) -> list[dict[str, Any]]:
+                del limit
+                return [
+                    {
+                        "id": "e1",
+                        "content": "喜欢雨天读诗",
+                        "trust_level": "user_confirmed",
+                        "created_at": "2026-12-21T10:00:00+08:00",
+                    }
+                ]
+
+        monkeypatch.setattr(mem_api.db, "session", _keepsake_session)
+        monkeypatch.setattr(mem_api, "CharacterRepository", _KeepsakeCharRepo)
+        monkeypatch.setattr(mem_api, "ConversationRepository", _KeepsakeConvRepo)
+        monkeypatch.setattr(mem_api, "MessageRepository", _KeepsakeMsgRepo)
+        monkeypatch.setattr(mem_api, "_get_person_memory_service", lambda: _KeepsakePmSvc())
+
+        keepsake = await mem_api.export_character_keepsake(
+            str(CHAR_ID),
+            {"user_id": "resident", "role": "viewer"},
+            format="json",
+        )
+        assert used_user_char_query is True
+        assert captured_gift_sql and "LIKE" in captured_gift_sql[0].upper()
+        assert "- [2026-12-21] 喜欢雨天读诗（已确认）" in keepsake["markdown"]
+
+        # 4. WorldService 与 /health 剥离 Redis JSON 引号
+        class _QuotedRedis:
+            async def ping(self) -> bool:
+                return True
+
+            async def hgetall(self, key: str) -> dict[str, str]:
+                del key
+                return {"tick_id": '"12"', "world_time": '"2026-12-27T09:00:00+08:00"', "weather": '"rainy"'}
+
+        class _CountSess:
+            async def execute(self, stmt: Any) -> Any:
+                del stmt
+                return SimpleNamespace(scalar_one=lambda: 3)
+
+        monkeypatch.setattr(ws_mod, "get_redis", lambda: _QuotedRedis())
+        world_state = await ws_mod.WorldService(cast(Any, _CountSess())).get_world_state()
+        assert world_state is not None
+        assert world_state["weather"] == "rainy"
+        assert world_state["tick_id"] == 12
+
+        monkeypatch.setattr(sys_api, "get_redis", lambda: _QuotedRedis())
+        monkeypatch.setattr(sys_api, "get_world_engine", lambda: None)
+        monkeypatch.setattr(sys_api, "get_llm", lambda: object())
+        monkeypatch.setattr(sys_api, "get_registry", lambda: object())
+        monkeypatch.setattr(sys_api, "get_character_engine", lambda: None)
+        monkeypatch.setattr(sys_api, "get_embedding_worker", lambda: None)
+        monkeypatch.setattr(sys_api, "get_partition_scheduler", lambda: None)
+        monkeypatch.setattr(sys_api, "get_onebot_adapter", lambda: None)
+        health_out = await sys_api.health()
+        assert health_out.current_world_time == {
+            "world_time": "2026-12-27T09:00:00+08:00",
+            "weather": "rainy",
+        }

@@ -239,17 +239,17 @@ def format_decision_sections(
         for a in candidates
     )
 
+    from src.core.clock import format_memory_time_tag
+
     memories = (context.get("memories") or [])[:10]
-    memories_text = (
-        "\n".join(
-            m.get("content", str(m))[:_DECISION_ITEM_MAX_CHARS]
-            if isinstance(m, dict)
-            else str(m)[:_DECISION_ITEM_MAX_CHARS]
-            for m in memories
-        )
-        if memories
-        else "暂无相关记忆"
-    )
+    memory_lines: list[str] = []
+    for m in memories:
+        if isinstance(m, dict):
+            ts_tag = format_memory_time_tag(m.get("timestamp"), include_time=True)
+            memory_lines.append(f"{ts_tag}{m.get('content', str(m))}"[:_DECISION_ITEM_MAX_CHARS])
+        else:
+            memory_lines.append(str(m)[:_DECISION_ITEM_MAX_CHARS])
+    memories_text = "\n".join(memory_lines) if memory_lines else "暂无相关记忆"
 
     plan_lines = []
     for p in (context.get("plans") or [])[:6]:

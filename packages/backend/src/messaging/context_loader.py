@@ -344,12 +344,16 @@ class ChatContextMixin:
                         ]
 
                     if memories:
+                        from src.core.clock import format_memory_time_tag
+
                         lines = []
                         for mem in memories[:12]:
                             content = str(mem.get("content", ""))
                             if not content:
                                 continue
-                            lines.append(f"- {content[:_COGNITION_ITEM_MAX_CHARS]}")
+                            ts_tag = format_memory_time_tag(mem.get("timestamp"), include_time=True)
+                            entry_text = f"{ts_tag}{content}"[:_COGNITION_ITEM_MAX_CHARS]
+                            lines.append(f"- {entry_text}")
                         if lines:
                             experiences_text = "\n".join(lines)
                 except Exception as e:
