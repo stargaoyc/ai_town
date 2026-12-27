@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Mapping
 from typing import Any
 from uuid import UUID
 
@@ -137,15 +138,18 @@ async def filter_due_characters(
         return list(character_ids)
 
 
-def compute_clock_multiplier_from_world(world_state: dict[str, Any] | None) -> float | None:
-    """从世界状态字典安全解析时钟倍率（虚拟分钟/真实秒）。"""
+def compute_clock_multiplier_from_world(world_state: Mapping[Any, Any] | None) -> float | None:
+    """从世界状态字典安全解析时钟倍率（虚拟分钟/真实秒），兼容 bytes 键与引号包裹。"""
     if not world_state:
         return None
     raw = world_state.get("clock_multiplier")
     if raw is None:
+        raw = world_state.get(b"clock_multiplier")
+    if raw is None:
         return None
     try:
-        val = float(str(raw).strip('"'))
+        text = raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)
+        val = float(text.strip().strip('"'))
         return val if val > 0 else None
     except (TypeError, ValueError):
         return None

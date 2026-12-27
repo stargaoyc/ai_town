@@ -64,6 +64,18 @@ return 1
 FENCE_EPOCH_KEY = "world:fence:epoch"
 
 
+def _parse_tick_id(raw: Any) -> int | None:
+    """容错解析 Redis tick_id（兼容 bytes 与 JSON 引号包裹字符串）。"""
+    if raw is None:
+        return None
+    try:
+        text = raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)
+        cleaned = text.strip().strip('"')
+        return int(cleaned) if cleaned else None
+    except (TypeError, ValueError):
+        return None
+
+
 def collect_changed_events(
     world_state: dict[str, Any],
     last: dict[str, Any],
@@ -216,8 +228,9 @@ class WorldEngine:
         # 从 Redis 恢复上次的 tick_id
         try:
             last_tick = await self.redis.hget("world:state", "tick_id")
-            if last_tick:
-                self.tick_id = int(last_tick)
+            parsed_tick = _parse_tick_id(last_tick)
+            if parsed_tick is not None:
+                self.tick_id = parsed_tick
                 logger.info("world_engine_tick_id_restored", tick_id=self.tick_id)
             else:
                 logger.info("world_engine_starting_no_previous_tick")
@@ -315,8 +328,9 @@ class WorldEngine:
                     # 防止备节点仍持启动期旧 tick_id 导致世界时钟倒退及 world_events 唯一键冲突
                     try:
                         raw_tick = await self.redis.hget("world:state", "tick_id")
-                        if raw_tick:
-                            self.tick_id = max(self.tick_id, int(raw_tick))
+                        parsed_tick = _parse_tick_id(raw_tick)
+                        if parsed_tick is not None:
+                            self.tick_id = max(self.tick_id, parsed_tick)
                             WORLD_TICK_ID.set(self.tick_id)
                         baseline = await self.redis.hgetall(self.BASELINE_KEY)
                         if baseline:
@@ -570,11 +584,11 @@ class WorldEngine:
         weather_raw = state.get("weather", "sunny")
         temperature = state.get("temperature")
         if isinstance(weather_raw, dict):
-            weather = str(weather_raw.get("weather", "sunny"))
+            weather = str(weather_raw.get("weather", "sunny")).strip().strip('"') or "sunny"
             if temperature is None:
                 temperature = weather_raw.get("temperature")
         else:
-            weather = str(weather_raw) if weather_raw else "sunny"
+            weather = str(weather_raw or "sunny").strip().strip('"') or "sunny"
 
         mapping: dict[str, str] = {
             "tick_id": str(self.tick_id),

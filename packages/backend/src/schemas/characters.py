@@ -18,6 +18,8 @@ class CharacterItem(BaseModel):
     avatar_url: str | None = None
     traits: dict[str, Any] | None = None
     backstory: str | None = None
+    location: str | None = None
+    mood: str | None = None
 
 
 class CharacterListOut(BaseModel):

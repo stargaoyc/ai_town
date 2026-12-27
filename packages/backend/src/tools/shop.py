@@ -547,9 +547,9 @@ async def buy_item(
     else:
         res_key = _resource_key_for_item(item, market_resources)
         if res_key is not None and market_resources[res_key].get("inventory") is not None:
-            ok, left = await _try_deduct_market_resource_inventory(res_key, quantity)
+            ok, market_left = await _try_deduct_market_resource_inventory(res_key, quantity)
             if not ok:
-                avail = max(0, left or 0)
+                avail = max(0, market_left or 0)
                 return _error_result(
                     "buy",
                     item_id,
@@ -558,7 +558,9 @@ async def buy_item(
                     unit_price=unit_price,
                 )
             remaining_stock = (
-                left if left is not None else max(0, int(market_resources[res_key]["inventory"]) - quantity)
+                market_left
+                if market_left is not None
+                else max(0, int(market_resources[res_key]["inventory"]) - quantity)
             )
 
     # 计算 deltas

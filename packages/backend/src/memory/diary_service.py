@@ -283,9 +283,14 @@ class DiaryService:
         skipped = 0
         failed = 0
 
-        # 幂等 SQL：显式锚定 Asia/Shanghai 虚拟墙钟时区，杜绝 UTC 云库偏移 8 小时；
-        # 对于夜间窗口（22:00-次日 06:00）的日报，统一减 6 小时归属同一“虚拟夜班日”，防止跨 00:00 一晚写两篇
+        # 批量幂等查询（24 次单查 -> 1 次批量 SELECT）：兼容仅实现 fetchone() 的轻量单测替身
         if period == "day":
+            batch_idempotency_sql = """
+                SELECT DISTINCT character_id FROM character_diaries
+                WHERE period = :period
+                  AND ((diary_date - INTERVAL '6 hours') AT TIME ZONE 'Asia/Shanghai')::date
+                    = (((:world_date) - INTERVAL '6 hours') AT TIME ZONE 'Asia/Shanghai')::date
+            """
             idempotency_sql = """
                 SELECT 1 FROM character_diaries
                 WHERE character_id = :cid AND period = :period
@@ -294,6 +299,12 @@ class DiaryService:
                 LIMIT 1
             """
         else:
+            batch_idempotency_sql = """
+                SELECT DISTINCT character_id FROM character_diaries
+                WHERE period = :period
+                  AND (diary_date AT TIME ZONE 'Asia/Shanghai')::date
+                    = ((:world_date) AT TIME ZONE 'Asia/Shanghai')::date
+            """
             idempotency_sql = """
                 SELECT 1 FROM character_diaries
                 WHERE character_id = :cid AND period = :period
@@ -302,27 +313,45 @@ class DiaryService:
                 LIMIT 1
             """
 
+        existing_ids: set[str] | None = None
+        if characters:
+            try:
+                async with self.session_factory() as session:
+                    batch_res = await session.execute(
+                        text(batch_idempotency_sql),
+                        {"period": period, "world_date": world_now},
+                    )
+                    if hasattr(batch_res, "scalars"):
+                        existing_ids = {str(cid) for cid in batch_res.scalars()}
+            except (KeyError, AttributeError, TypeError):
+                existing_ids = None
+
         for char in characters:
             try:
                 # 幂等检查：当前「世界日」该周期日记已存在则跳过
-                async with self.session_factory() as session:
-                    exists = await session.execute(
-                        text(idempotency_sql),
-                        {
-                            "cid": str(char.id),
-                            "period": period,
-                            "world_date": world_now,
-                        },
-                    )
-                    if exists.fetchone() is not None:
-                        skipped += 1
-                        logger.debug(
-                            "diary_batch_character_skipped",
-                            character_id=str(char.id),
-                            character_name=char.name,
-                            period=period,
+                already_exists = False
+                if existing_ids is not None:
+                    already_exists = str(char.id) in existing_ids
+                else:
+                    async with self.session_factory() as session:
+                        exists = await session.execute(
+                            text(idempotency_sql),
+                            {
+                                "cid": str(char.id),
+                                "period": period,
+                                "world_date": world_now,
+                            },
                         )
-                        continue
+                        already_exists = exists.fetchone() is not None
+                if already_exists:
+                    skipped += 1
+                    logger.debug(
+                        "diary_batch_character_skipped",
+                        character_id=str(char.id),
+                        character_name=char.name,
+                        period=period,
+                    )
+                    continue
 
                 # 必须透传世界时间：缺省会回落 real_now，
                 # diary_date 落真实日历而幂等键比对世界日历 → 触发窗内每轮重复生成

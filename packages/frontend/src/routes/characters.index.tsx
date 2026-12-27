@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { motion, AnimatePresence } from "framer-motion";
 import { useMemo, useState } from "react";
-import { Trash2, AlertTriangle, Search, MessageCircle, Clock } from "lucide-react";
+import { Trash2, AlertTriangle, Search, MessageCircle, Clock, MapPin } from "lucide-react";
 import {
   ErrorDisplay,
   StatusBadge,
@@ -12,6 +12,8 @@ import {
   AnimeButton,
 } from "@/components/ui";
 import { CharacterAvatar } from "@/components/CharacterAvatar";
+import { MOOD_EMOJI } from "@/components/map/mapConstants";
+import { describeMood, describeScene } from "@/lib/companionStatus";
 import { formatRelativeTime } from "@/lib/format";
 import { useCharacters, useConversations, useDeleteCharacter } from "@/lib/queries";
 import { useAuthStore } from "@/stores/auth";
@@ -73,10 +75,13 @@ function CharactersListPage() {
       const personality = Array.isArray(char.traits?.personality)
         ? (char.traits.personality as string[]).join(" ")
         : "";
+      const sceneLabel = char.location ? describeScene(char.location, char.location) : "";
       return (
         char.name.toLowerCase().includes(queryLower) ||
         (char.occupation ?? "").toLowerCase().includes(queryLower) ||
         (char.backstory ?? "").toLowerCase().includes(queryLower) ||
+        sceneLabel.toLowerCase().includes(queryLower) ||
+        (char.location ?? "").toLowerCase().includes(queryLower) ||
         personality.toLowerCase().includes(queryLower)
       );
     });
@@ -135,8 +140,8 @@ function CharactersListPage() {
             <input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜索姓名、职业或性格..."
-              className="pl-9 pr-3 py-1.5 rounded-xl bg-white/70 border border-white/60 text-xs text-twilight-600 placeholder-twilight-300 focus:outline-none focus:border-sakura-300 w-48"
+              placeholder="搜索姓名、职业、性格或场景..."
+              className="pl-9 pr-3 py-1.5 rounded-xl bg-white/70 border border-white/60 text-xs text-twilight-600 placeholder-twilight-300 focus:outline-none focus:border-sakura-300 w-52"
             />
           </div>
           {canAccessDirector && (
@@ -200,6 +205,7 @@ function CharactersListPage() {
                           : undefined
                       }
                       occupation={char.occupation}
+                      moodEmoji={char.mood ? (MOOD_EMOJI[char.mood] ?? null) : null}
                       size="md"
                       className="group-hover:scale-105 transition-transform shrink-0"
                     />
@@ -219,9 +225,22 @@ function CharactersListPage() {
                           </span>
                         )}
                       </div>
-                      <div className="text-sm text-twilight-400">
-                        {char.age ? `${char.age}岁 · ` : ""}
-                        {char.occupation ?? "未知职业"}
+                      <div className="text-sm text-twilight-400 flex items-center gap-2 flex-wrap">
+                        <span>
+                          {char.age ? `${char.age}岁 · ` : ""}
+                          {char.occupation ?? "未知职业"}
+                        </span>
+                        {char.location && (
+                          <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[11px] bg-sakura-50/75 text-sakura-600 border border-sakura-200/50">
+                            <MapPin className="w-3 h-3 shrink-0" />
+                            {describeScene(char.location, char.location)}
+                          </span>
+                        )}
+                        {char.mood && (
+                          <span className="text-xs text-twilight-400">
+                            {MOOD_EMOJI[char.mood] ?? "😌"} {describeMood(char.mood)}
+                          </span>
+                        )}
                       </div>
                       {char.backstory && (
                         <div className="text-xs text-twilight-300 mt-1 line-clamp-1">

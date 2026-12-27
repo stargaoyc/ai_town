@@ -230,8 +230,6 @@ class TestPersonMemoryAndFactsRegressions:
         assert sess.scalar_calls == 1
 
     async def test_character_fact_service_bitemporal_supersede_and_graph_context(self) -> None:
-        from datetime import timedelta
-
         from src.db.models import CharacterFact
         from src.memory.fact_ledger_service import CharacterFactService
 
@@ -274,8 +272,6 @@ class TestPersonMemoryAndFactsRegressions:
         assert all("抹茶蛋糕" not in ln for ln in lines)
 
     async def test_character_fact_trust_guard_attribution_and_procedural_habit(self) -> None:
-        from datetime import timedelta
-
         from src.db.models import CharacterFact
         from src.memory.admission import TrustLevel
         from src.memory.fact_ledger_service import PROCEDURAL_HABIT_PREDICATE, CharacterFactService
@@ -879,8 +875,6 @@ class TestMemoryRetrievalWorkerAndLLMRegressions:
     async def test_procedural_habits_capped_at_max_active(self) -> None:
         from datetime import timedelta
 
-        from datetime import timedelta
-
         from src.db.models import CharacterFact
         from src.memory.fact_ledger_service import (
             MAX_ACTIVE_PROCEDURAL_HABITS,
@@ -1007,8 +1001,6 @@ class TestMemoryRetrievalWorkerAndLLMRegressions:
         assert entity_only[0]["id"] == UUID(int=11)
 
     async def test_build_graph_context_reserves_slots_for_semantic_facts_against_habits(self) -> None:
-        from datetime import timedelta
-
         from src.db.models import CharacterFact
         from src.memory.fact_ledger_service import PROCEDURAL_HABIT_PREDICATE, CharacterFactService
 

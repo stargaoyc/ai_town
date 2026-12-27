@@ -205,14 +205,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             logger.warning("partition_pre_create_failed", error=str(e), exc_info=True)
 
     # 1.5 EMBEDDING_DIM 与物理列一致性（纵深防御 + 自动对齐）
-    # 先幂等同步：维度对齐是配置驱动的数据维护（换模型改 env 后重启即生效，
-    # 无需新增迁移）；再校验：sync 修复失败/漏跑时 fail-fast 拦截启动，
-    # 避免错配潜伏到首次向量写入才以运行时报错暴露
+    # 仅承载后台 Worker 的实例执行 DDL 维度对齐；API-only 无状态副本仅执行只读校验，避免多副本并发 DDL 竞争
     from src.db.embedding_dim_sync import sync_embedding_dim
     from src.db.session import db as _db
     from src.security.startup_checks import check_embedding_dim
 
-    await sync_embedding_dim(_db.session)
+    if settings.run_background_workers:
+        await sync_embedding_dim(_db.session)
     await check_embedding_dim(_db.session)
 
     # 2. 初始化 LLM 客户端
@@ -265,15 +264,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception as e:
         logger.error("scene_loader_init_failed", error=str(e), exc_info=True)
 
-    # 2.6 启动时从 PG 回灌 Redis 缺失的实时状态与场景占用（在 SceneLoader 就绪后执行，确保空场景一并清零）
-    try:
-        from src.core.rehydration import rehydrate_states
+    # 2.6 启动时从 PG 回灌 Redis 缺失的实时状态与场景占用（仅承载后台 Worker 的主实例执行，
+    # 避免 API-only 无状态副本扩缩容重启时清空/覆写独立 Worker 正在维护的实时场景占用索引）
+    if settings.run_background_workers:
+        try:
+            from src.core.rehydration import rehydrate_states
 
-        await rehydrate_states(redis)
-        logger.info("state_rehydration_completed")
-    except Exception as e:
-        logger.warning("state_rehydration_failed", error=str(e), exc_info=True)
-        # 不中断启动，引擎可从空状态重建
+            await rehydrate_states(redis)
+            logger.info("state_rehydration_completed")
+        except Exception as e:
+            logger.warning("state_rehydration_failed", error=str(e), exc_info=True)
+            # 不中断启动，引擎可从空状态重建
 
     # 3. 初始化 Action Registry
     try:

@@ -15,6 +15,8 @@ export interface Character {
   traits?: Record<string, unknown>;
   backstory?: string;
   avatar_url?: string;
+  location?: string | null;
+  mood?: string | null;
   state?: Partial<CharacterState>;
 }
 

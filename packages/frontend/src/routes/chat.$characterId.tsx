@@ -39,8 +39,15 @@ import { useVoiceInput } from "@/hooks/useVoiceInput";
 
 export const Route = createFileRoute("/chat/$characterId")({
   component: ChatPage,
+  validateSearch: (search: Record<string, unknown>): { starter?: string } => {
+    const raw = typeof search.starter === "string" ? search.starter.trim() : "";
+    return raw ? { starter: raw.slice(0, 200) } : {};
+  },
   loader: ({ params }) => ({ characterId: params.characterId }),
 });
+
+const WELLBEING_TURN_THRESHOLD = 30;
+const WELLBEING_DURATION_MS = 90 * 60 * 1000;
 
 const CQ_CODE_PATTERN = /\[CQ:[^\]]+\]/g;
 
@@ -72,9 +79,13 @@ function buildIcebreakers(
 
 function ChatPage() {
   const { characterId } = Route.useParams();
+  const { starter } = Route.useSearch();
   const queryClient = useQueryClient();
   const userId = useAuthStore((s) => s.userId);
   const [messageLimit, setMessageLimit] = useState(30);
+  const [sessionTurns, setSessionTurns] = useState(0);
+  const [wellbeingReminderVisible, setWellbeingReminderVisible] = useState(false);
+  const [wellbeingDismissed, setWellbeingDismissed] = useState(false);
   const { data: character } = useCharacter(characterId);
   const { data: digest } = useTownDigest(24);
   const { data: messages, isLoading, isFetching } = useMessages(characterId, messageLimit);
@@ -116,9 +127,24 @@ function ChatPage() {
       setOptimisticText(null);
     },
   });
-  const [input, setInput] = useState("");
+  const [input, setInput] = useState(starter ?? "");
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // 长时陪伴温和休息提示（停留满 90 分钟或单会话发送满 30 轮触发，可一键关闭且不阻断聊天）
+  useEffect(() => {
+    if (wellbeingDismissed) return;
+    const timer = window.setTimeout(() => {
+      setWellbeingReminderVisible(true);
+    }, WELLBEING_DURATION_MS);
+    return () => window.clearTimeout(timer);
+  }, [wellbeingDismissed]);
+
+  useEffect(() => {
+    if (!wellbeingDismissed && sessionTurns >= WELLBEING_TURN_THRESHOLD) {
+      setWellbeingReminderVisible(true);
+    }
+  }, [sessionTurns, wellbeingDismissed]);
 
   // 输入框随内容多行自适应增高（上限 max-h-32）
   useEffect(() => {
@@ -128,16 +154,19 @@ function ChatPage() {
     el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
   }, [input]);
 
-  // 切换角色参数时清空旧角色临时聊天态，避免跨角色直达跳转状态串台
+  // 切换角色参数时清空旧角色临时聊天态；若携带地图活故事 starter 则自动预填方便微调发送
   useEffect(() => {
-    setInput("");
+    setInput(starter ?? "");
     setMessageLimit(30);
     setWsPending(false);
     setOptimisticText(null);
     setErrorBanner(null);
     setSafetyNotice(null);
     setMemoryDrawerOpen(false);
-  }, [characterId]);
+    if (starter) {
+      textareaRef.current?.focus();
+    }
+  }, [characterId, starter]);
 
   useEffect(() => {
     if (messageLimit > 30) {
@@ -182,6 +211,7 @@ function ChatPage() {
       );
     }
     setInput("");
+    setSessionTurns((n) => n + 1);
   };
 
   const handleSend = () => sendContent(input);
@@ -305,6 +335,25 @@ function ChatPage() {
             onClick={() => setErrorBanner(null)}
             aria-label="关闭错误提示"
             className="p-0.5 rounded-lg hover:bg-red-100/80 shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {wellbeingReminderVisible && !wellbeingDismissed && (
+        <div className="mb-3 px-4 py-2.5 rounded-2xl bg-sky-soft-50/90 border border-sky-soft-200/70 text-xs text-twilight-600 flex items-center justify-between gap-2">
+          <span>
+            🌿 已经在小镇聊了好一会儿啦，记得起身喝口水、眺望窗外休息几分钟，居民们会一直等你回来。
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setWellbeingDismissed(true);
+              setWellbeingReminderVisible(false);
+            }}
+            aria-label="关闭休息提醒"
+            className="p-1 rounded-lg text-twilight-400 hover:bg-white/70 hover:text-twilight-600 shrink-0"
           >
             <X className="w-3.5 h-3.5" />
           </button>

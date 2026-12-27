@@ -218,10 +218,12 @@ async def run_reconciliation(redis: Redis, session_factory: SessionFactory) -> d
             prioritized.append(popped.decode("utf-8") if isinstance(popped, bytes | bytearray) else str(popped))
     except TypeError:
         for _ in range(100):
-            cid_raw = await redis.spop(_PRIORITIZE_KEY)
-            if cid_raw is None:
+            single_raw: Any = await redis.spop(_PRIORITIZE_KEY)
+            if single_raw is None:
                 break
-            prioritized.append(cid_raw.decode("utf-8") if isinstance(cid_raw, bytes | bytearray) else str(cid_raw))
+            prioritized.append(
+                single_raw.decode("utf-8") if isinstance(single_raw, bytes | bytearray) else str(single_raw)
+            )
     prioritized_ids: set[Any] = set()
 
     ordered: list[tuple[Character, CharacterState]] = []

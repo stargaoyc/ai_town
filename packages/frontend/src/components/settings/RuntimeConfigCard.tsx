@@ -30,19 +30,34 @@ export function RuntimeConfigCard({ isAdmin }: RuntimeConfigCardProps) {
 
   const handleSaveConfig = () => {
     const updates: Record<string, unknown> = {};
-    configItems.forEach((item) => {
-      if (editValues[item.key] !== item.current) {
-        updates[item.key] = editValues[item.key];
+    for (const item of configItems) {
+      const rawVal = editValues[item.key];
+      if (item.type === "int" || item.type === "float") {
+        const strVal = String(rawVal ?? "").trim();
+        if (!strVal) {
+          toast.error(`「${item.label}」不能为空`);
+          return;
+        }
+        const parsed = item.type === "float" ? Number(strVal) : parseInt(strVal, 10);
+        if (Number.isNaN(parsed)) {
+          toast.error(`「${item.label}」请输入有效数字`);
+          return;
+        }
+        if (parsed !== item.current) {
+          updates[item.key] = parsed;
+        }
+      } else if (rawVal !== item.current) {
+        updates[item.key] = rawVal;
       }
-    });
+    }
     if (Object.keys(updates).length === 0) return;
     updateConfig.mutate(updates, {
       onSuccess: () => {
         setHasEdits(false);
         toast.success("配置已保存");
       },
-      onError: () => {
-        toast.error("配置保存失败");
+      onError: (err) => {
+        toast.error(err instanceof Error ? err.message : "配置保存失败");
       },
     });
   };
@@ -95,7 +110,10 @@ export function RuntimeConfigCard({ isAdmin }: RuntimeConfigCardProps) {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {configItems.map((cfg) => {
               const isOverridden = cfg.overridden;
-              const isChanged = editValues[cfg.key] !== cfg.current;
+              const isChanged =
+                cfg.type === "int" || cfg.type === "float"
+                  ? String(editValues[cfg.key] ?? "") !== String(cfg.current ?? "")
+                  : editValues[cfg.key] !== cfg.current;
               return (
                 <div
                   key={cfg.key}
@@ -157,11 +175,8 @@ export function RuntimeConfigCard({ isAdmin }: RuntimeConfigCardProps) {
                         value={String(editValues[cfg.key] ?? "")}
                         onChange={(e) => {
                           if (!isAdmin) return;
-                          const val =
-                            cfg.type === "float"
-                              ? parseFloat(e.target.value)
-                              : parseInt(e.target.value, 10);
-                          setEditValues((prev) => ({ ...prev, [cfg.key]: isNaN(val) ? 0 : val }));
+                          // 编辑态保留原始字符串，允许自由清空重输或键入小数点（如 "0."），保存时统一转数值校验
+                          setEditValues((prev) => ({ ...prev, [cfg.key]: e.target.value }));
                           setHasEdits(true);
                         }}
                         className="flex-1 px-3 py-1.5 rounded-lg bg-white/60 border border-sakura-200/40 text-twilight-600 text-sm focus:outline-none focus:ring-2 focus:ring-sakura-400/30 disabled:opacity-60 disabled:cursor-not-allowed"

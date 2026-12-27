@@ -69,12 +69,15 @@ async def list_characters(limit: int = 100, active_only: bool = False) -> dict[s
         角色列表
     """
     limit = min(max(limit, 1), 200)
+    rows: list[tuple[Character, CharacterState | None]] = []
     async with db.session() as session:
         repo = CharacterRepository(session)
-        if active_only:
-            characters = (await repo.get_active_characters())[:limit]
+        if hasattr(repo, "list_with_states"):
+            rows = await repo.list_with_states(limit=limit, active_only=active_only)
+        elif active_only:
+            rows = [(c, None) for c in (await repo.get_active_characters())[:limit]]
         else:
-            characters = await repo.list_all(limit)
+            rows = [(c, None) for c in await repo.list_all(limit)]
 
     return {
         "data": [
@@ -87,10 +90,12 @@ async def list_characters(limit: int = 100, active_only: bool = False) -> dict[s
                 "avatar_url": c.avatar_url,
                 "traits": c.traits,
                 "backstory": c.backstory,
+                "location": st.location if st is not None else None,
+                "mood": st.mood if st is not None else None,
             }
-            for c in characters
+            for c, st in rows
         ],
-        "total": len(characters),
+        "total": len(rows),
     }
 
 

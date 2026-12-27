@@ -1259,6 +1259,8 @@ class TestTownEndpointsRegressions:
         import src.api.town as town_mod
         import src.memory.daily_plan_service as dps_mod
         import src.tools.shop as shop_mod
+        from src.core.world.evolutions.resource_evolution import RESOURCES_KEY
+        from src.db.session import db as session_db
         from src.modules.town.loader import SceneLoader
         from src.modules.town.schema import Scene, SceneType
 
@@ -1290,7 +1292,7 @@ class TestTownEndpointsRegressions:
             yield object()
 
         monkeypatch.setattr(chars_api, "CharacterRepository", _CharRepoStub)
-        monkeypatch.setattr(chars_api.db, "session", _fake_char_session)
+        monkeypatch.setattr(session_db, "session", _fake_char_session)
         listed = await chars_api.list_characters()
         assert listed["total"] == 1
         assert listed["data"][0]["backstory"] == "喜欢在雨天整理旧诗集"
@@ -1303,7 +1305,7 @@ class TestTownEndpointsRegressions:
                 self.inv = inv
 
             async def hgetall(self, key: str) -> dict[str, str]:
-                if key == shop_mod.RESOURCES_KEY:
+                if key == RESOURCES_KEY:
                     return {"food": json.dumps({"inventory": self.inv, "price": 15, "base_price": 15})}
                 return {}
 
@@ -1468,3 +1470,126 @@ class TestTownEndpointsRegressions:
             )
         assert exc_409.value.status_code == 409
         assert captured_expected_versions == [7]
+
+    async def test_world_engine_parse_tick_id_weather_unquote_and_bytes_multiplier(self) -> None:
+        from src.core.wakeup import compute_clock_multiplier_from_world
+        from src.core.world.engine import WorldEngine, _parse_tick_id
+
+        # 1. _parse_tick_id 兼容带引号字符串、bytes 与非法脏串
+        assert _parse_tick_id('"42"') == 42
+        assert _parse_tick_id(b'"17"') == 17
+        assert _parse_tick_id("not-a-number") is None
+
+        # 2. compute_clock_multiplier_from_world 兼容 bytes 键与引号包裹
+        assert compute_clock_multiplier_from_world({b"clock_multiplier": b'"0.5"'}) == 0.5
+        assert compute_clock_multiplier_from_world({"clock_multiplier": "0"}) is None
+
+        # 3. WorldEngine._save_world_state 剥离天气引号，杜绝污染下游展示
+        saved_maps: list[dict[str, str]] = []
+
+        class _SaveRedis:
+            async def hset(self, key: str, mapping: dict[str, str] | None = None) -> int:
+                del key
+                saved_maps.append(dict(mapping or {}))
+                return len(mapping or {})
+
+        engine = WorldEngine(cast(Redis, _SaveRedis()))
+        engine.tick_id = 12
+        await engine._save_world_state(
+            {
+                "world_time": '"2026-12-26T10:00:00+08:00"',
+                "weather": {"weather": '"foggy"', "temperature": 18},
+            }
+        )
+        assert len(saved_maps) == 1
+        assert saved_maps[0]["weather"] == "foggy"
+        assert saved_maps[0]["world_time"] == "2026-12-26T10:00:00+08:00"
+
+    async def test_list_characters_returns_live_location_mood_and_diary_batch_idempotency(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from datetime import UTC
+
+        import src.api.characters as chars_api
+        from src.db.session import db as session_db
+        from src.memory.diary_service import DiaryService
+
+        # 1. list_characters 单次 LEFT JOIN 透出 location 与 mood，供居民列表卡片直接显示
+        char_obj = SimpleNamespace(
+            id=CHAR_ID,
+            name="林汐",
+            age=21,
+            occupation="书店店员",
+            is_active=True,
+            avatar_url=None,
+            traits={"personality": ["温柔"]},
+            backstory="喜欢在雨天整理旧诗集",
+        )
+        state_obj = SimpleNamespace(location="bookstore", mood="happy")
+
+        class _JoinCharRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def list_with_states(self, *, limit: int = 100, active_only: bool = False) -> list[tuple[Any, Any]]:
+                assert limit == 100 and active_only is False
+                return [(char_obj, state_obj)]
+
+        @asynccontextmanager
+        async def _fake_session() -> Any:
+            yield object()
+
+        monkeypatch.setattr(chars_api, "CharacterRepository", _JoinCharRepo)
+        monkeypatch.setattr(session_db, "session", _fake_session)
+        listed = await chars_api.list_characters()
+        assert listed["total"] == 1
+        assert listed["data"][0]["location"] == "bookstore"
+        assert listed["data"][0]["mood"] == "happy"
+
+        # 2. DiaryService 批量幂等查询：2 位活跃角色仅发 1 次批量 SELECT DISTINCT，跳过已存在角色
+        char_b = UUID("01964000-0000-7000-8000-0000000000b2")
+        sql_execs = 0
+        generated_ids: list[UUID] = []
+
+        class _BatchDiaryCharRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def get_active_characters(self) -> list[Any]:
+                return [SimpleNamespace(id=CHAR_ID, name="林汐"), SimpleNamespace(id=char_b, name="小艾")]
+
+        class _BatchDiarySess:
+            async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> Any:
+                nonlocal sql_execs
+                del stmt, params
+                sql_execs += 1
+                return SimpleNamespace(scalars=lambda: [CHAR_ID])
+
+        @asynccontextmanager
+        async def _diary_factory() -> Any:
+            yield _BatchDiarySess()
+
+        class _SpyBatchDiary(DiaryService):
+            async def generate_diary(
+                self,
+                character_id: UUID,
+                character_name: str,
+                period: str = "day",
+                *,
+                world_now: datetime | None = None,
+                window_start: datetime | None = None,
+            ) -> dict[str, Any] | None:
+                del character_name, period, world_now, window_start
+                generated_ids.append(character_id)
+                return {"title": "ok"}
+
+        monkeypatch.setattr("src.db.repositories.CharacterRepository", _BatchDiaryCharRepo)
+        svc = _SpyBatchDiary(_diary_factory)
+        summary = await svc.generate_diaries_for_all_characters(
+            "day",
+            world_now=datetime(2026, 12, 26, 23, 0, tzinfo=UTC),
+            window_start=datetime(2026, 12, 26, 10, 0, tzinfo=UTC),
+        )
+        assert sql_execs == 1
+        assert (summary["success"], summary["skipped"], summary["failed"]) == (1, 1, 0)
+        assert generated_ids == [char_b]

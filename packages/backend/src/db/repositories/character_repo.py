@@ -32,6 +32,20 @@ class CharacterRepository(BaseRepository[Character]):
         result = await self.session.execute(stmt)
         return list(result.scalars())
 
+    async def list_with_states(
+        self,
+        *,
+        limit: int = 100,
+        active_only: bool = False,
+    ) -> list[tuple[Character, CharacterState | None]]:
+        """单次 LEFT JOIN 加载角色档案与实时位置/心境，避免列表页逐角色 N+1 查询。"""
+        stmt = select(Character, CharacterState).outerjoin(CharacterState, CharacterState.character_id == Character.id)
+        if active_only:
+            stmt = stmt.where(Character.is_active.is_(True))
+        stmt = stmt.limit(limit)
+        result = await self.session.execute(stmt)
+        return [(row[0], row[1]) for row in result.all()]
+
     async def get_all_states(self, *, active_only: bool = False) -> list[CharacterState]:
         """获取角色实时状态（active_only=True 时仅返回活跃角色，与地图及场景占用口径保持一致）。"""
         stmt = select(CharacterState)

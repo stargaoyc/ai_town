@@ -9,6 +9,7 @@ import {
   SkeletonList,
   EmptyState,
 } from "@/components/ui";
+import { DEFAULT_WEATHER_META, WEATHER_LABELS } from "@/components/map/mapConstants";
 import { useWorld, useActions } from "@/lib/queries";
 
 export const Route = createFileRoute("/world")({
@@ -49,7 +50,15 @@ function WorldPage() {
                   value={world.world_time ? world.world_time.replace("T", " ").slice(0, 16) : "—"}
                   icon="🕐"
                 />
-                <StatCard title="天气" value={world.weather} icon="🌤️" color="twilight" />
+                <StatCard
+                  title="天气"
+                  value={(() => {
+                    const meta = WEATHER_LABELS[world.weather] ?? DEFAULT_WEATHER_META;
+                    return `${meta.emoji} ${meta.label}`;
+                  })()}
+                  icon="🌤️"
+                  color="twilight"
+                />
                 <StatCard
                   title="气温"
                   value={world.temperature != null ? `${world.temperature}°C` : "—"}

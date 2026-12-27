@@ -101,15 +101,17 @@ function ExportPage() {
   // 预览：前 10 条消息
   const previewMessages = useMemo(() => messages.slice(0, 10), [messages]);
 
-  // 触发文件下载
+  // 触发文件下载（延迟释放 ObjectURL 避免浏览器尚未读取 Blob 即被撤销）
   const downloadFile = (content: string, filename: string, mime: string) => {
     const blob = new Blob([content], { type: mime });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
     a.download = filename;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   // 执行导出

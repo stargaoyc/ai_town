@@ -2111,6 +2111,10 @@ export interface components {
             } | null;
             /** Backstory */
             backstory?: string | null;
+            /** Location */
+            location?: string | null;
+            /** Mood */
+            mood?: string | null;
         };
         /** CharacterListOut */
         CharacterListOut: {

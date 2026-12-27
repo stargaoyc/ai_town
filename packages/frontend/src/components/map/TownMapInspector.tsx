@@ -48,6 +48,24 @@ export function TownMapInspector({
     ? describeEmotionAtmosphere(selectedCharacter.mood_valence, selectedCharacter.mood_arousal)
     : null;
 
+  // 若选中场景有近期「活故事气泡」，匹配故事点名角色（或首名在场角色）生成一键带上下文开场白
+  const sceneStoryTarget = (() => {
+    if (!selectedScene?.recent_story || selectedScene.characters.length === 0) return null;
+    const story = selectedScene.recent_story;
+    const mentioned = selectedScene.characters.find((c) => story.includes(c.name));
+    return mentioned ?? selectedScene.characters[0] ?? null;
+  })();
+  const sceneStoryStarter = selectedScene?.recent_story
+    ? `刚刚在${selectedScene.name}听说「${selectedScene.recent_story}」，具体发生了什么有意思的事呀？`
+    : undefined;
+  const charSceneStory = selectedCharacter
+    ? scenesById.get(selectedCharacter.location)?.recent_story
+    : null;
+  const charStoryStarter =
+    selectedCharacter && charSceneStory
+      ? `刚在${scenesById.get(selectedCharacter.location)?.name ?? "小镇"}看到「${charSceneStory}」，能和我讲讲吗？`
+      : undefined;
+
   return (
     <div className="space-y-4">
       {selectedCharacter && (
@@ -123,10 +141,11 @@ export function TownMapInspector({
             <Link
               to="/chat/$characterId"
               params={{ characterId: selectedCharacter.id }}
+              search={charStoryStarter ? { starter: charStoryStarter } : {}}
               className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-gradient-to-r from-sakura-400 to-sakura-500 text-white hover:shadow-md transition-all"
             >
               <MessageCircle className="w-3.5 h-3.5" />
-              实时对话
+              {charStoryStarter ? "顺着近况开聊" : "实时对话"}
             </Link>
             <Link
               to="/characters/$characterId"
@@ -206,6 +225,29 @@ export function TownMapInspector({
             value={selectedScene.crowdedness * 100}
             color={selectedScene.crowdedness > 0.7 ? "twilight" : "sakura"}
           />
+
+          {selectedScene.recent_story && (
+            <div className="rounded-2xl bg-sakura-50/75 border border-sakura-200/70 p-3 space-y-2">
+              <div className="text-[11px] font-semibold text-sakura-600 flex items-center gap-1">
+                <span>💬</span>
+                <span>小镇此刻活故事</span>
+              </div>
+              <p className="text-xs text-twilight-600 leading-relaxed">
+                {selectedScene.recent_story}
+              </p>
+              {sceneStoryTarget && sceneStoryStarter && (
+                <Link
+                  to="/chat/$characterId"
+                  params={{ characterId: sceneStoryTarget.id }}
+                  search={{ starter: sceneStoryStarter }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-semibold bg-white/90 text-sakura-600 border border-sakura-200/80 hover:bg-sakura-400 hover:text-white transition-colors"
+                >
+                  <MessageCircle className="w-3 h-3" />
+                  顺着这件事找 {sceneStoryTarget.name} 聊聊 →
+                </Link>
+              )}
+            </div>
+          )}
 
           <div className="space-y-2 pt-1">
             <div className="text-xs font-medium text-twilight-500 flex items-center gap-1.5">
