@@ -139,31 +139,55 @@ class EmbeddingWorker:
         updated_char_ids: set[Any] = set()
         async with self.session_factory() as write_session:
             repo = MemoryRepository(write_session)
+            has_savepoint = hasattr(write_session, "begin_nested")
             for i, (ep_id, ep_char_id, _content, ep_ts, ep_fail_count) in enumerate(snapshots):
                 try:
                     if batch_embeddings is None:
                         raise RuntimeError(f"embedding_batch_failed: {batch_error}")
                     embedding = batch_embeddings[i]
-                    if settings.memory_dedup_enabled:
-                        is_dup = await repo.find_paraphrase_duplicate(
-                            character_id=ep_char_id,
-                            embedding=embedding,
-                            before_ts=ep_ts,
-                            window_hours=settings.memory_dedup_window_hours,
-                            similarity_threshold=settings.memory_dedup_similarity_threshold,
-                        )
-                        if is_dup:
-                            await repo.mark_duplicate(ep_id, ep_char_id)
-                            dedup_count += 1
-                            from src.observability.metrics import MEMORY_DEDUP_TOTAL
+                    is_dup = False
+                    # 单条写入使用 SAVEPOINT 隔离，防止某条 SQL 错误导致整个事务 aborted 并连带破坏整批失败记账
+                    if has_savepoint:
+                        async with write_session.begin_nested():
+                            if settings.memory_dedup_enabled:
+                                is_dup = await repo.find_paraphrase_duplicate(
+                                    character_id=ep_char_id,
+                                    embedding=embedding,
+                                    before_ts=ep_ts,
+                                    window_hours=settings.memory_dedup_window_hours,
+                                    similarity_threshold=settings.memory_dedup_similarity_threshold,
+                                )
+                                if is_dup:
+                                    await repo.mark_duplicate(ep_id, ep_char_id)
+                            if not is_dup:
+                                await repo.update_embedding(
+                                    episode_id=ep_id,
+                                    character_id=ep_char_id,
+                                    embedding=embedding,
+                                )
+                    else:
+                        if settings.memory_dedup_enabled:
+                            is_dup = await repo.find_paraphrase_duplicate(
+                                character_id=ep_char_id,
+                                embedding=embedding,
+                                before_ts=ep_ts,
+                                window_hours=settings.memory_dedup_window_hours,
+                                similarity_threshold=settings.memory_dedup_similarity_threshold,
+                            )
+                            if is_dup:
+                                await repo.mark_duplicate(ep_id, ep_char_id)
+                        if not is_dup:
+                            await repo.update_embedding(
+                                episode_id=ep_id,
+                                character_id=ep_char_id,
+                                embedding=embedding,
+                            )
+                    if is_dup:
+                        dedup_count += 1
+                        from src.observability.metrics import MEMORY_DEDUP_TOTAL
 
-                            MEMORY_DEDUP_TOTAL.labels(kind="paraphrase").inc()
-                            continue
-                    await repo.update_embedding(
-                        episode_id=ep_id,
-                        character_id=ep_char_id,
-                        embedding=embedding,
-                    )
+                        MEMORY_DEDUP_TOTAL.labels(kind="paraphrase").inc()
+                        continue
                     success_count += 1
                     updated_char_ids.add(ep_char_id)
                 except Exception as e:

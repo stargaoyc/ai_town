@@ -66,10 +66,11 @@ export function useMcpTools() {
   });
 }
 
-export function useMcpServersHealth(refetchInterval = 10000) {
+export function useMcpServersHealth(refetchInterval: number | false = false) {
   return useQuery({
     queryKey: queryKeys.mcpServersHealth,
     queryFn: () => api.getMcpServersHealth(),
+    // 本地工具为进程内直调，无需每 10s 无意义轮询静态在线列表
     refetchInterval,
   });
 }

@@ -5,7 +5,9 @@ import type { LogEntry } from "@/lib/api";
 function formatLogTime(ts?: string): string {
   if (!ts) return "";
   try {
-    return new Date(ts).toLocaleTimeString("zh-CN", {
+    const date = new Date(ts);
+    if (Number.isNaN(date.getTime())) return ts;
+    return date.toLocaleTimeString("zh-CN", {
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",

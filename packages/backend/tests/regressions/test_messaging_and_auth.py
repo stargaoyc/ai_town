@@ -1640,3 +1640,82 @@ class TestMessagingNotificationsAndEventBusRegressions:
         # 写入会话退出提交后才刷新 Redis 缓存
         last_commit_idx = max(i for i, e in enumerate(events) if e == "session_exit_commit")
         assert last_commit_idx < events.index("redis_relation_flush")
+
+    async def test_memory_cues_strip_timeline_prefix_and_idle_first_touch_and_compaction_race(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.core.idle_monitor as idle_mod
+        import src.runtime as rt_mod
+        import src.scheduler.loops as loops_mod
+        from src.messaging.service import MessageService
+
+        # 1. _extract_memory_cues 剥离 [YYYY-MM-DD] / [MM-DD HH:MM] 时间前缀，不稀释重叠率且不把日期漏进气泡芯片
+        cues = MessageService._extract_memory_cues(
+            {
+                "person_memory": "- [2026-12-20] 用户非常喜欢在雨天喝乌龙茶并逛二手书店",
+                "recent_experiences": "- [12-24 14:30] 下午在咖啡店偶遇林汐一起品尝手冲瑰夏",
+            },
+            "下雨天喝杯热乌龙茶再去二手书店逛逛最惬意啦，对了下午咖啡店的手冲瑰夏也超香！",
+        )
+        assert len(cues) == 2
+        assert all("[2026-12-20]" not in c and "[12-24 14:30]" not in c for c in cues)
+
+        # 2. idle_monitor 在容器刚启动 monotonic < 10.0 时首次 record_human_activity 绝不误跳过
+        written_keys: list[str] = []
+
+        class _IdleRedis:
+            async def set(self, key: str, value: str) -> bool:
+                del value
+                written_keys.append(key)
+                return True
+
+        import time as time_mod
+
+        monkeypatch.setattr(idle_mod, "_last_touch_monotonic", 0.0)
+        monkeypatch.setattr(time_mod, "monotonic", lambda: 3.5)
+        await idle_mod.record_human_activity(_IdleRedis())
+        assert written_keys == [idle_mod.LAST_HUMAN_ACTIVITY_KEY]
+
+        # 3. run_person_memory_compaction 在 LLM 期间条目被并发遗忘时放弃写回陈旧主档（防复活已忘记忆）
+        entry_id = UUID("01964000-0000-7000-8000-000000000e01")
+        write_execs: list[str] = []
+        phase = {"step": 0}
+
+        class _RaceCompactionSess:
+            async def execute(self, stmt: Any) -> Any:
+                sql = str(stmt)
+                if phase["step"] == 0:
+                    if "GROUP BY" in sql.upper():
+                        return SimpleNamespace(all=lambda: [(CHAR_ID, "resident", 2)])
+                    return SimpleNamespace(scalars=lambda: [SimpleNamespace(id=entry_id, content="用户喜欢喝美式咖啡")])
+                write_execs.append(sql)
+                return SimpleNamespace()
+
+            async def scalar(self, stmt: Any) -> Any:
+                sql = str(stmt)
+                if phase["step"] == 0:
+                    return "旧印象"
+                # 写回阶段模拟：LLM 摘要期间用户点击了「忘掉」，1 条记录已失效
+                assert "invalidated_at" in sql
+                return 1
+
+        @asynccontextmanager
+        async def _compaction_factory() -> Any:
+            yield _RaceCompactionSess()
+            phase["step"] += 1
+
+        class _CompactionLLM:
+            async def chat(self, prompt: str, model: str = "utility") -> str:
+                del prompt, model
+                return '{"content": "用户依然喜欢喝美式咖啡"}'
+
+        class _CompactionPrompts:
+            def render(self, name: str, **_kw: Any) -> str:
+                del name
+                return "merge"
+
+        monkeypatch.setattr(rt_mod, "get_llm", lambda: _CompactionLLM())
+        monkeypatch.setattr(rt_mod, "get_prompts", lambda: _CompactionPrompts())
+        pairs = await loops_mod.run_person_memory_compaction(session_factory=_compaction_factory)
+        assert pairs == 0
+        assert write_execs == []

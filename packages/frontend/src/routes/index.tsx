@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { motion } from "framer-motion";
 import { Activity, Clock, Map as MapIcon, MessageCircle, Sparkles, Users } from "lucide-react";
@@ -6,8 +7,9 @@ import { CharacterAvatar } from "@/components/CharacterAvatar";
 import { RecommendedCharactersCard } from "@/components/RecommendedCharactersCard";
 import { TownDigestCard } from "@/components/TownDigestCard";
 import { TownOnboardingTour } from "@/components/TownOnboardingTour";
-import { DEFAULT_WEATHER_META, WEATHER_LABELS } from "@/components/map/mapConstants";
-import { useHealth, useWorld, useCharacters } from "@/lib/queries";
+import { DEFAULT_WEATHER_META, MOOD_EMOJI, WEATHER_LABELS } from "@/components/map/mapConstants";
+import { formatRelativeTime } from "@/lib/format";
+import { useHealth, useWorld, useCharacters, useConversations } from "@/lib/queries";
 import { useAuthStore } from "@/stores/auth";
 import { useEffectiveViewMode } from "@/stores/viewMode";
 
@@ -34,8 +36,36 @@ function HomePage() {
   const health = useHealth();
   const world = useWorld();
   const characters = useCharacters({ active_only: true });
+  const conversations = useConversations(20);
   const activeList = characters.data?.data ?? [];
   const weatherMeta = WEATHER_LABELS[world.data?.weather ?? "sunny"] ?? DEFAULT_WEATHER_META;
+
+  // 老用户优先展示最近聊过的居民，首屏一点击即可续聊；未结识新用户则继续优先看初见推荐
+  const recentFriends = useMemo(() => {
+    const convs = conversations.data?.data ?? [];
+    if (convs.length === 0 || activeList.length === 0) return [];
+    const byId = new Map(activeList.map((c) => [c.id, c]));
+    const seen = new Set<string>();
+    const result: Array<{ char: (typeof activeList)[number]; lastAt: string | null }> = [];
+    for (const conv of convs) {
+      if (seen.has(conv.character_id)) continue;
+      const ch = byId.get(conv.character_id);
+      if (!ch) continue;
+      seen.add(conv.character_id);
+      result.push({ char: ch, lastAt: conv.last_message_at ?? conv.created_at ?? null });
+      if (result.length >= 6) break;
+    }
+    return result;
+  }, [conversations.data?.data, activeList]);
+
+  const quickContactList = useMemo(() => {
+    if (recentFriends.length === 0) return activeList.slice(0, 8);
+    const recentIds = new Set(recentFriends.map((r) => r.char.id));
+    return [
+      ...recentFriends.map((r) => r.char),
+      ...activeList.filter((c) => !recentIds.has(c.id)),
+    ].slice(0, 8);
+  }, [recentFriends, activeList]);
 
   return (
     <div className="space-y-6 animate-fade-in-up">
@@ -47,6 +77,51 @@ function HomePage() {
 
       {/* 30 秒新手引导（支持跳过与随时重开） */}
       <TownOnboardingTour />
+
+      {/* 老用户首屏续聊：一键回到最近聊过的小镇好友 */}
+      {recentFriends.length > 0 && (
+        <GlassCard hover={false} className="space-y-3 border-sakura-200/70 bg-white/80">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-sakura-600 flex items-center gap-1.5">
+              <MessageCircle className="w-4 h-4" />
+              继续上次的对话
+            </h3>
+            <Link to="/characters" className="text-xs text-sakura-500 hover:underline">
+              全部居民 →
+            </Link>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {recentFriends.map(({ char: ch, lastAt }) => (
+              <Link
+                key={ch.id}
+                to="/chat/$characterId"
+                params={{ characterId: ch.id }}
+                className="inline-flex items-center gap-2 pl-1.5 pr-3 py-1.5 rounded-2xl bg-sakura-50/70 border border-sakura-200/70 text-xs text-twilight-700 hover:bg-sakura-100/70 hover:border-sakura-300 transition-all"
+              >
+                <CharacterAvatar
+                  name={ch.name}
+                  avatarUrl={ch.avatar_url}
+                  themeColor={
+                    typeof ch.traits?.favorite_color === "string"
+                      ? ch.traits.favorite_color
+                      : undefined
+                  }
+                  occupation={ch.occupation}
+                  moodEmoji={ch.mood ? (MOOD_EMOJI[ch.mood] ?? null) : null}
+                  size="sm"
+                  className="!w-7 !h-7 !rounded-full"
+                />
+                <span className="font-semibold">{ch.name}</span>
+                {lastAt && (
+                  <span className="text-[11px] text-twilight-400">
+                    · {formatRelativeTime(lastAt)}
+                  </span>
+                )}
+              </Link>
+            ))}
+          </div>
+        </GlassCard>
+      )}
 
       {/* 今日小镇速报（你离开期间的微事件、互动、礼物与日记） */}
       <TownDigestCard />
@@ -117,7 +192,7 @@ function HomePage() {
             </Link>
           </div>
           <div className="flex flex-wrap gap-2">
-            {activeList.slice(0, 8).map((ch) => (
+            {quickContactList.map((ch) => (
               <Link
                 key={ch.id}
                 to="/chat/$characterId"

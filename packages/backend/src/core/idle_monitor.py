@@ -27,7 +27,7 @@ async def record_human_activity(redis: Any | None, *, force: bool = False) -> No
     if redis is None:
         return
     now_mono = time.monotonic()
-    if not force and (now_mono - _last_touch_monotonic) < _THROTTLE_SECONDS:
+    if not force and _last_touch_monotonic > 0.0 and (now_mono - _last_touch_monotonic) < _THROTTLE_SECONDS:
         return
     try:
         await redis.set(LAST_HUMAN_ACTIVITY_KEY, str(time.time()))

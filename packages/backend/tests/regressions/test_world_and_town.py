@@ -1886,3 +1886,136 @@ class TestTownEndpointsRegressions:
             "world_time": "2026-12-27T09:00:00+08:00",
             "weather": "rainy",
         }
+
+    async def test_town_map_quoted_tick_nearby_quoted_location_and_embedding_savepoint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from datetime import UTC
+
+        import src.api.characters as chars_api
+        import src.api.town as town_api
+        import src.db.session as db_sess_mod
+        from src.memory.embedding_worker import EmbeddingWorker
+
+        # 1. /town/map 在 Redis tick_id/weather 带 JSON 引号时不 500 且正确剥离引号
+        class _QuotedMapRedis:
+            async def set(self, *_a: Any, **_kw: Any) -> bool:
+                return True
+
+            async def hgetall(self, key: str) -> dict[str, str]:
+                if key == "world:state":
+                    return {"tick_id": '"77"', "world_time": '"2026-12-27T11:00:00+08:00"', "weather": '"cloudy"'}
+                return {}
+
+        class _StubSceneLoader:
+            def get_all_scenes(self) -> dict[str, Any]:
+                return {}
+
+        class _EmptyMapSess:
+            async def execute(self, stmt: Any) -> Any:
+                del stmt
+                return SimpleNamespace(all=lambda: [], scalars=lambda: [])
+
+        @asynccontextmanager
+        async def _empty_map_session() -> Any:
+            yield _EmptyMapSess()
+
+        monkeypatch.setattr(town_api, "get_scene_loader", lambda: _StubSceneLoader())
+        monkeypatch.setattr(town_api, "get_redis", lambda: _QuotedMapRedis())
+        monkeypatch.setattr(town_api.db, "session", _empty_map_session)
+        map_out = await town_api.get_town_map()
+        assert map_out["world"]["tick_id"] == 77
+        assert map_out["world"]["weather"] == "cloudy"
+
+        # 2. /characters/{id}/nearby 解码带引号的 Redis location，防止查不到同场居民
+        queried_locations: list[str] = []
+
+        class _QuotedLocRedis:
+            async def hgetall(self, key: str) -> dict[str, str]:
+                del key
+                return {"location": '"cafe"'}
+
+        class _NearbyCharRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def get_characters_by_location(self, *, location: str, exclude_id: UUID) -> list[Any]:
+                del exclude_id
+                queried_locations.append(location)
+                return []
+
+        class _NearbyRelRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def get_relations(self, cid: UUID) -> list[Any]:
+                del cid
+                return []
+
+        monkeypatch.setattr(chars_api, "get_redis", lambda: _QuotedLocRedis())
+        monkeypatch.setattr(chars_api, "CharacterRepository", _NearbyCharRepo)
+        monkeypatch.setattr(chars_api, "RelationRepository", _NearbyRelRepo)
+        monkeypatch.setattr(db_sess_mod.db, "session", _empty_map_session)
+        nearby_out = await chars_api.get_character_nearby(str(CHAR_ID))
+        assert queried_locations == ["cafe"]
+        assert nearby_out["location"] == "cafe"
+
+        # 3. EmbeddingWorker 单条写库抛错时由 SAVEPOINT 隔离，不毒化同批其余记忆与失败记账
+        ep1, ep2 = UUID("01964000-0000-7000-8000-000000000f01"), UUID("01964000-0000-7000-8000-000000000f02")
+        marked_failed: list[UUID] = []
+        updated_ok: list[UUID] = []
+        savepoint_entered = 0
+
+        class _SpSession:
+            @asynccontextmanager
+            async def begin_nested(self) -> Any:
+                nonlocal savepoint_entered
+                savepoint_entered += 1
+                yield self
+
+            async def commit(self) -> None:
+                pass
+
+        @asynccontextmanager
+        async def _sp_factory() -> Any:
+            yield _SpSession()
+
+        class _SpMemRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def claim_unmaterialized(self, limit: int = 20) -> list[Any]:
+                del limit
+                return [
+                    SimpleNamespace(
+                        id=ep1, character_id=CHAR_ID, content="bad", timestamp=datetime.now(UTC), fail_count=0
+                    ),
+                    SimpleNamespace(
+                        id=ep2, character_id=CHAR_ID, content="ok", timestamp=datetime.now(UTC), fail_count=0
+                    ),
+                ]
+
+            async def find_paraphrase_duplicate(self, **_kw: Any) -> bool:
+                return False
+
+            async def update_embedding(self, *, episode_id: UUID, **_kw: Any) -> None:
+                if episode_id == ep1:
+                    raise RuntimeError("pg_single_row_error")
+                updated_ok.append(episode_id)
+
+            async def mark_embedding_failed(self, *, episode_id: UUID, **_kw: Any) -> None:
+                marked_failed.append(episode_id)
+
+        class _SpLLM:
+            async def embed_batch(self, texts: list[str]) -> list[list[float]]:
+                return [[0.1, 0.2] for _ in texts]
+
+        import src.memory.embedding_worker as ew_mod
+
+        monkeypatch.setattr(ew_mod, "MemoryRepository", _SpMemRepo)
+        worker = EmbeddingWorker(session_factory=_sp_factory, llm_client=cast(Any, _SpLLM()), batch_size=2)
+        processed = await worker._process_batch()
+        assert processed == 2
+        assert savepoint_entered == 2
+        assert marked_failed == [ep1]
+        assert updated_ok == [ep2]

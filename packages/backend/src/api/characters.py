@@ -468,16 +468,16 @@ async def get_character_nearby(character_id: str) -> dict[str, Any]:
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid UUID format") from None
 
-    # 读取当前位置（Redis 优先）
+    # 读取当前位置（Redis 优先；兼容带引号的 JSON 字符串编码）
     redis_state = await redis.hgetall(f"char:{cid}:state")
     raw_location = redis_state.get("location")
     location: str | None = None
-    if isinstance(raw_location, str):
-        location = raw_location
-    elif isinstance(raw_location, (bytes, bytearray)):
-        location = raw_location.decode("utf-8")
-    elif isinstance(raw_location, memoryview):
-        location = raw_location.tobytes().decode("utf-8")
+    if raw_location is not None:
+        from src.core.state_codec import decode_state_value
+
+        decoded_loc = decode_state_value("location", raw_location)
+        if isinstance(decoded_loc, str) and decoded_loc.strip().strip('"'):
+            location = decoded_loc.strip().strip('"')
     if not location:
         # 降级到 PG
         async with db.session() as session:
@@ -553,10 +553,16 @@ async def record_interaction(
     if cid == tid:
         raise HTTPException(status_code=400, detail="character_id and target_id must differ")
 
+    deferred_graph: Any = None
     async with db.session() as session:
-        graph = RelationGraph(session, redis)
+        try:
+            graph = RelationGraph(session, redis, defer_cache=True)
+        except TypeError:
+            graph = RelationGraph(session, redis)
         try:
             snap_a, snap_b = await graph.update_on_interaction(cid, tid, strength_delta, notes)
+            if hasattr(graph, "flush_cache") and getattr(graph, "defer_cache", False):
+                deferred_graph = graph
         except Exception as e:
             logger.error(
                 "record_interaction_failed",
@@ -566,6 +572,12 @@ async def record_interaction(
                 exc_info=True,
             )
             raise HTTPException(status_code=500, detail="Internal server error") from e
+
+    if deferred_graph is not None:
+        try:
+            await deferred_graph.flush_cache()
+        except Exception as exc:
+            logger.warning("record_interaction_cache_flush_failed", error=str(exc))
 
     return {
         "a_to_b": {

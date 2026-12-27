@@ -587,6 +587,28 @@ async def run_person_memory_compaction(session_factory: Any | None = None) -> in
         if not merged:
             continue
         async with factory() as session:
+            # 并发防复活守卫：若 LLM 压缩期间用户遗忘/纠正了本批任意条目，放弃本次陈旧摘要写回，留待下轮重算
+            invalidated_during_llm = int(
+                (
+                    await session.scalar(
+                        select(func.count())
+                        .select_from(PersonMemoryEntry)
+                        .where(
+                            PersonMemoryEntry.id.in_(entry_ids),
+                            PersonMemoryEntry.invalidated_at.is_not(None),
+                        )
+                    )
+                )
+                or 0
+            )
+            if invalidated_during_llm > 0:
+                logger.info(
+                    "person_memory_compaction_skipped_concurrent_invalidation",
+                    character_id=str(character_id),
+                    user_id=user_id,
+                    invalidated_count=invalidated_during_llm,
+                )
+                continue
             await session.execute(
                 update(PersonMemory)
                 .where(
@@ -596,7 +618,12 @@ async def run_person_memory_compaction(session_factory: Any | None = None) -> in
                 .values(content=merged, updated_at=func.now())
             )
             await session.execute(
-                update(PersonMemoryEntry).where(PersonMemoryEntry.id.in_(entry_ids)).values(compacted=True)
+                update(PersonMemoryEntry)
+                .where(
+                    PersonMemoryEntry.id.in_(entry_ids),
+                    PersonMemoryEntry.invalidated_at.is_(None),
+                )
+                .values(compacted=True)
             )
         compacted_pairs += 1
 

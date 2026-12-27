@@ -179,6 +179,7 @@ logger = get_logger(__name__)
 _prompt_guard = PromptGuard()
 _crisis_guard = CrisisGuard()
 _MEMORY_CUE_TAG_RE = re.compile(r"</?(?:user_fact|hearsay)>", re.IGNORECASE)
+_MEMORY_CUE_TIME_PREFIX_RE = re.compile(r"^\[\d{2,4}-\d{2}(?:-\d{2}|\s+\d{2}:\d{2})\]\s*")
 
 # 匹配 [CQ:xxx,...] 码（OneBot 图片/表情/at 等）
 _CQ_CODE_PATTERN = re.compile(r"\[CQ:[^\]]+\]")
@@ -649,8 +650,11 @@ class MessageService(ChatContextMixin):
                     continue
                 if len(cleaned) < 4:
                     continue
-                # 剔除待确认后缀与隔离 XML 标签，保留自然语言主体
+                # 剔除时间前缀、待确认后缀与隔离 XML 标签，避免日期数字稀释二元组重叠度并保持气泡微标签整洁
+                cleaned = _MEMORY_CUE_TIME_PREFIX_RE.sub("", cleaned)
                 cleaned = _MEMORY_CUE_TAG_RE.sub("", cleaned).replace("（近期情绪推测，待确认）", "").strip()
+                if len(cleaned) < 4:
+                    continue
                 grams = _meaningful_bigrams(cleaned)
                 if len(grams) < 2:
                     continue

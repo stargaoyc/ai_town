@@ -438,7 +438,7 @@ function MapPage() {
                   )}
                   <div className="text-xs text-twilight-400 flex items-center gap-2 flex-wrap">
                     <span className="px-1.5 py-0.5 rounded-lg bg-twilight-100 text-twilight-500">
-                      {scene.type}
+                      {isDirectorView ? scene.type : scene.type === "indoor" ? "室内" : "室外"}
                     </span>
                     <span>
                       容量 {scene.characters.length}/{scene.capacity}

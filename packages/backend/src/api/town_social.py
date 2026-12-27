@@ -51,6 +51,7 @@ _BULLETIN_KEY = "town:bulletin"
 _BULLETIN_MAX_ITEMS = 10
 _BULLETIN_TTL_SECONDS = 7 * 86400
 _CATALOG_BY_ID = {item.item_id: item for item in DEFAULT_CATALOG}
+_prompt_guard = PromptGuard()
 
 
 class TownBulletinRequest(BaseModel):
@@ -102,9 +103,8 @@ async def post_town_bulletin(
     """向小镇中央广场公告板张贴一条话题/公告，居民在后续决策与对话中会自然看到并讨论。"""
     import src.api.town as town_mod
 
-    guard = PromptGuard()
     combined = f"{body.title} {body.content}"
-    is_safe, _pattern = guard.check_injection(combined)
+    is_safe, _pattern = _prompt_guard.check_injection(combined)
     if not is_safe:
         raise HTTPException(status_code=400, detail="公告包含不安全内容，已拦截")
 
@@ -190,8 +190,7 @@ async def drop_gift_to_character(
 
     note_clean = ""
     if body.note.strip():
-        guard = PromptGuard()
-        if not guard.check_injection(body.note)[0]:
+        if not _prompt_guard.check_injection(body.note)[0]:
             raise HTTPException(status_code=400, detail="祝福卡片包含不安全内容，已拦截")
         ok_n, note_clean, _ = admit_memory_text(body.note, trust_level=TrustLevel.USER_CLAIMED.value)
         if not ok_n:

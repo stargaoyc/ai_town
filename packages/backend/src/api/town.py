@@ -303,13 +303,22 @@ async def get_town_map() -> dict[str, Any]:
                 seen_edges.add((lo, hi))
                 edges_out.append({"source": lo, "target": hi, "minutes": int(minutes)})
 
+    raw_tick_val = world_map.get("tick_id")
+    parsed_tick_id = 0
+    if raw_tick_val is not None:
+        try:
+            parsed_tick_id = int(str(raw_tick_val).strip().strip('"'))
+        except (TypeError, ValueError):
+            parsed_tick_id = 0
+    clean_weather = str(world_map.get("weather") or "sunny").strip().strip('"') or "sunny"
+
     return {
         "scenes": scenes_out,
         "edges": edges_out,
         "world": {
-            "tick_id": int(world_map.get("tick_id") or 0),
+            "tick_id": parsed_tick_id,
             "world_time": raw_wt,
-            "weather": str(world_map.get("weather") or "sunny"),
+            "weather": clean_weather,
             "temperature": temperature,
             "day_phase": day_phase,
         },
@@ -365,7 +374,8 @@ async def get_town_replay(
         try:
             raw_weather = await redis.hget("world:state", "weather")
             if raw_weather:
-                fallback_weather = raw_weather.decode("utf-8") if isinstance(raw_weather, bytes) else str(raw_weather)
+                decoded_w = raw_weather.decode("utf-8") if isinstance(raw_weather, bytes) else str(raw_weather)
+                fallback_weather = decoded_w.strip().strip('"') or "sunny"
         except Exception:
             pass
 
