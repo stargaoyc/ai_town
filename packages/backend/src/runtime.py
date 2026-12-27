@@ -325,9 +325,9 @@ async def create_notification(
     notif_id = str(uuid7())
     notif: dict[str, Any] = {
         "id": notif_id,
-        "type": notif_type,
-        "title": title,
-        "content": content,
+        "type": str(notif_type or "system")[:32],
+        "title": str(title or "通知")[:120],
+        "content": str(content or "")[:1000],
         "created_at": datetime.now(UTC).isoformat(),
         "read": False,
     }

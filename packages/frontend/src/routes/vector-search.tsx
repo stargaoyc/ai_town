@@ -50,9 +50,11 @@ const sourceTypeMap: Record<string, { label: string; color: string; emoji: strin
   },
 };
 
-// 格式化时间
+// 格式化时间（防御非法时间戳返回空串）
 function formatTime(dateStr: string): string {
-  return new Date(dateStr).toLocaleString("zh-CN", {
+  const date = new Date(dateStr);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString("zh-CN", {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
@@ -253,7 +255,7 @@ function VectorSearchPage() {
               color: "bg-gray-100 text-gray-500 border-gray-200/50",
               emoji: "📝",
             };
-            const simPct = Math.round(result.similarity * 100);
+            const simPct = Math.max(0, Math.min(100, Math.round(result.similarity * 100)));
             const sc = similarityColor(result.similarity);
             return (
               <motion.div key={result.id} variants={item}>

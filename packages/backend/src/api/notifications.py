@@ -34,12 +34,16 @@ from src.schemas.api_out import (
     NotificationsMarkedAllOut,
     SharePreferencesOut,
 )
+from src.security.rate_limit_dep import rate_limit
 
 router = APIRouter(prefix="/api/v1/notifications", tags=["notifications"])
 logger = get_logger(__name__)
 
 CurrentUser = Annotated[dict[str, Any], Depends(get_current_user)]
 BodyDict = Annotated[dict[str, Any], Body(...)]
+_ALLOWED_NOTIFICATION_TYPES = frozenset({"share", "system", "character", "qq"})
+_MAX_NOTIFICATION_TITLE_CHARS = 120
+_MAX_NOTIFICATION_CONTENT_CHARS = 1000
 
 
 @router.get("", response_model=NotificationsListOut)
@@ -67,18 +71,23 @@ async def list_notifications(
     }
 
 
-@router.post("", response_model=NotificationCreatedOut)
+@router.post(
+    "",
+    response_model=NotificationCreatedOut,
+    dependencies=[Depends(rate_limit("notifications_create", 30, 60))],
+)
 async def create_notification(
     payload: BodyDict,
     user: CurrentUser,
 ) -> dict[str, Any]:
-    """创建一条用户通知。"""
+    """创建一条用户通知（含类型白名单、长度钳制与限流，防止大载荷撑爆 Redis noeviction 内存）。"""
     user_id = user["user_id"]
-    notif_type = payload.get("type", "system")
-    title = payload.get("title", "通知")
-    content = payload.get("content", "")
-    character_id = str(payload["character_id"]).strip() if payload.get("character_id") else None
-    character_name = str(payload["character_name"]).strip() if payload.get("character_name") else None
+    raw_type = str(payload.get("type") or "system").strip().lower()
+    notif_type = raw_type if raw_type in _ALLOWED_NOTIFICATION_TYPES else "system"
+    title = str(payload.get("title") or "通知").strip()[:_MAX_NOTIFICATION_TITLE_CHARS] or "通知"
+    content = str(payload.get("content") or "").strip()[:_MAX_NOTIFICATION_CONTENT_CHARS]
+    character_id = str(payload["character_id"]).strip()[:64] if payload.get("character_id") else None
+    character_name = str(payload["character_name"]).strip()[:64] if payload.get("character_name") else None
 
     notif = await create_notification_record(
         user_id=user_id,

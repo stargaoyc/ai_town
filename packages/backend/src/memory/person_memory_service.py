@@ -440,6 +440,22 @@ class PersonMemoryService:
                 platform,
                 None if all_tentative else preferences,
             )
+            # 当 LLM 识别出显式/隐式冲突并使旧条目失效时，连带从长期主档与会话摘要剥离被推翻的旧句
+            if invalidate_uuids:
+                entry_text_by_id = dict(active_entries)
+                for inv_id in invalidate_uuids:
+                    stale_fact = entry_text_by_id.get(inv_id)
+                    if not stale_fact:
+                        continue
+                    try:
+                        await self.invalidate_derived_summaries(character_id, user_id, stale_text=stale_fact)
+                    except Exception as inv_exc:
+                        logger.debug(
+                            "person_memory_conflict_derived_cleanup_skipped",
+                            character_id=str(character_id),
+                            entry_id=str(inv_id),
+                            error=str(inv_exc),
+                        )
             created_commitments = 0
             if commitments and not all_tentative:
                 created_commitments = await self._materialize_commitments(character_id, user_id, commitments)

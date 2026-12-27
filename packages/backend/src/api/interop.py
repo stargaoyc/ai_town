@@ -237,7 +237,10 @@ async def get_town_agent_card(request: Request, response: Response) -> dict[str,
     }
 
 
-@router.get("/api/v1/characters/{character_id}/agent-card")
+@router.get(
+    "/api/v1/characters/{character_id}/agent-card",
+    dependencies=[Depends(rate_limit("agent_card", 60, 60))],
+)
 @trace_span("a2a.get_character_agent_card")
 async def get_character_agent_card(
     character_id: str,

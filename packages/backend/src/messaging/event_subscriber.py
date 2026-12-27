@@ -15,7 +15,6 @@ import asyncio
 import json
 from collections import OrderedDict
 from contextlib import suppress
-from datetime import datetime
 from typing import Any, cast
 from uuid import UUID, uuid4
 
@@ -391,6 +390,7 @@ class DomainEventSubscriber:
                 return False
 
         if command == "world.reset_time":
+            from src.core.clock import parse_world_time
             from src.core.wakeup import clear_wakeup_schedule
 
             new_time = payload.get("new_time")
@@ -398,9 +398,8 @@ class DomainEventSubscriber:
             await self.redis.hdel("world:state", "world_time")
             await clear_wakeup_schedule(self.redis)
             if isinstance(new_time, str) and new_time:
-                try:
-                    parsed = datetime.fromisoformat(new_time)
-                except ValueError:
+                parsed = parse_world_time(new_time)
+                if parsed is None:
                     logger.warning("remote_admin_reset_time_invalid", new_time=new_time)
                     return False
                 preserved_tick_id = str(world_engine.tick_id)

@@ -312,13 +312,13 @@ class ProactiveSharingService:
         return last_share is None
 
     async def _get_today_share_count(self, character_id: UUID) -> int:
-        """获取今日该角色的主动分享次数（按 share_id 去重）"""
+        """获取今日该角色的主动分享次数（按 WORLD_TIMEZONE 本地零点重置，按 share_id 去重）。"""
         from datetime import datetime
 
+        from src.core.clock import WORLD_TIMEZONE
         from src.db.models import Conversation, Message
 
-        # 今日 UTC 0 点
-        today_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        today_start = datetime.now(WORLD_TIMEZONE).replace(hour=0, minute=0, second=0, microsecond=0)
 
         # 按 share_id 去重计数（一次分享投递给多个用户只算一次）
         stmt = (
@@ -376,7 +376,7 @@ class ProactiveSharingService:
                             world_time = world_time_raw
                     except (json.JSONDecodeError, TypeError):
                         world_time = world_time_raw
-                    weather = str(world_state.get("weather", "sunny"))
+                    weather = str(world_state.get("weather", "sunny")).strip().strip('"') or "sunny"
                     world_section = f"当前虚拟时间: {world_time}，天气: {weather}\n"
             except Exception:
                 pass

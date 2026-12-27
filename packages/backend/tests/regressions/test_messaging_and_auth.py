@@ -1489,3 +1489,154 @@ class TestMessagingNotificationsAndEventBusRegressions:
         assert len(dlq_entries) == 1
         assert dlq_entries[0][0] == OUTBOX_DLQ_STREAM
         assert dlq_entries[0][1]["source_msg_id"] == "1700000000000-0"
+
+    async def test_notification_bounds_remote_reset_tz_sleep_defer_cache_and_eval_behavior(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from datetime import datetime
+
+        import src.api.notifications as notif_api
+        import src.memory.sleep_consolidation as sleep_mod
+        import src.messaging.event_subscriber as ev_mod
+        import src.runtime as rt_mod
+        from src.core.clock import WORLD_TIMEZONE
+
+        # 1. POST /notifications 强制类型白名单与长度钳制（防大载荷撑爆 Redis noeviction）
+        captured_notifs: list[dict[str, Any]] = []
+
+        async def _spy_create_notif(**kwargs: Any) -> dict[str, Any]:
+            captured_notifs.append(kwargs)
+            return {"id": "n-1", **kwargs, "read": False, "created_at": "2026-12-27T00:00:00+00:00"}
+
+        monkeypatch.setattr(notif_api, "create_notification_record", _spy_create_notif)
+        await notif_api.create_notification(
+            {"type": "evil_custom_type", "title": "T" * 300, "content": "C" * 3000},
+            {"user_id": "resident"},
+        )
+        assert len(captured_notifs) == 1
+        assert captured_notifs[0]["notif_type"] == "system"
+        assert len(captured_notifs[0]["title"]) == 120
+        assert len(captured_notifs[0]["content"]) == 1000
+
+        # 2. 拆分部署远程 world.reset_time 对无时区 ISO 字符串自动附着 WORLD_TIMEZONE
+        saved_hashes: dict[str, dict[str, str]] = {}
+
+        class _ResetRedis:
+            async def delete(self, *keys: str) -> int:
+                del keys
+                return 1
+
+            async def hdel(self, key: str, *fields: str) -> int:
+                del key, fields
+                return 1
+
+            async def hset(self, key: str, mapping: dict[str, str] | None = None) -> int:
+                saved_hashes[key] = dict(mapping or {})
+                return len(mapping or {})
+
+        class _FakeWorldEngine:
+            is_leader = True
+            tick_id = 88
+
+            async def _is_still_leader(self) -> bool:
+                return True
+
+        monkeypatch.setattr(ev_mod, "get_world_engine", lambda: _FakeWorldEngine())
+        sub = ev_mod.DomainEventSubscriber(cast(Any, _ResetRedis()), handle_shares=False, handle_admin_commands=True)
+        ok = await sub._handle_admin_command({"command": "world.reset_time", "new_time": "2026-09-01T14:30:00"})
+        assert ok is True
+        assert "+08:00" in saved_hashes["world:state"]["world_time"]
+
+        # 3. SleepConsolidationService 延后至 PG 提交后再 flush RelationGraph Redis 缓存
+        events: list[str] = []
+        partner_id = UUID("01964000-0000-7000-8000-0000000000cc")
+
+        class _SleepRedis:
+            async def exists(self, key: str) -> int:
+                del key
+                return 0
+
+            async def set(self, key: str, value: str, ex: int | None = None, nx: bool = False) -> bool:
+                del key, value, ex, nx
+                return True
+
+            async def delete(self, *keys: str) -> int:
+                del keys
+                return 1
+
+        class _SpyRelGraph:
+            def __init__(self, session: Any, redis: Any, *, defer_cache: bool = False) -> None:
+                del session, redis
+                self.defer_cache = defer_cache
+
+            async def update_on_interaction(self, *args: Any, **kwargs: Any) -> None:
+                del args, kwargs
+                events.append("pg_relation_update")
+
+            async def flush_cache(self) -> int:
+                events.append("redis_relation_flush")
+                return 2
+
+        class _SleepMemRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def get_by_character_and_time_range(self, *args: Any, **kwargs: Any) -> list[Any]:
+                del args, kwargs
+                return [
+                    SimpleNamespace(
+                        content=f"和林汐聊天-{i}",
+                        related_characters=[partner_id],
+                        timestamp=datetime(2026, 12, 26, 10 + i, 0, tzinfo=WORLD_TIMEZONE),
+                    )
+                    for i in range(3)
+                ]
+
+        class _SleepCharRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def get_by_id(self, cid: UUID) -> Any:
+                del cid
+                return SimpleNamespace(id=partner_id, name="林汐")
+
+        class _SleepEpSvc:
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                del args, kwargs
+
+            async def create_episode(self, *args: Any, **kwargs: Any) -> Any:
+                del args, kwargs
+                events.append("pg_episode_write")
+                return SimpleNamespace(id=UUID(int=1))
+
+        class _SleepLLM:
+            async def chat(self, prompt: str, model: str = "utility") -> str:
+                del prompt, model
+                return '{"digest": "今天和林汐聊得很投缘", "partner_note": "很聊得来的朋友", "habit_rule": ""}'
+
+        @asynccontextmanager
+        async def _sleep_session() -> Any:
+            yield object()
+            events.append("session_exit_commit")
+
+        monkeypatch.setattr(sleep_mod, "MemoryRepository", _SleepMemRepo)
+        monkeypatch.setattr(sleep_mod, "CharacterRepository", _SleepCharRepo)
+        monkeypatch.setattr(sleep_mod, "EpisodeService", _SleepEpSvc)
+        monkeypatch.setattr(sleep_mod, "RelationGraph", _SpyRelGraph)
+        monkeypatch.setattr(rt_mod, "get_prompts", lambda: None)
+
+        sleep_svc = sleep_mod.SleepConsolidationService(
+            session_factory=_sleep_session,
+            redis=_SleepRedis(),
+            llm=_SleepLLM(),
+        )
+        res = await sleep_svc.consolidate_character(
+            CHAR_ID,
+            "小艾",
+            world_now=datetime(2026, 12, 26, 23, 30, tzinfo=WORLD_TIMEZONE),
+        )
+        assert res["consolidated"] is True
+        assert events.index("pg_relation_update") < events.index("redis_relation_flush")
+        # 写入会话退出提交后才刷新 Redis 缓存
+        last_commit_idx = max(i for i, e in enumerate(events) if e == "session_exit_commit")
+        assert last_commit_idx < events.index("redis_relation_flush")

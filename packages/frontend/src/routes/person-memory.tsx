@@ -231,9 +231,9 @@ function PersonMemoryPage() {
               <div className="font-medium text-twilight-500 mb-1">记忆说明</div>
               <ul className="space-y-1">
                 <li>• 角色对每个用户维护独立的记忆，含偏好、关系进展、共同话题</li>
-                <li>• 热度机制：每次交互热度 +1，长期不交互不衰减（按交互频率排序）</li>
+                <li>• 热度机制：每次交互热度 +1（带上限钳制），超过 14 天未交互将定期减半衰减</li>
                 <li>• 热度 ≥ 20 为"熟悉"，≥ 50 为"热络"</li>
-                <li>• 记忆内容由 LLM 根据对话历史自动更新</li>
+                <li>• 记忆内容由 LLM 根据对话历史自动更新，并支持在对话页查看、确认、纠正与遗忘</li>
               </ul>
             </div>
           </div>

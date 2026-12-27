@@ -382,10 +382,14 @@ class SocialMixin:
             )
             return dialogue
 
-        # 更新双向关系（支持非对称增量与印象笔记；对称无笔记时保持精简调用兼容既有测试替身）
+        # 更新双向关系（PG 事务提交后再刷新 Redis 缓存，防止回滚幽灵缓存；对称无笔记时保持精简调用兼容既有测试替身）
+        deferred_rel_graph: Any = None
         try:
             async with db.session() as rel_session:
-                graph = RelationGraph(rel_session, self.redis)
+                try:
+                    graph = RelationGraph(rel_session, self.redis, defer_cache=True)
+                except TypeError:
+                    graph = RelationGraph(rel_session, self.redis)
                 if delta_ab == delta_ba and note_ab is None and note_ba is None:
                     await graph.update_on_interaction(
                         char_a=character_id,
@@ -409,6 +413,8 @@ class SocialMixin:
                             char_b=target_id,
                             strength_delta=delta_ab,
                         )
+                if hasattr(graph, "flush_cache") and getattr(graph, "defer_cache", False):
+                    deferred_rel_graph = graph
                 # 将非对称关系印象同步沉淀至 PG 双时态语义事实账本（新印象自动取代旧印象）
                 if note_ab or note_ba:
                     try:
@@ -433,6 +439,8 @@ class SocialMixin:
                             )
                     except Exception as fact_exc:
                         logger.debug("chat_fact_upsert_skipped", error=str(fact_exc))
+            if deferred_rel_graph is not None:
+                await deferred_rel_graph.flush_cache()
         except Exception as e:
             logger.warning(
                 "chat_relation_update_failed_continue",

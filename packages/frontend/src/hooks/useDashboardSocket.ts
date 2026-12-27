@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { create } from "zustand";
+import { handleUnauthorized } from "@/lib/api-client";
 import { queryKeys } from "@/lib/queries";
 import { useAuthStore } from "@/stores/auth";
 
@@ -51,6 +52,10 @@ export function useDashboardSocket() {
   const lastTickRef = useRef<number | null>(null);
 
   useEffect(() => {
+    // 账号/令牌切换时重置增量比对基线，避免跨账号复用旧未读数或旧场景签名
+    lastUnreadRef.current = null;
+    lastSceneSigRef.current = null;
+    lastTickRef.current = null;
     if (!isAuthenticated || !token) return;
 
     let ws: WebSocket | null = null;
@@ -152,8 +157,15 @@ export function useDashboardSocket() {
       ws.onclose = (event) => {
         clearPingTimer();
         if (disposed) return;
-        // 1008 为服务端鉴权拒绝（token 过期/无效），停止无意义重连风暴
-        if (event.code === 1008) return;
+        // 1008 为服务端鉴权拒绝（token 过期/无效），停止重连风暴并清理过期鉴权态引导重新登录
+        if (event.code === 1008) {
+          try {
+            handleUnauthorized();
+          } catch {
+            // handleUnauthorized 固定抛错供请求层中断，此处已清理登录态并跳转
+          }
+          return;
+        }
         if (retryCount < MAX_RETRIES) {
           const delay = Math.min(1000 * 2 ** retryCount, 30000);
           retryCount += 1;

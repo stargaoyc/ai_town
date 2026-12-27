@@ -223,7 +223,22 @@ def eval_bitemporal_memory_resolution() -> EvalDimensionResult:
     """维度 3：双时态 Person Memory 冲突解析与检索排序质量。"""
     details: list[str] = []
     passed = 0
-    total = 3
+    total = 4
+
+    prompts = PromptTemplates()
+    rendered_pm = prompts.render(
+        "person_memory",
+        character_name="小艾",
+        existing_content="用户住在杭州，喜欢吃牛排",
+        existing_entries="1. 用户很喜欢吃牛排和烤肉\n2. 用户住在杭州西湖边",
+        user_message="我调去上海工作了，最近也开始严格吃素",
+        character_reply="上海新生活加油呀，我记住了！",
+    )
+    if "隐式" in rendered_pm and "吃素" in rendered_pm and "作息" in rendered_pm and "居住地" in rendered_pm:
+        passed += 1
+        details.append("PASS: person_memory 模板完整包含饮食/作息/居住地隐式冲突示例且渲染无语法错误")
+    else:
+        details.append("FAIL: person_memory 模板缺失隐式冲突示例")
 
     raw_response = json.dumps(
         {
@@ -259,6 +274,20 @@ def eval_bitemporal_memory_resolution() -> EvalDimensionResult:
     else:
         details.append(f"FAIL: 零重叠回退异常 ({greeting_selected})")
 
+    rendered_pm = PromptTemplates().render(
+        "person_memory",
+        character_name="小艾",
+        existing_content="（暂无）",
+        existing_entries="1. 用户最喜欢吃炭烤牛排",
+        user_message="我最近开始严格吃素了",
+        character_reply="那我下次推荐店里的蔬菜三明治给你！",
+    )
+    if "隐式冲突判定示例" in rendered_pm and "严格吃素" in rendered_pm and "成都" in rendered_pm:
+        passed += 1
+        details.append("PASS: person_memory 模板完整渲染并包含饮食/居住地/作息隐式冲突 few-shot 示例")
+    else:
+        details.append("FAIL: person_memory 模板缺少隐式冲突示例或渲染异常")
+
     return EvalDimensionResult(
         dimension="Bi-Temporal Memory Resolution",
         passed=passed,
@@ -272,7 +301,7 @@ def eval_emotion_and_asymmetric_relations() -> EvalDimensionResult:
     """维度 4：连续情绪惯性（无瞬跳）与非对称关系更新语义。"""
     details: list[str] = []
     passed = 0
-    total = 3
+    total = 4
 
     base = personality_baseline({"personality": ["开朗", "热情"]})
     v, a = -0.75, 0.85  # 处于生气态
@@ -396,7 +425,7 @@ def eval_long_horizon_governance() -> EvalDimensionResult:
 
     details: list[str] = []
     passed = 0
-    total = 4
+    total = 6
     root = find_project_root()
 
     # 1. 边界坚守率：验证真实角色卡边界配置 + 拒绝/讨好区分度
@@ -524,6 +553,66 @@ def eval_long_horizon_governance() -> EvalDimensionResult:
         details.append("PASS: Actor-Aware Provenance 守卫成功阻断二手传闻两跳洗白传播")
     else:
         details.append("FAIL: 二手传闻未被阻止二次传播")
+
+    # 5. PIANO Action Awareness：行动预期偏差（吃闭门羹/售罄扑空）真实驱动情绪效价下探并穿透显著性门禁
+    from src.actions import DecisionResult
+    from src.core.character.memory_pipeline import build_memory_content, compute_action_importance
+
+    v_norm, _, _ = evolve_emotion(0.2, 0.4, action_id="wait", stamina=80, satiety=75, discrepancy_severity=0.0)
+    v_miss, _, _ = evolve_emotion(0.2, 0.4, action_id="wait", stamina=80, satiety=75, discrepancy_severity=0.6)
+    miss_disc = [{"kind": "move_rejected", "detail": "本想前往咖啡店，但该场景已打烊", "severity": 0.55}]
+    miss_dec = DecisionResult(action="wait", reason="先等等")
+    miss_imp = compute_action_importance(miss_dec, discrepancies=miss_disc)
+    miss_mem = build_memory_content("小艾", {"location": "home"}, miss_dec, discrepancies=miss_disc)
+    if v_miss < v_norm and miss_imp >= 6 and "事与愿违" in miss_mem:
+        passed += 1
+        details.append(
+            f"PASS: PIANO Action Awareness 预期偏差有效回流情绪与记忆（v={v_norm}->{v_miss}, imp={miss_imp}）"
+        )
+    else:
+        details.append(f"FAIL: PIANO Action Awareness 未生效 (v_norm={v_norm}, v_miss={v_miss}, imp={miss_imp})")
+
+    # 6. CitySim / AgentSociety 2 信念加权场景引力：综合熟人/活跃事件/需求置顶高契合去处并过滤满员与闭馆
+    from src.core.character.scene_gravity import rank_scenes_by_gravity
+    from src.modules.town.schema import Scene, SceneType
+
+    gravity_scenes = {
+        "home": Scene(
+            id="home", name="家", type=SceneType.INDOOR, open_hours=[0, 24], capacity=5, activities=["sleep"]
+        ),
+        "cafe": Scene(
+            id="cafe", name="咖啡店", type=SceneType.INDOOR, open_hours=[7, 22], capacity=20, activities=["eat", "chat"]
+        ),
+        "school": Scene(
+            id="school",
+            name="学校",
+            type=SceneType.INDOOR,
+            open_hours=[8, 17],
+            capacity=30,
+            activities=["study"],
+            workday_only=True,
+        ),
+        "bookstore": Scene(
+            id="bookstore", name="书店", type=SceneType.INDOOR, open_hours=[9, 21], capacity=10, activities=["read"]
+        ),
+    }
+    gravity_ranked = rank_scenes_by_gravity(
+        current_location="home",
+        scenes=gravity_scenes,
+        scene_runtime={"cafe": (0.2, ["f1"]), "bookstore": (1.0, ["x"])},
+        relations_map={"f1": 80},
+        state={"stamina": 75, "satiety": 35, "money": 200, "social_energy": 65},
+        active_events=[("ev1", {"name": "限定抹茶活动", "scene": "cafe"})],
+        hour=10,
+        is_workday=False,
+        top_k=3,
+    )
+    g_ids = [item.scene_id for item in gravity_ranked]
+    if g_ids and g_ids[0] == "cafe" and "school" not in g_ids and "bookstore" not in g_ids:
+        passed += 1
+        details.append("PASS: CitySim 信念加权场景引力准确置顶目标去处并过滤满员与周末闭馆场景")
+    else:
+        details.append(f"FAIL: CitySim 场景引力排序异常 ({g_ids})")
 
     return EvalDimensionResult(
         dimension="Long-Horizon Governance & Context Budget",

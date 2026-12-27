@@ -205,6 +205,7 @@ class SleepConsolidationService:
             await self._release_daily_slot(character_id, world_date)
             return {"consolidated": False, "reason": "empty_digest"}
 
+        deferred_graph: Any = None
         try:
             async with self.session_factory() as session:
                 ep_svc = EpisodeService(self.llm, MemoryRepository(session), prompts=self.prompts)
@@ -217,15 +218,21 @@ class SleepConsolidationService:
                     trust_level=TrustLevel.AGENT_OBSERVED.value,
                     skip_llm_scoring=True,
                 )
-                if top_partner_id is not None and partner_note and self.redis is not None:
-                    graph = RelationGraph(session, self.redis)
-                    await graph.update_on_interaction(
-                        character_id,
-                        top_partner_id,
-                        delta_ab=0,
-                        delta_ba=0,
-                        notes_ab=partner_note,
-                    )
+                if top_partner_id is not None and partner_note:
+                    if self.redis is not None:
+                        try:
+                            graph = RelationGraph(session, self.redis, defer_cache=True)
+                        except TypeError:
+                            graph = RelationGraph(session, self.redis)
+                        await graph.update_on_interaction(
+                            character_id,
+                            top_partner_id,
+                            delta_ab=0,
+                            delta_ba=0,
+                            notes_ab=partner_note,
+                        )
+                        if hasattr(graph, "flush_cache") and getattr(graph, "defer_cache", False):
+                            deferred_graph = graph
                     if top_partner_name:
                         try:
                             from src.memory.fact_ledger_service import CharacterFactService
@@ -258,6 +265,12 @@ class SleepConsolidationService:
         except Exception:
             await self._release_daily_slot(character_id, world_date)
             raise
+
+        if deferred_graph is not None:
+            try:
+                await deferred_graph.flush_cache()
+            except Exception as exc:
+                logger.debug("sleep_relation_cache_flush_failed", character_id=str(character_id), error=str(exc))
 
         logger.info(
             "sleep_consolidation_completed",

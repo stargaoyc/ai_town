@@ -22,6 +22,7 @@ from structlog import get_logger
 
 from src.auth import get_current_user
 from src.auth.rbac import require_role
+from src.core.clock import parse_world_time
 from src.core.idle_monitor import record_human_activity
 from src.db.models import Character, Conversation, Message
 from src.db.repositories import ConversationRepository, MessageRepository
@@ -273,13 +274,12 @@ async def get_message_history(
 
     before_dt = None
     if before:
-        try:
-            before_dt = datetime.fromisoformat(before)
-        except ValueError:
+        before_dt = parse_world_time(before)
+        if before_dt is None:
             raise HTTPException(
                 status_code=400,
                 detail="Invalid 'before' datetime format (use ISO 8601)",
-            ) from None
+            )
 
     limit = min(max(limit, 1), 200)
     async with db.session() as session:
@@ -421,17 +421,15 @@ async def get_message_stats(
 
     start_dt: datetime | None = None
     if start_date:
-        try:
-            start_dt = datetime.fromisoformat(start_date)
-        except ValueError:
-            raise HTTPException(status_code=400, detail="Invalid 'start_date' ISO format") from None
+        start_dt = parse_world_time(start_date)
+        if start_dt is None:
+            raise HTTPException(status_code=400, detail="Invalid 'start_date' ISO format")
 
     end_dt: datetime | None = None
     if end_date:
-        try:
-            end_dt = datetime.fromisoformat(end_date)
-        except ValueError:
-            raise HTTPException(status_code=400, detail="Invalid 'end_date' ISO format") from None
+        end_dt = parse_world_time(end_date)
+        if end_dt is None:
+            raise HTTPException(status_code=400, detail="Invalid 'end_date' ISO format")
 
     filters: list[Any] = []
     if cid is not None:

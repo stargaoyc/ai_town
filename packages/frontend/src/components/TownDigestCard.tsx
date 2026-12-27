@@ -95,11 +95,18 @@ export function TownDigestCard() {
             );
 
             if (item.character_id) {
+              const starter =
+                item.kind === "diary"
+                  ? `刚刚看到你写的「${item.title.replace(/^.+?的日记：/, "")}」，最近心情怎么样呀？`
+                  : item.kind === "gift"
+                    ? `听说你收到远方礼物啦，拆开的时候开心吗？`
+                    : `听说「${item.title}」，具体发生了什么有意思的事呀？`;
               return (
                 <Link
                   key={`${item.kind}-${idx}`}
                   to="/chat/$characterId"
                   params={{ characterId: item.character_id }}
+                  search={{ starter }}
                   className="block"
                 >
                   {content}

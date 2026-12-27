@@ -64,9 +64,13 @@ function ImportPage() {
     setResult(null);
     importSingle.mutate(yamlText, {
       onSuccess: (data) => {
+        const res = data as { message?: string; character?: { name?: string } } | undefined;
+        const msg =
+          res?.message ||
+          (res?.character?.name ? `已导入「${res.character.name}」` : "角色导入成功");
         setResult({
           type: "success",
-          message: `角色导入成功！${JSON.stringify(data)}`,
+          message: msg,
         });
         setYamlText("");
       },
@@ -85,9 +89,13 @@ function ImportPage() {
     setResult(null);
     importBatch.mutate(yamlText, {
       onSuccess: (data) => {
+        const res = data as { message?: string; total?: number } | undefined;
+        const msg =
+          res?.message ||
+          (res?.total != null ? `批量导入完成，共 ${res.total} 位角色` : "批量导入成功");
         setResult({
           type: "success",
-          message: `批量导入成功！${JSON.stringify(data)}`,
+          message: msg,
         });
         setYamlText("");
       },
@@ -97,15 +105,17 @@ function ImportPage() {
     });
   };
 
-  // 下载模板
+  // 下载模板（延迟释放 ObjectURL，避免浏览器尚未读取 Blob 即被撤销）
   const handleDownloadTemplate = () => {
-    const blob = new Blob([YAML_TEMPLATE], { type: "text/yaml" });
+    const blob = new Blob([YAML_TEMPLATE], { type: "text/yaml;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
     a.download = "character-template.yaml";
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   // 加载模板到文本框

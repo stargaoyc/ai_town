@@ -1382,3 +1382,80 @@ class TestMemoryRetrievalWorkerAndLLMRegressions:
         fenced = '```json\n{"units": [{"who": "阿澄", "what": "送了一张手绘明信片"}]}\n```'
         parsed = parse_edu_units(fenced)
         assert len(parsed) == 1 and parsed[0].subject == "阿澄"
+
+    async def test_person_memory_prompt_implicit_conflicts_and_update_triggers_derived_cleanup(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.llm.prompts import PromptTemplates
+
+        # 1. person_memory.yaml 含饮食/作息/居住地隐式冲突示例且 .format 渲染无花括号转义错误
+        prompts = PromptTemplates()
+        rendered = prompts.render(
+            "person_memory",
+            character_name="小艾",
+            existing_content="用户住在杭州，喜欢吃牛排",
+            existing_entries="1. 用户很喜欢吃牛排和烤肉\n2. 用户住在杭州西湖边",
+            user_message="我调去上海工作了，最近也开始严格吃素",
+            character_reply="上海新生活加油呀，我记住了！",
+        )
+        assert "隐式冲突判定示例" in rendered
+        assert "严格吃素" in rendered and "早起晨跑" in rendered and "成都" in rendered
+        assert '"invalidate_ids": [1]' in rendered and '"invalidate_ids": [2]' in rendered
+
+        # 2. update_memory 在 LLM 返回隐式冲突 invalidate_ids 时自动连带清理衍生摘要
+        old_entry_id = UUID("01964000-0000-7000-8000-000000000c01")
+        derived_cleanups: list[str | None] = []
+
+        class _ConflictSession:
+            async def execute(self, stmt: Any) -> Any:
+                sql = str(stmt)
+                if "person_memory_entries" in sql:
+                    return SimpleNamespace(all=lambda: [(old_entry_id, "用户很喜欢吃牛排和烤肉")])
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(first=lambda: None))
+
+        @asynccontextmanager
+        async def _factory() -> Any:
+            yield _ConflictSession()
+
+        class _ImplicitConflictLLM:
+            async def chat(self, prompt: str, model: str = "utility") -> str:
+                del prompt, model
+                return json.dumps(
+                    {
+                        "facts": ["用户最近开始严格吃素"],
+                        "invalidate_ids": [1],
+                        "preferences": {"饮食": "素食"},
+                        "commitments": [],
+                    },
+                    ensure_ascii=False,
+                )
+
+        svc = PersonMemoryService(session_factory=_factory, llm_client=_ImplicitConflictLLM(), prompts=prompts)
+
+        async def _fake_append(*args: Any, **kwargs: Any) -> list[UUID]:
+            del args
+            assert kwargs.get("invalidate_ids") == [old_entry_id]
+            return [UUID("01964000-0000-7000-8000-000000000c02")]
+
+        async def _fake_upsert(*args: Any, **kwargs: Any) -> None:
+            del args, kwargs
+
+        async def _spy_invalidate_derived(cid: UUID, uid: str, *, stale_text: str | None = None) -> dict[str, int]:
+            assert cid == CHAR_ID and uid == "resident"
+            derived_cleanups.append(stale_text)
+            return {"profiles_updated": 1, "conversations_cleared": 0}
+
+        monkeypatch.setattr(svc, "_append_entries", _fake_append)
+        monkeypatch.setattr(svc, "_upsert_memory", _fake_upsert)
+        monkeypatch.setattr(svc, "invalidate_derived_summaries", _spy_invalidate_derived)
+
+        res = await svc.update_memory(
+            character_id=CHAR_ID,
+            character_name="小艾",
+            user_id="resident",
+            platform="web",
+            user_message="我最近开始严格吃素了",
+            character_reply="好呀，我记住了！",
+        )
+        assert res == {"appended": 1, "invalidated": 1, "commitments": 0}
+        assert derived_cleanups == ["用户很喜欢吃牛排和烤肉"]
