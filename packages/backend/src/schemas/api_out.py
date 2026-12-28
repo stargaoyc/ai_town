@@ -519,6 +519,8 @@ class PersonMemoryEntryOut(BaseModel):
 class PersonMemoryEntriesListOut(BaseModel):
     data: list[PersonMemoryEntryOut]
     total: int
+    compact_threshold: int = 20
+    compaction_eligible_count: int = 0
 
 
 class PersonMemoryEntryForgottenOut(BaseModel):

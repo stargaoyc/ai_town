@@ -661,7 +661,12 @@ class MessageService(ChatContextMixin):
                 return
             for line in raw_text.splitlines():
                 cleaned = line.strip().lstrip("-• ").strip()
-                if not cleaned or cleaned.startswith("（") or cleaned in ("暂无", "（暂无近期经历）"):
+                if (
+                    not cleaned
+                    or cleaned.startswith("（")
+                    or cleaned.startswith("[亲近度阶段]")
+                    or cleaned in ("暂无", "（暂无近期经历）")
+                ):
                     continue
                 if len(cleaned) < 4:
                     continue

@@ -210,6 +210,8 @@ class CharacterImporter:
             state.money = card.initial_state.money
             state.phone_battery = card.initial_state.phone_battery
             state.social_energy = card.initial_state.social_energy
+            state.current_action = None
+            state.inventory = {}
             # 显式推进乐观锁版本，确保并发写校验与缓存对账感知本次重置
             state.version = (state.version or 1) + 1
             self.session.add(state)
@@ -259,12 +261,20 @@ class CharacterImporter:
             "money": encode_state_value(state.money),
             "phone_battery": encode_state_value(state.phone_battery),
             "social_energy": encode_state_value(state.social_energy),
+            "inventory": encode_state_value(getattr(state, "inventory", None) or {}),
         }
+        clear_current_action = getattr(state, "current_action", None) is None
 
         async def _apply() -> None:
             key = f"char:{character_id}:state"
             if sync_state_hash:
                 await self.redis.hset(key, mapping=mapping)  # type: ignore[arg-type]
+                if clear_current_action and hasattr(self.redis, "hdel"):
+                    await self.redis.hdel(key, "current_action")
+                if clear_current_action and hasattr(self.redis, "zrem"):
+                    from src.core.wakeup import WAKEUP_SCHEDULE_KEY
+
+                    await self.redis.zrem(WAKEUP_SCHEDULE_KEY, str(character_id))
             # 同步更新场景成员三件套：停用立即离场、激活立即入场、活跃改址走移动记账
             if hasattr(self.redis, "sadd") and hasattr(self.redis, "hincrby"):
                 try:
@@ -321,7 +331,11 @@ class CharacterImporter:
 
         for yaml_file in yaml_files:
             try:
-                character = await self.import_from_file(yaml_file)
+                if hasattr(self.session, "begin_nested"):
+                    async with self.session.begin_nested():
+                        character = await self.import_from_file(yaml_file)
+                else:
+                    character = await self.import_from_file(yaml_file)
                 characters.append(character)
             except Exception as e:
                 logger.error("character_card_import_failed", file=str(yaml_file), error=str(e))

@@ -82,7 +82,10 @@ function ExportPage() {
     queryFn: () => api.getHistory(characterId, 500),
     enabled: !!characterId,
   });
-  const messages = data?.data ?? [];
+  const rawMessages = data?.data ?? [];
+  // 与纪念册导出保持同一隐私边界：默认过滤无痕对话轮次，避免私密倾诉意外落入导出文件
+  const messages = useMemo(() => rawMessages.filter((m) => !m.incognito), [rawMessages]);
+  const skippedIncognitoCount = rawMessages.length - messages.length;
 
   // 选中的角色对象（用于获取名称）
   const selectedCharacter = useMemo(
@@ -219,6 +222,9 @@ function ExportPage() {
           </AnimeButton>
           {characterId && messages.length > 0 && (
             <StatusBadge status="ok" label={`共 ${messages.length} 条消息可导出`} />
+          )}
+          {characterId && skippedIncognitoCount > 0 && (
+            <StatusBadge status="idle" label={`已自动跳过 ${skippedIncognitoCount} 条无痕对话`} />
           )}
         </div>
       </GlassCard>

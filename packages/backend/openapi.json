@@ -6265,6 +6265,16 @@
           "total": {
             "type": "integer",
             "title": "Total"
+          },
+          "compact_threshold": {
+            "type": "integer",
+            "title": "Compact Threshold",
+            "default": 20
+          },
+          "compaction_eligible_count": {
+            "type": "integer",
+            "title": "Compaction Eligible Count",
+            "default": 0
           }
         },
         "type": "object",

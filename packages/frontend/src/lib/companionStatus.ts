@@ -136,3 +136,43 @@ export function describeRelationCloseness(
   if (s >= 20) return "点头之交";
   return "初识街坊";
 }
+
+export interface UserClosenessStage {
+  stage: string;
+  hint: string;
+  tone: "good" | "calm" | "low";
+}
+
+/**
+ * 循序渐进关系养成（Earned Progression）：将 PersonMemory.heat 映射为自然语言亲近阶段。
+ * 阈值（0-2 / 3-9 / 10-24 / 25+）与后端 person_memory_helpers.describe_intimacy_stage 严格对齐。
+ */
+export function describeUserCloseness(heat?: number | null): UserClosenessStage {
+  const h = typeof heat === "number" && Number.isFinite(heat) ? Math.max(0, Math.floor(heat)) : 0;
+  if (h >= 25) {
+    return {
+      stage: "彼此信赖的挚友",
+      hint: "已建立深厚信任，可以自然聊些心里话，同时保有各自边界",
+      tone: "good",
+    };
+  }
+  if (h >= 10) {
+    return {
+      stage: "熟悉的朋友",
+      hint: "已经很熟络，可以轻松开温和玩笑、自然关心彼此近况",
+      tone: "good",
+    };
+  }
+  if (h >= 3) {
+    return {
+      stage: "渐渐熟络",
+      hint: "聊过几次啦，开始放松分享小镇日常与生活小发现",
+      tone: "calm",
+    };
+  }
+  return {
+    stage: "初识礼貌",
+    hint: "刚在小镇相遇，保持温和礼貌与恰当距离感",
+    tone: "low",
+  };
+}

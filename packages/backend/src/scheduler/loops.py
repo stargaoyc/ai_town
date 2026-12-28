@@ -21,7 +21,6 @@ from structlog import get_logger
 from src import runtime
 from src.config import settings
 from src.core.character.actor import ActorEvent, ActorEventKind, ActorSupervisor
-from src.core.clock import parse_world_time as _parse_world_time
 from src.core.clock import world_time_from_state as _world_time_from_state
 from src.db.models import PersonMemory, PersonMemoryEntry, Plan
 from src.db.repositories import CharacterRepository, PlanRepository
@@ -668,9 +667,8 @@ async def expire_daily_plans(session_factory: Any | None = None, world_now: date
 
 
 async def expire_short_term_plans(world_now: datetime) -> int:
-    """按世界时间逐角色执行短期计划超期处理；对超期未兑现的用户对话约定写入温和遗憾记忆形成双向情感闭环。"""
+    """按世界时间逐角色执行短期计划超期处理；对超期未兑现的用户对话约定写入账号隔离的温和遗憾记忆。"""
     from src.core.character.plan_applier import PlanChangeApplier
-    from src.db.models import MemoryEpisode
     from src.memory.admission import TrustLevel
 
     async with db.session() as session:
@@ -685,22 +683,24 @@ async def expire_short_term_plans(world_now: datetime) -> int:
                 handled = await PlanChangeApplier.remedy_short_term_plans(
                     plan_repo, char.id, world_now, expired_out=expired_plans
                 )
-                # 双向承诺闭环：约定超期爽约时沉淀轻量遗憾记忆（零额外 LLM 调用），供下次聊天自然温柔致歉
+                # 双向承诺闭环（账号专属隔离）：约定超期爽约时写入该 user_id 的 PersonMemoryEntry
+                # 而非全站共享的 MemoryEpisode，避免跨用户隐私泄漏与传闻扩散，供下次聊天自然温柔致歉
                 for exp_plan in expired_plans:
-                    if not getattr(exp_plan, "source_user_id", None):
+                    source_uid = str(getattr(exp_plan, "source_user_id", "") or "").strip()
+                    if not source_uid:
                         continue
+                    platform = "qq" if source_uid.startswith("qq_") else "web"
                     session.add(
-                        MemoryEpisode(
+                        PersonMemoryEntry(
                             character_id=char.id,
+                            user_id=source_uid,
+                            platform=platform,
                             content=(
-                                f"原本答应远方朋友要「{exp_plan.title}」，"
+                                f"原本答应你去「{exp_plan.title}」，"
                                 "结果没来得及按时完成，心里有点愧疚，下次聊天要记得好好道个歉。"
                             ),
-                            importance=6,
-                            action_id="missed_commitment",
-                            source_type="action",
                             trust_level=TrustLevel.AGENT_OBSERVED.value,
-                            materialized=False,
+                            valid_from=datetime.now(UTC),
                         )
                     )
                 total += handled

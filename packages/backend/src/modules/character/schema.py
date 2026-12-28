@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -29,7 +29,7 @@ class InitialPlan(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    type: str = Field(description="计划类型：long_term / short_term / daily")
+    type: Literal["long_term", "short_term", "daily"] = Field(description="计划类型：long_term / short_term / daily")
     title: str = Field(min_length=1, max_length=200)
     priority: int = Field(ge=1, le=5, description="优先级 1-5")
 
@@ -80,9 +80,10 @@ class CharacterCard(BaseModel):
     @field_validator("traits")
     @classmethod
     def validate_traits(cls, v: dict[str, Any]) -> dict[str, Any]:
-        """校验 traits 中的 schedule 字段"""
+        """校验 traits 中的 schedule 字段（先判 str 防列表/字典不可哈希抛出 TypeError）。"""
         if "schedule" in v:
             schedule = v["schedule"]
-            if schedule not in {s.value for s in Schedule}:
+            allowed = {s.value for s in Schedule}
+            if not isinstance(schedule, str) or schedule not in allowed:
                 raise ValueError(f"schedule 必须是 {[s.value for s in Schedule]} 之一，得到: {schedule}")
         return v

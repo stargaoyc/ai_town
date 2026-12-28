@@ -251,9 +251,12 @@ export const api = {
   getPersonMemoryEntries: (characterId: string, userId?: string, limit = 50) => {
     const search = new URLSearchParams({ limit: String(limit) });
     if (userId) search.set("user_id", userId);
-    return request<{ data: PersonMemoryFactEntry[]; total: number }>(
-      `/characters/${characterId}/person-memory/entries?${search.toString()}`,
-    );
+    return request<{
+      data: PersonMemoryFactEntry[];
+      total: number;
+      compact_threshold?: number;
+      compaction_eligible_count?: number;
+    }>(`/characters/${characterId}/person-memory/entries?${search.toString()}`);
   },
   getCharacterCommitments: (characterId: string, userId?: string, limit = 20) => {
     const search = new URLSearchParams({ limit: String(limit) });

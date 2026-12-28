@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { ConfirmDialog, EmptyState, GlassCard, LoadingSpinner } from "@/components/ui";
 import { api } from "@/lib/api";
+import { describeUserCloseness } from "@/lib/companionStatus";
 import {
   useCharacterCommitments,
   useConfirmPersonMemoryEntry,
@@ -55,6 +56,12 @@ export function UserMemoryDrawer({ open, characterId, userId, onClose }: UserMem
   const entries = entriesData?.data ?? [];
   const commitments = commitmentsData?.data ?? [];
   const profileContent = profileData?.data?.content?.trim() ?? "";
+  const closeness = describeUserCloseness(profileData?.data?.heat);
+  const compactThreshold = Math.max(1, entriesData?.compact_threshold ?? 20);
+  const eligibleCount =
+    entriesData?.compaction_eligible_count ??
+    entries.filter((e) => e.trust_level !== "user_tentative").length;
+  const windowPct = Math.min(100, Math.round((eligibleCount / compactThreshold) * 100));
   const hasAnyMemory = entries.length > 0 || Boolean(profileContent);
 
   const handleConfirmReset = () => {
@@ -185,6 +192,43 @@ export function UserMemoryDrawer({ open, characterId, userId, onClose }: UserMem
         🔒 <strong className="text-twilight-600">隐私与世界观边界：</strong>
         小镇日常由所有访客共享，但 TA
         记住的关于你的私人事实、偏好与对话约定完全按账号专属隔离，你可以随时确认、遗忘或导出珍藏。
+      </div>
+
+      {/* 循序渐进关系养成阶段 + 记忆窗口透明仪表（消除「何时会遗忘」的黑盒焦虑） */}
+      <div className="grid sm:grid-cols-2 gap-2.5">
+        <div className="rounded-xl bg-white/75 border border-sakura-100/90 px-3 py-2 text-xs space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-twilight-400">当前关系阶段</span>
+            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sakura-50 text-sakura-600 border border-sakura-200/70">
+              {closeness.stage}
+            </span>
+          </div>
+          <p className="text-[11px] text-twilight-400 leading-relaxed">{closeness.hint}</p>
+        </div>
+        <div className="rounded-xl bg-white/75 border border-sky-soft-100/90 px-3 py-2 text-xs space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-twilight-400">记忆窗口进度</span>
+            <span className="font-semibold text-sky-soft-600">
+              {eligibleCount} / {compactThreshold}
+            </span>
+          </div>
+          <div
+            className="w-full h-1.5 rounded-full bg-sky-soft-100/80 overflow-hidden"
+            role="progressbar"
+            aria-label="记忆窗口压缩进度"
+            aria-valuenow={eligibleCount}
+            aria-valuemin={0}
+            aria-valuemax={compactThreshold}
+          >
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-sky-soft-400 to-sakura-400 transition-all"
+              style={{ width: `${windowPct}%` }}
+            />
+          </div>
+          <p className="text-[11px] text-twilight-400 leading-relaxed">
+            满 {compactThreshold} 条稳定事实后将自动提炼融进「长期印象主档」，不会凭空遗忘
+          </p>
+        </div>
       </div>
 
       {profileContent && (

@@ -185,9 +185,11 @@ class CharacterRepository(BaseRepository[Character]):
         await self.session.flush()
 
         async def _cleanup_caches() -> None:
+            from src.memory.person_memory_service import cancel_character_person_memory_debounces
             from src.memory.retrieval_service import invalidate_retrieval_cache
 
             invalidate_retrieval_cache(character_id)
+            cancel_character_person_memory_debounces(character_id)
             if redis is None:
                 return
             cid_str = str(character_id)

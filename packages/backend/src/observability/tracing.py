@@ -119,8 +119,9 @@ def setup_tracing(app: FastAPI | None = None) -> None:
     tracer_provider = TracerProvider(resource=resource, sampler=sampler)
 
     # Exporter + SpanProcessor
-    if settings.otel_endpoint is None:
-        # 未配置 OTLP endpoint，禁用 tracing（不使用 ConsoleSpanExporter 避免污染控制台）
+    endpoint_raw = (settings.otel_endpoint or "").strip()
+    if not endpoint_raw:
+        # 未配置或空串 OTLP endpoint，禁用 tracing（不使用 ConsoleSpanExporter 避免污染控制台）
         logger.info(
             "otel_tracing_disabled",
             message="OTEL_EXPORTER_OTLP_ENDPOINT not configured, tracing disabled",
@@ -130,13 +131,13 @@ def setup_tracing(app: FastAPI | None = None) -> None:
     else:
         # 生产环境：OTLP HTTP
         # OTLPSpanExporter 不会自动追加 /v1/traces，需在 endpoint 中包含完整路径
-        endpoint = settings.otel_endpoint.rstrip("/")
+        endpoint = endpoint_raw.rstrip("/")
         if not endpoint.endswith("/v1/traces"):
             endpoint += "/v1/traces"
         exporter = OTLPSpanExporter(endpoint=endpoint)
         logger.info(
             "otel_tracing_otlp_exporter",
-            endpoint=settings.otel_endpoint,
+            endpoint=endpoint_raw,
             service_name=settings.otel_service_name,
         )
 

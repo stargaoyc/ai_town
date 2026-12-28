@@ -2641,6 +2641,16 @@ export interface components {
             data: components["schemas"]["PersonMemoryEntryOut"][];
             /** Total */
             total: number;
+            /**
+             * Compact Threshold
+             * @default 20
+             */
+            compact_threshold: number;
+            /**
+             * Compaction Eligible Count
+             * @default 0
+             */
+            compaction_eligible_count: number;
         };
         /** PersonMemoryEntryConfirmedOut */
         PersonMemoryEntryConfirmedOut: {

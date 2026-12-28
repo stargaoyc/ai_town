@@ -144,6 +144,10 @@ class EmbeddingWorker:
                 try:
                     if batch_embeddings is None:
                         raise RuntimeError(f"embedding_batch_failed: {batch_error}")
+                    if i >= len(batch_embeddings) or not batch_embeddings[i]:
+                        raise RuntimeError(
+                            f"embedding_batch_size_mismatch: expected {len(snapshots)}, got {len(batch_embeddings)}"
+                        )
                     embedding = batch_embeddings[i]
                     is_dup = False
                     # 单条写入使用 SAVEPOINT 隔离，防止某条 SQL 错误导致整个事务 aborted 并连带破坏整批失败记账
@@ -192,11 +196,27 @@ class EmbeddingWorker:
                     updated_char_ids.add(ep_char_id)
                 except Exception as e:
                     failed_count += 1
-                    await repo.mark_embedding_failed(
-                        episode_id=ep_id,
-                        character_id=ep_char_id,
-                        error=str(e),
-                    )
+                    try:
+                        if has_savepoint:
+                            async with write_session.begin_nested():
+                                await repo.mark_embedding_failed(
+                                    episode_id=ep_id,
+                                    character_id=ep_char_id,
+                                    error=str(e),
+                                )
+                        else:
+                            await repo.mark_embedding_failed(
+                                episode_id=ep_id,
+                                character_id=ep_char_id,
+                                error=str(e),
+                            )
+                    except Exception as mark_exc:
+                        logger.warning(
+                            "embedding_mark_failed_error",
+                            episode_id=str(ep_id),
+                            character_id=str(ep_char_id),
+                            error=str(mark_exc),
+                        )
                     if ep_fail_count + 1 >= 5:
                         circuit_break_count += 1
                     logger.error(

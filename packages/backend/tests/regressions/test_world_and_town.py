@@ -2018,7 +2018,8 @@ class TestTownEndpointsRegressions:
         worker = EmbeddingWorker(session_factory=_sp_factory, llm_client=cast(Any, _SpLLM()), batch_size=2)
         processed = await worker._process_batch()
         assert processed == 2
-        assert savepoint_entered == 2
+        # 2 次单行写入 SAVEPOINT + 1 次失败记账 mark_embedding_failed 独立 SAVEPOINT = 3
+        assert savepoint_entered == 3
         assert marked_failed == [ep1]
         assert updated_ok == [ep2]
 
@@ -3462,7 +3463,9 @@ class TestTownEndpointsRegressions:
         assert (CHAR_ID, "resident") not in pm_mod._debounce_buffers
         assert committed is True
         assert reset_stats == {"entries_invalidated": 2, "profiles_cleared": 1, "summaries_cleared": 1}
-        assert conv_stub.context == {"keep_flag": True}
+        assert conv_stub.context["keep_flag"] is True
+        assert "summary" not in conv_stub.context
+        assert conv_stub.context["compressed_at"] != "2026-12-27T00:00:00Z"
 
         # 3. invalidate_entry_returning_content 单次 UPDATE RETURNING 返回被遗忘正文
         class _InvSession:
@@ -3595,10 +3598,10 @@ class TestTownEndpointsRegressions:
             ]
             pytest.fail(f"openapi.json drifted: paths={diff_paths}, schemas={diff_schemas}")
 
-        # 7. 双向承诺闭环：短期对话约定超期爽约时写入遗憾记忆（action_id="missed_commitment"）并清理 Redis 绑定键
+        # 7. 双向承诺闭环：短期对话约定超期爽约时写入账号隔离的 PersonMemoryEntry（防跨用户隐私泄漏）并清理 Redis 绑定键
         import src.scheduler.loops as loops_mod
         from src.core.character.plan_applier import PlanChangeApplier
-        from src.db.models import MemoryEpisode
+        from src.db.models import PersonMemoryEntry
 
         expired_plan = SimpleNamespace(
             id=UUID("01964000-0000-7000-8000-000000000777"),
@@ -3640,14 +3643,17 @@ class TestTownEndpointsRegressions:
                 deleted_redis_keys.append(key)
                 return 1
 
-        monkeypatch.setattr(loops_mod.db, "session", _remedy_factory)
+        import src.db.session as db_sess_mod
+        import src.runtime as runtime_mod
+
+        monkeypatch.setattr(db_sess_mod.db, "session", _remedy_factory)
         monkeypatch.setattr(loops_mod, "CharacterRepository", _RemedyCharRepo)
         monkeypatch.setattr(loops_mod, "PlanRepository", _RemedyPlanRepo)
-        monkeypatch.setattr(loops_mod.runtime, "get_redis", lambda: _RemedyRedis())
+        monkeypatch.setattr(runtime_mod, "get_redis", lambda: _RemedyRedis())
         handled = await loops_mod.expire_short_term_plans(datetime(2026, 12, 28, 10, 0, tzinfo=WORLD_TIMEZONE))
         assert handled == 1
-        assert len(added_objs) == 1 and isinstance(added_objs[0], MemoryEpisode)
-        assert added_objs[0].action_id == "missed_commitment"
+        assert len(added_objs) == 1 and isinstance(added_objs[0], PersonMemoryEntry)
+        assert added_objs[0].user_id == "resident" and added_objs[0].platform == "web"
         assert "咖啡店尝新款抹茶蛋糕" in added_objs[0].content
         assert deleted_redis_keys == [f"plan:commitment_user:{expired_plan.id}"]
 
@@ -3673,3 +3679,278 @@ class TestTownEndpointsRegressions:
             cast(Any, _TaskPlanRepo()), CHAR_ID, datetime(2026, 12, 28, 10, 0)
         )
         assert ext_cnt == 1 and len(extended_deadlines) == 1 and extended_deadlines[0].tzinfo is not None
+
+    async def test_memory_watermark_unvectorized_recall_user_fact_isolation_embedding_savepoint_and_tracing_empty(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from datetime import UTC
+
+        import src.memory.embedding_worker as ew_mod
+        import src.observability.tracing as tracing_mod
+        from src.memory.embedding_worker import EmbeddingWorker
+        from src.memory.person_memory_helpers import invalidate_derived_summaries_in_db
+        from src.memory.person_memory_service import PersonMemoryService
+
+        # 1. invalidate_derived_summaries_in_db 清空 summary 时保留 compressed_at 水位线，防旧消息被重新压缩复活
+        wm_conv = SimpleNamespace(
+            context={"summary": "用户喜欢冰美式咖啡。", "compressed_at": "2026-12-27T12:00:00+00:00"}
+        )
+
+        class _WmSession:
+            async def execute(self, stmt: Any) -> Any:
+                sql = str(stmt)
+                if "person_memories" in sql:
+                    return SimpleNamespace(scalar_one_or_none=lambda: None)
+                return SimpleNamespace(scalars=lambda: [wm_conv])
+
+            async def commit(self) -> None:
+                return None
+
+        @asynccontextmanager
+        async def _wm_factory() -> Any:
+            yield _WmSession()
+
+        wm_stats = await invalidate_derived_summaries_in_db(
+            _wm_factory, CHAR_ID, "resident", stale_text="用户喜欢冰美式咖啡"
+        )
+        assert wm_stats["conversations_cleared"] == 1
+        assert wm_conv.context == {"compressed_at": "2026-12-27T12:00:00+00:00"}
+
+        # 2. get_relevant_context 混合召回时保留未向量化（emb=None）的新条目，并以 <user_fact> 隔离读侧记忆
+        ts_now = datetime(2026, 12, 28, 10, 0, tzinfo=UTC)
+
+        class _MixedPmSession:
+            async def execute(self, stmt: Any) -> Any:
+                del stmt
+                return SimpleNamespace(
+                    all=lambda: [
+                        ("原本答应你去咖啡店尝新款抹茶蛋糕，没能按时完成要好好道歉", None, "agent_observed", ts_now),
+                        ("用户周末偶尔去海边散步", [0.0, 1.0], "user_claimed", ts_now),
+                    ]
+                )
+
+        @asynccontextmanager
+        async def _mixed_factory() -> Any:
+            yield _MixedPmSession()
+
+        class _MixedLLM:
+            async def embed(self, _text: str) -> list[float]:
+                return [1.0, 0.0]
+
+        pm_svc = PersonMemoryService(session_factory=_mixed_factory, llm_client=_MixedLLM())
+
+        async def _fake_prof(_cid: UUID, _uid: str) -> dict[str, Any]:
+            return {"content": "很温柔的远方笔友"}
+
+        monkeypatch.setattr(pm_svc, "get_memory", _fake_prof)
+        ctx_text = await pm_svc.get_relevant_context(CHAR_ID, "resident", query_hint="咖啡店抹茶蛋糕")
+        assert "<user_fact>很温柔的远方笔友</user_fact>" in ctx_text
+        assert "<user_fact>[2026-12-28] 原本答应你去咖啡店尝新款抹茶蛋糕" in ctx_text
+
+        # 3. EmbeddingWorker 校验 batch_embeddings 长度并将 mark_embedding_failed 隔离在 SAVEPOINT 中
+        ep1 = SimpleNamespace(id=UUID(int=1001), character_id=CHAR_ID, content="第一条", timestamp=ts_now, fail_count=0)
+        ep2 = SimpleNamespace(id=UUID(int=1002), character_id=CHAR_ID, content="第二条", timestamp=ts_now, fail_count=0)
+        updated_eps: list[UUID] = []
+        nested_count = 0
+
+        class _EwSession:
+            async def commit(self) -> None:
+                return None
+
+            @asynccontextmanager
+            async def begin_nested(self) -> Any:
+                nonlocal nested_count
+                nested_count += 1
+                yield self
+
+        @asynccontextmanager
+        async def _ew_factory() -> Any:
+            yield _EwSession()
+
+        class _EwRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def claim_unmaterialized(self, limit: int = 20) -> list[Any]:
+                del limit
+                return [ep1, ep2]
+
+            async def update_embedding(self, episode_id: UUID, character_id: UUID, embedding: list[float]) -> None:
+                del character_id, embedding
+                updated_eps.append(episode_id)
+
+            async def mark_embedding_failed(self, episode_id: UUID, character_id: UUID, error: str) -> None:
+                del episode_id, character_id, error
+                raise RuntimeError("lock timeout during mark_embedding_failed")
+
+        class _ShortEmbedLLM:
+            async def embed_batch(self, texts: list[str]) -> list[list[float]]:
+                del texts
+                return [[0.1, 0.2]]
+
+        monkeypatch.setattr(ew_mod, "MemoryRepository", _EwRepo)
+        monkeypatch.setattr(settings, "memory_dedup_enabled", False, raising=False)
+        worker = EmbeddingWorker(session_factory=_ew_factory, llm_client=cast(Any, _ShortEmbedLLM()))
+        processed_cnt = await worker._process_batch()
+        assert processed_cnt == 2
+        assert updated_eps == [ep1.id]
+        assert nested_count == 2
+
+        # 4. setup_tracing 将空串/纯空白 otel_endpoint 视为禁用，不构造无效 OTLPSpanExporter
+        orig_init = tracing_mod._initialized
+        orig_ep = settings.otel_endpoint
+        try:
+            monkeypatch.setattr(tracing_mod, "_initialized", False)
+            monkeypatch.setattr(settings, "otel_endpoint", "   ", raising=False)
+            tracing_mod.setup_tracing(None)
+            assert tracing_mod._initialized is True
+        finally:
+            tracing_mod._initialized = orig_init
+            settings.otel_endpoint = orig_ep
+
+    async def test_earned_progression_memory_window_importer_reset_schema_and_debounce_cleanup(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pydantic import ValidationError
+
+        import src.api.memory as mem_api
+        import src.memory.person_memory_service as pm_mod
+        from src.core.wakeup import WAKEUP_SCHEDULE_KEY
+        from src.memory.person_memory_helpers import describe_intimacy_stage
+        from src.memory.person_memory_service import (
+            PersonMemoryService,
+            cancel_character_person_memory_debounces,
+        )
+        from src.messaging.service import MessageService
+        from src.modules.character.importer import CharacterImporter
+        from src.modules.character.schema import CharacterCard
+
+        # 1. Earned Progression 4 阶段亲近度映射 + get_relevant_context 注入 + _extract_memory_cues 过滤阶段行
+        assert describe_intimacy_stage(0)[0] == "初识礼貌"
+        assert describe_intimacy_stage(5)[0] == "渐渐熟络"
+        assert describe_intimacy_stage(16)[0] == "熟悉的朋友"
+        assert describe_intimacy_stage(30)[0] == "彼此信赖的挚友"
+
+        class _EmptyEntriesSess:
+            async def execute(self, _stmt: Any) -> Any:
+                return SimpleNamespace(all=lambda: [])
+
+        @asynccontextmanager
+        async def _empty_factory() -> Any:
+            yield _EmptyEntriesSess()
+
+        pm_svc = PersonMemoryService(session_factory=_empty_factory)
+
+        async def _fake_get_mem(_cid: UUID, _uid: str) -> dict[str, Any]:
+            return {"content": "喜欢在雨天喝手冲咖啡", "heat": 16}
+
+        monkeypatch.setattr(pm_svc, "get_memory", _fake_get_mem)
+        pm_ctx = await pm_svc.get_relevant_context(CHAR_ID, "resident", query_hint=None)
+        assert "[亲近度阶段] 熟悉的朋友" in pm_ctx
+        cues = MessageService._extract_memory_cues(
+            {"person_memory": pm_ctx},
+            "我们已经是熟悉的朋友了，可以自在开点温和的玩笑啦",
+        )
+        assert all("亲近度阶段" not in cue and "温和的玩笑" not in cue for cue in cues)
+
+        # 2. list_person_memory_entries 返回 compact_threshold 与 compaction_eligible_count（排除 user_tentative）
+        class _StubEntriesSvc:
+            async def list_active_entries(self, _cid: UUID, _uid: str, limit: int = 50) -> list[dict[str, Any]]:
+                del limit
+                return [
+                    {"id": "1", "content": "稳定事实", "platform": "web", "trust_level": "user_confirmed"},
+                    {"id": "2", "content": "情绪推测", "platform": "web", "trust_level": "user_tentative"},
+                ]
+
+        monkeypatch.setattr(mem_api, "_get_person_memory_service", lambda: _StubEntriesSvc())
+        entries_out = await mem_api.list_person_memory_entries(
+            str(CHAR_ID), {"user_id": "resident", "role": "viewer"}, user_id="resident"
+        )
+        assert entries_out["total"] == 2
+        assert entries_out["compact_threshold"] == settings.person_memory_compact_threshold
+        assert entries_out["compaction_eligible_count"] == 1
+
+        # 3. CharacterImporter(reset_state=True) 清空 current_action/inventory 与 Redis current_action/wakeup
+        hdels: list[tuple[str, tuple[str, ...]]] = []
+        zrems: list[tuple[str, tuple[str, ...]]] = []
+
+        class _ResetImporterRedis:
+            async def hset(self, *_a: Any, **_kw: Any) -> int:
+                return 1
+
+            async def hdel(self, key: str, *fields: str) -> int:
+                hdels.append((key, fields))
+                return len(fields)
+
+            async def zrem(self, key: str, *members: str) -> int:
+                zrems.append((key, members))
+                return len(members)
+
+        existing_state = SimpleNamespace(
+            character_id=CHAR_ID,
+            location="cafe",
+            stamina=10,
+            satiety=20,
+            mood="tired",
+            mood_valence=-0.3,
+            mood_arousal=0.1,
+            money=5,
+            phone_battery=10,
+            social_energy=15,
+            current_action={"action_id": "sleep"},
+            inventory={"cake": 2},
+            version=3,
+        )
+        existing_char = SimpleNamespace(
+            id=CHAR_ID,
+            name="林汐",
+            age=20,
+            occupation="书店店员",
+            is_active=True,
+            traits={"personality": ["温柔"]},
+            backstory="",
+            avatar_url=None,
+            voice_preset=None,
+        )
+
+        class _ImporterSess:
+            def add(self, _obj: Any) -> None:
+                return None
+
+            async def flush(self) -> None:
+                return None
+
+            async def execute(self, _stmt: Any) -> Any:
+                return SimpleNamespace(scalar_one_or_none=lambda: existing_state)
+
+        imp = CharacterImporter(cast(Any, _ImporterSess()), cast(Redis, _ResetImporterRedis()))
+        await imp.update_from_dict(
+            cast(Any, existing_char),
+            {"name": "林汐", "initial_state": {"location": "home", "stamina": 90}},
+            reset_state=True,
+        )
+        assert existing_state.current_action is None
+        assert existing_state.inventory == {}
+        assert (f"char:{CHAR_ID}:state", ("current_action",)) in hdels
+        assert (WAKEUP_SCHEDULE_KEY, (str(CHAR_ID),)) in zrems
+
+        # 4. CharacterCard 校验 InitialPlan.type 白名单与非字符串 schedule（报 ValidationError 而非 TypeError）
+        with pytest.raises(ValidationError):
+            CharacterCard.model_validate(
+                {"name": "测试角色", "initial_plans": [{"type": "weekly", "title": "看书", "priority": 3}]}
+            )
+        with pytest.raises(ValidationError):
+            CharacterCard.model_validate({"name": "测试角色", "traits": {"schedule": ["normal"]}})
+
+        # 5. cancel_character_person_memory_debounces 清空指定角色全部待刷新缓冲
+        pm_mod._debounce_buffers[(CHAR_ID, "u1")] = [("hi", "hello", None)]
+        pm_mod._debounce_buffers[(CHAR_ID, "u2")] = [("yo", "hey", None)]
+        other_cid = UUID(int=9999)
+        pm_mod._debounce_buffers[(other_cid, "u1")] = [("keep", "ok", None)]
+        try:
+            removed = cancel_character_person_memory_debounces(CHAR_ID)
+            assert removed == 2
+            assert (CHAR_ID, "u1") not in pm_mod._debounce_buffers
+            assert (other_cid, "u1") in pm_mod._debounce_buffers
+        finally:
+            pm_mod._debounce_buffers.pop((other_cid, "u1"), None)

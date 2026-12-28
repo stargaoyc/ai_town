@@ -176,7 +176,15 @@ async def list_person_memory_entries(
 
     service = _get_person_memory_service()
     entries = await service.list_active_entries(cid, target_user_id, limit=limit)
-    return {"data": entries, "total": len(entries)}
+    from src.config import settings
+
+    compaction_eligible = sum(1 for e in entries if e.get("trust_level") != "user_tentative")
+    return {
+        "data": entries,
+        "total": len(entries),
+        "compact_threshold": settings.person_memory_compact_threshold,
+        "compaction_eligible_count": compaction_eligible,
+    }
 
 
 @router.delete(

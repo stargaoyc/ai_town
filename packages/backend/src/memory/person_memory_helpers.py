@@ -5,16 +5,70 @@ from __future__ import annotations
 import json
 import math
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import cast, func, select, text, update
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from structlog import get_logger
 
-from src.db.models import Conversation, PersonMemory
+from src.config import settings
+from src.db.models import Conversation, PersonMemory, PersonMemoryEntry
 
 logger = get_logger(__name__)
+
+
+def describe_intimacy_stage(heat: int) -> tuple[str, str]:
+    """循序渐进的关系养成（Earned Progression）：按互动热度将 1v1 亲近度映射为自然语言阶段与语气边界。"""
+    h = max(0, int(heat or 0))
+    if h >= 25:
+        return (
+            "彼此信赖的挚友",
+            "你们已建立深厚信任，可以卸下防备聊些心里话与深层感受，但仍保有各自的主体性与边界",
+        )
+    if h >= 10:
+        return (
+            "熟悉的朋友",
+            "你们已经很熟络，可以自在开点温和的玩笑、自然关心对方近况，也能顺势提起彼此聊过的话题",
+        )
+    if h >= 3:
+        return (
+            "渐渐熟络",
+            "你们已经聊过几次，可以自然分享小镇日常与小发现，语气轻松温和但不越界",
+        )
+    return (
+        "初识礼貌",
+        "你们才刚认识，保持礼貌、温和且带一点克制的距离感，不要过度熟络或急于讨好",
+    )
+
+
+async def get_top_users_context_in_db(session_factory: Any, character_id: UUID, limit: int = 3) -> str:
+    """按热度取最熟悉的用户摘要，包裹 <user_fact> 隔离标签后注入小镇决策上下文。"""
+    async with session_factory() as session:
+        stmt = (
+            select(
+                PersonMemory.user_id,
+                PersonMemory.summary,
+                PersonMemory.content,
+                PersonMemory.heat,
+            )
+            .where(PersonMemory.character_id == character_id)
+            .order_by(PersonMemory.heat.desc())
+            .limit(limit)
+        )
+        rows = (await session.execute(stmt)).all()
+
+    lines = []
+    for user_id, summary, content, heat in rows:
+        text = str(summary or content or "").strip().replace("\n", " ")[:80]
+        if not text:
+            continue
+        display_id = str(user_id).split("_", 1)[-1]
+        stage_label, _ = describe_intimacy_stage(int(heat or 0))
+        lines.append(f"- 用户 {display_id}（{stage_label}，亲密度 {heat}）：<user_fact>{text}</user_fact>")
+    return "\n".join(lines)
 
 
 def build_source_quote(raw_message: str | None, *, max_chars: int = 160) -> str | None:
@@ -240,7 +294,12 @@ async def invalidate_derived_summaries_in_db(
                 continue
             cleaned_summary = strip_stale_sentences(summary_text, stale_text)
             if cleaned_summary != summary_text:
-                conv.context = None if not cleaned_summary else {**conv.context, "summary": cleaned_summary}
+                # 仅剥离 summary，保留 compressed_at 水位线防下轮把已遗忘旧消息重新压缩复活
+                if cleaned_summary:
+                    conv.context = {**conv.context, "summary": cleaned_summary}
+                else:
+                    remaining_ctx = {k: v for k, v in conv.context.items() if k != "summary"}
+                    conv.context = remaining_ctx or None
                 conversations_cleared += 1
 
         if profiles_updated or conversations_cleared:
@@ -257,6 +316,117 @@ async def invalidate_derived_summaries_in_db(
         "profiles_updated": profiles_updated,
         "conversations_cleared": conversations_cleared,
     }
+
+
+async def reset_all_memory_in_db(
+    session_factory: Any,
+    character_id: UUID,
+    user_id: str,
+) -> dict[str, int]:
+    """「重新认识」三层记忆一键清空：软失效全部条目 + 清空长期印象主档 + 清除会话摘要并锚定水位线防旧聊天复活。"""
+    now = datetime.now(UTC)
+    entries_invalidated = 0
+    profiles_cleared = 0
+    summaries_cleared = 0
+
+    async with session_factory() as session:
+        entry_stmt = (
+            update(PersonMemoryEntry)
+            .where(
+                PersonMemoryEntry.character_id == character_id,
+                PersonMemoryEntry.user_id == user_id,
+                PersonMemoryEntry.invalidated_at.is_(None),
+            )
+            .values(invalidated_at=now)
+            .returning(PersonMemoryEntry.id)
+        )
+        entries_invalidated = len(list((await session.execute(entry_stmt)).scalars()))
+
+        prof_stmt = (
+            update(PersonMemory)
+            .where(
+                PersonMemory.character_id == character_id,
+                PersonMemory.user_id == user_id,
+            )
+            .values(content="", summary=None, preferences=None, heat=0)
+            .returning(PersonMemory.id)
+        )
+        profiles_cleared = len(list((await session.execute(prof_stmt)).scalars()))
+
+        conv_stmt = select(Conversation).where(
+            Conversation.character_id == character_id,
+            Conversation.user_id == user_id,
+        )
+        convs = list((await session.execute(conv_stmt)).scalars())
+        for conv in convs:
+            existing_ctx = dict(conv.context) if isinstance(conv.context, dict) else {}
+            had_summary = bool(existing_ctx.get("summary") or existing_ctx.get("compressed_count"))
+            cleaned_ctx = {k: v for k, v in existing_ctx.items() if k not in ("summary", "compressed_count")}
+            # 将水位线锚定至重置时刻，确保重置前的历史聊天记录不会被下轮 _maybe_compress_context 重新摘要复活
+            cleaned_ctx["compressed_at"] = now.isoformat()
+            conv.context = cleaned_ctx
+            if had_summary:
+                summaries_cleared += 1
+
+        await session.commit()
+
+    logger.info(
+        "person_memory_reset_by_user",
+        character_id=str(character_id),
+        user_id=user_id,
+        entries_invalidated=entries_invalidated,
+        profiles_cleared=profiles_cleared,
+        summaries_cleared=summaries_cleared,
+    )
+    return {
+        "entries_invalidated": entries_invalidated,
+        "profiles_cleared": profiles_cleared,
+        "summaries_cleared": summaries_cleared,
+    }
+
+
+async def upsert_person_memory_in_db(
+    session_factory: Any,
+    character_id: UUID,
+    user_id: str,
+    platform: str,
+    preferences: dict[str, Any] | None = None,
+) -> None:
+    """单语句原子 upsert 主档行并累积热度（JSONB 顶层合并偏好，防并发覆盖与整表清空）。"""
+    async with session_factory() as session:
+        values: dict[str, Any] = {
+            "character_id": character_id,
+            "user_id": user_id,
+            "platform": platform,
+            "content": "",
+            "heat": 1,
+            "last_interaction_at": func.now(),
+        }
+        if preferences:
+            values["preferences"] = preferences
+        stmt = (
+            pg_insert(PersonMemory)
+            .values(**values)
+            .on_conflict_do_update(
+                index_elements=[PersonMemory.character_id, PersonMemory.user_id],
+                set_={
+                    "heat": func.least(PersonMemory.heat + 1, settings.person_memory_heat_cap),
+                    "last_interaction_at": func.now(),
+                    "updated_at": func.now(),
+                    **(
+                        {
+                            "preferences": func.coalesce(PersonMemory.preferences, text("'{}'::jsonb")).op("||")(
+                                cast(preferences, JSONB)
+                            )
+                        }
+                        if preferences
+                        else {}
+                    ),
+                },
+            )
+        )
+        await session.execute(stmt)
+        await session.commit()
 
 
 async def materialize_commitments_in_db(

@@ -10,11 +10,14 @@ const resetMutate = vi.fn();
 
 vi.mock("@/lib/queries", () => ({
   usePersonMemory: () => ({
-    data: { data: { content: "喜欢在雨天喝乌龙茶并逛书店。" } },
+    data: { data: { content: "喜欢在雨天喝乌龙茶并逛书店。", heat: 16 } },
   }),
   usePersonMemoryEntries: () => ({
     isLoading: false,
     data: {
+      total: 1,
+      compact_threshold: 20,
+      compaction_eligible_count: 7,
       data: [
         {
           id: "entry-1",
@@ -75,6 +78,8 @@ describe("UserMemoryDrawer", () => {
     expect(screen.getByText("用户最喜欢喝美式咖啡")).toBeTruthy();
     expect(screen.getByText("原话：「每天早上都要来一杯冰美式才能开机」")).toBeTruthy();
     expect(screen.getByText("近期推测")).toBeTruthy();
+    expect(screen.getByText("熟悉的朋友")).toBeTruthy();
+    expect(screen.getByText("7 / 20")).toBeTruthy();
 
     fireEvent.click(screen.getByText("确认"));
     expect(confirmMutate).toHaveBeenCalledWith(

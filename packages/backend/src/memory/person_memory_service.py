@@ -12,9 +12,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import cast, func, select, text, update
-from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy import select, update
 from structlog import get_logger
 
 from src.config import settings
@@ -25,11 +23,15 @@ from src.memory.person_memory_helpers import (
     build_source_quote,
     char_bigrams,
     cosine_similarity,
+    describe_intimacy_stage,
+    get_top_users_context_in_db,
     invalidate_derived_summaries_in_db,
     materialize_commitments_in_db,
     parse_memory_response_v3,
+    reset_all_memory_in_db,
     resolve_commitment_deadline,
     resolve_invalidate_ids,
+    upsert_person_memory_in_db,
 )
 from src.runtime import get_llm
 
@@ -50,6 +52,16 @@ def cancel_pending_person_memory_debounce(character_id: UUID, user_id: str) -> b
         prev_task.cancel()
         had_pending = True
     return had_pending
+
+
+def cancel_character_person_memory_debounces(character_id: UUID) -> int:
+    """删除角色时清空该角色名下所有尚未刷盘的防抖缓冲，避免 2 秒后触发孤立外键写入告警。"""
+    target_keys = [k for k in set(_debounce_buffers) | set(_debounce_tasks) if k[0] == character_id]
+    cancelled = 0
+    for cid, uid in target_keys:
+        if cancel_pending_person_memory_debounce(cid, uid):
+            cancelled += 1
+    return cancelled
 
 
 def schedule_debounced_person_memory_update(
@@ -243,74 +255,9 @@ class PersonMemoryService:
         character_id: UUID,
         user_id: str,
     ) -> dict[str, int]:
-        """「重新认识」三层记忆一键清空：软失效全部条目 + 清空长期印象主档 + 清除会话压缩摘要（保留聊天记录）。"""
-        from src.db.models import Conversation
-
+        """「重新认识」三层记忆一键清空：取消待刷新防抖缓冲并委托数据库三层清理（保留聊天记录）。"""
         cancel_pending_person_memory_debounce(character_id, user_id)
-        now = datetime.now(UTC)
-        entries_invalidated = 0
-        profiles_cleared = 0
-        summaries_cleared = 0
-
-        async with self.session_factory() as session:
-            # 1. 双时态软失效该用户与该角色的全部有效事实条目
-            entry_stmt = (
-                update(PersonMemoryEntry)
-                .where(
-                    PersonMemoryEntry.character_id == character_id,
-                    PersonMemoryEntry.user_id == user_id,
-                    PersonMemoryEntry.invalidated_at.is_(None),
-                )
-                .values(invalidated_at=now)
-                .returning(PersonMemoryEntry.id)
-            )
-            entries_invalidated = len(list((await session.execute(entry_stmt)).scalars()))
-
-            # 2. 清空长期印象主档（保留行主键结构，归零热度/偏好/印象）
-            prof_stmt = (
-                update(PersonMemory)
-                .where(
-                    PersonMemory.character_id == character_id,
-                    PersonMemory.user_id == user_id,
-                )
-                .values(content="", summary=None, preferences=None, heat=0)
-                .returning(PersonMemory.id)
-            )
-            profiles_cleared = len(list((await session.execute(prof_stmt)).scalars()))
-
-            # 3. 清除会话上下文中的压缩摘要（保留原始 messages 表聊天记录不丢失）
-            conv_stmt = select(Conversation).where(
-                Conversation.character_id == character_id,
-                Conversation.user_id == user_id,
-            )
-            convs = list((await session.execute(conv_stmt)).scalars())
-            for conv in convs:
-                if isinstance(conv.context, dict) and any(
-                    k in conv.context for k in ("summary", "compressed_at", "compressed_count")
-                ):
-                    cleaned_ctx = {
-                        k: v
-                        for k, v in conv.context.items()
-                        if k not in ("summary", "compressed_at", "compressed_count")
-                    }
-                    conv.context = cleaned_ctx or None
-                    summaries_cleared += 1
-
-            await session.commit()
-
-        logger.info(
-            "person_memory_reset_by_user",
-            character_id=str(character_id),
-            user_id=user_id,
-            entries_invalidated=entries_invalidated,
-            profiles_cleared=profiles_cleared,
-            summaries_cleared=summaries_cleared,
-        )
-        return {
-            "entries_invalidated": entries_invalidated,
-            "profiles_cleared": profiles_cleared,
-            "summaries_cleared": summaries_cleared,
-        }
+        return await reset_all_memory_in_db(self.session_factory, character_id, user_id)
 
     async def confirm_entry(
         self,
@@ -713,52 +660,14 @@ class PersonMemoryService:
         platform: str,
         preferences: dict[str, Any] | None = None,
     ) -> None:
-        """单语句 upsert 主档行并累积热度（content 由压缩任务维护，此处不写）
-
-        此前 UPDATE-then-INSERT 在并发首聊时双双看到 rowcount=0，
-        败者撞 idx_pmem_char_user 唯一索引抛异常被 update_memory 兜底吞掉，
-        丢失该次交互的主档更新；改为 INSERT..ON CONFLICT 后并发路径
-        在数据库侧原子收敛，不再依赖应用层行数判断。
-        preferences 为顶层合并语义：jsonb || 新偏好覆盖同键、
-        保留旧键，避免 LLM 只返回增量偏好时把既有偏好整表清空；
-        合并下推到 SQL 内完成，并发更新不会互相整表覆盖。
-        """
-        async with self.session_factory() as session:
-            values: dict[str, Any] = {
-                "character_id": character_id,
-                "user_id": user_id,
-                "platform": platform,
-                "content": "",
-                "heat": 1,
-                "last_interaction_at": func.now(),
-            }
-            if preferences:
-                values["preferences"] = preferences
-            stmt = (
-                pg_insert(PersonMemory)
-                .values(**values)
-                .on_conflict_do_update(
-                    index_elements=[PersonMemory.character_id, PersonMemory.user_id],
-                    set_={
-                        # 热度钳制上限——高频用户无界增长会与低频用户拉开
-                        # 数千倍差距，使 heat 排序失去区分度
-                        "heat": func.least(PersonMemory.heat + 1, settings.person_memory_heat_cap),
-                        "last_interaction_at": func.now(),
-                        "updated_at": func.now(),
-                        **(
-                            {
-                                "preferences": func.coalesce(PersonMemory.preferences, text("'{}'::jsonb")).op("||")(
-                                    cast(preferences, JSONB)
-                                )
-                            }
-                            if preferences
-                            else {}
-                        ),
-                    },
-                )
-            )
-            await session.execute(stmt)
-            await session.commit()
+        """单语句原子 upsert 主档行并累积热度（委托 person_memory_helpers 保持模块精简）。"""
+        await upsert_person_memory_in_db(
+            self.session_factory,
+            character_id,
+            user_id,
+            platform,
+            preferences=preferences,
+        )
 
     async def get_relevant_context(self, character_id: UUID, user_id: str, query_hint: str | None = None) -> str:
         """获取角色对用户的记忆上下文，注入对话 system prompt（两层组装）
@@ -805,25 +714,30 @@ class PersonMemoryService:
                 )
                 rows.append((display_fact, emb_val))
 
-        # 有 query_hint 且候选中存在已向量化条目时才发起 Embedding 请求，避免空记忆/无向量时浪费网络 RTT
+        # 有 query_hint 且候选中存在已向量化条目时才发起 Embedding 请求，避免空记忆/无向量时浪费网络 RTT；
+        # 混合检索中对暂未向量化（emb is None）的新条目（含刚写入的爽约遗憾记忆）用二元组重叠兜底打分，防静默饿死。
         recent: list[str]
         has_embeddings = any(emb is not None for _c, emb in rows)
         if rows and query_hint and query_hint.strip():
             vec = await self._embed_fact(query_hint) if has_embeddings else None
             if vec is not None:
+                hint_grams = char_bigrams(query_hint)
                 scored = []
                 for content, emb in rows:
-                    if emb is None:
-                        continue
-                    # 候选池已限定 50 条，应用层余弦计算开销可忽略
-                    try:
-                        sim = self._cosine(vec, emb)
-                    except Exception:
-                        sim = 0.0
+                    if emb is not None:
+                        try:
+                            sim = self._cosine(vec, emb)
+                        except Exception:
+                            sim = 0.0
+                    else:
+                        overlap = (
+                            len(hint_grams & char_bigrams(content)) / max(len(hint_grams), 1) if hint_grams else 0.0
+                        )
+                        sim = max(0.05, overlap * 0.75)
                     scored.append((sim, content))
                 if scored:
                     scored.sort(key=lambda pair: pair[0], reverse=True)
-                    recent = [c for sim, c in scored[:8]]
+                    recent = [c for _sim, c in scored[:8]]
                 else:
                     recent = self._bigram_select(rows, query_hint)
             else:
@@ -831,11 +745,17 @@ class PersonMemoryService:
         else:
             recent = [c for c, _ in rows[:8]]
 
+        # OWASP LLM05:2026 读侧记忆边界隔离 + 循序渐进关系养成（Earned Progression）：
+        # 将 heat 映射为自然语言亲近度阶段提示，并以 <user_fact> 隔离持久用户记忆数据
+        heat_val = int(memory.get("heat") or 0) if memory else 0
         parts = []
+        if profile or recent or heat_val > 0:
+            stage_label, stage_guidance = describe_intimacy_stage(heat_val)
+            parts.append(f"[亲近度阶段] {stage_label}（{stage_guidance}）")
         if profile:
-            parts.append(profile)
+            parts.append(f"<user_fact>{profile}</user_fact>")
         if recent:
-            parts.append("最近了解到的：\n" + "\n".join(f"- {fact}" for fact in recent))
+            parts.append("最近了解到的：\n" + "\n".join(f"- <user_fact>{fact}</user_fact>" for fact in recent))
         return "\n".join(parts) if parts else "（初次与该用户交流）"
 
     @staticmethod
@@ -850,26 +770,4 @@ class PersonMemoryService:
 
     async def get_top_users_context(self, character_id: UUID, limit: int = 3) -> str:
         """按热度取最熟悉的用户摘要，注入小镇决策上下文。"""
-        async with self.session_factory() as session:
-            stmt = (
-                select(
-                    PersonMemory.user_id,
-                    PersonMemory.summary,
-                    PersonMemory.content,
-                    PersonMemory.heat,
-                )
-                .where(PersonMemory.character_id == character_id)
-                .order_by(PersonMemory.heat.desc())
-                .limit(limit)
-            )
-            rows = (await session.execute(stmt)).all()
-
-        lines = []
-        for user_id, summary, content, heat in rows:
-            text = str(summary or content or "").strip().replace("\n", " ")[:80]
-            if not text:
-                continue
-            # 剥离平台前缀（qq_123456 -> 123456），避免工程标识符进入 LLM 上下文
-            display_id = str(user_id).split("_", 1)[-1]
-            lines.append(f"- 用户 {display_id}（亲密度 {heat}）：{text}")
-        return "\n".join(lines)
+        return await get_top_users_context_in_db(self.session_factory, character_id, limit=limit)
