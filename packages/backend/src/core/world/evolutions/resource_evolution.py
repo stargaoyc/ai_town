@@ -83,7 +83,12 @@ class ResourceEvolution(WorldEvolution):
         existing = await redis.hgetall(RESOURCES_KEY)
         if not existing:
             mapping = {
-                gid: {"inventory": g["base_inventory"], "price": g["base_price"]} for gid, g in self.goods.items()
+                gid: {
+                    "inventory": g["base_inventory"],
+                    "price": g["base_price"],
+                    "base_price": g["base_price"],
+                }
+                for gid, g in self.goods.items()
             }
             await self.hset_json(redis, RESOURCES_KEY, mapping)
             logger.info("resource_evolution_initialized", goods=list(self.goods.keys()))
@@ -94,9 +99,15 @@ class ResourceEvolution(WorldEvolution):
         new_state: dict[str, dict[str, Any]] = {}
 
         for gid, g in self.goods.items():
-            # 读取当前库存（缺失则用基础值）
+            # 读取当前库存（缺失或损坏为非字典时安全回退基础值）
             existing = current.get(gid) if current else None
-            inv = int(existing.get("inventory", g["base_inventory"])) if existing else g["base_inventory"]
+            if isinstance(existing, dict):
+                try:
+                    inv = int(existing.get("inventory", g["base_inventory"]))
+                except (TypeError, ValueError):
+                    inv = int(g["base_inventory"])
+            else:
+                inv = int(g["base_inventory"])
 
             # 1. 自然消耗（带随机扰动）
             consume = max(0, int(g["consumption"] * random.uniform(0.5, 1.5)))

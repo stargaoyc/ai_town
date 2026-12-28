@@ -3954,3 +3954,151 @@ class TestTownEndpointsRegressions:
             assert (other_cid, "u1") in pm_mod._debounce_buffers
         finally:
             pm_mod._debounce_buffers.pop((other_cid, "u1"), None)
+
+    async def test_observability_token_metrics_partition_savepoint_budget_bytes_resource_and_embed_empty_guards(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from collections import OrderedDict
+
+        import src.llm.embedding_mixin as emb_mod
+        import src.observability.langfuse_integration as lf_mod
+        from src.actions.social import build_social_actions
+        from src.core.world.evolutions.resource_evolution import ResourceEvolution
+        from src.cost_control.budget_manager import BudgetExceeded, BudgetManager
+        from src.observability.logging import mask_sensitive_keys
+        from src.observability.sanitizer import is_sensitive_key
+        from src.scheduler.partition_scheduler import drop_old_partitions
+
+        # 1. is_sensitive_key 保留 LLM Token 用量键、继续脱敏认证凭据，且 mask_sensitive_keys 递归脱敏 list 内 dict
+        assert is_sensitive_key("tokens") is False
+        assert is_sensitive_key("prompt_tokens") is False
+        assert is_sensitive_key("tokens_total") is False
+        assert is_sensitive_key("token") is True
+        assert is_sensitive_key("access_token") is True
+        assert is_sensitive_key("access_tokens") is True
+        masked = mask_sensitive_keys(
+            None,
+            "info",
+            {
+                "tokens": 256,
+                "access_token": "secret",
+                "events": [{"jwt_token": "abc", "completion_tokens": 64}],
+            },
+        )
+        assert masked["tokens"] == 256
+        assert masked["access_token"] == "***"
+        assert masked["events"][0]["jwt_token"] == "***"
+        assert masked["events"][0]["completion_tokens"] == 64
+
+        # 2. setup_langfuse 将纯空白配置视为未配置
+        orig_lf_client = lf_mod._langfuse_client
+        orig_lf_warned = lf_mod._langfuse_unconfigured_warned
+        try:
+            monkeypatch.setattr(lf_mod, "_langfuse_client", None)
+            monkeypatch.setattr(lf_mod, "_langfuse_unconfigured_warned", True)
+            monkeypatch.setattr(settings, "langfuse_host", "   ", raising=False)
+            monkeypatch.setattr(settings, "langfuse_public_key", "pk-test", raising=False)
+            monkeypatch.setattr(settings, "langfuse_secret_key", "sk-test", raising=False)
+            assert lf_mod.setup_langfuse() is None
+        finally:
+            lf_mod._langfuse_client = orig_lf_client
+            lf_mod._langfuse_unconfigured_warned = orig_lf_warned
+
+        # 3. drop_old_partitions 使用 DROP TABLE IF EXISTS 且单分区并发冲突经 SAVEPOINT 隔离不阻断后续清理
+        executed_sql: list[str] = []
+        nested_entered = 0
+
+        class _PartRaceSession:
+            @asynccontextmanager
+            async def begin_nested(self) -> Any:
+                nonlocal nested_entered
+                nested_entered += 1
+                yield self
+
+            async def execute(self, stmt: Any, params: Any = None) -> Any:
+                del params
+                sql = str(stmt)
+                executed_sql.append(sql)
+                if "pg_inherits" in sql:
+                    return [("action_records_2020_01",), ("action_records_2020_02",)]
+                if "action_records_2020_01" in sql:
+                    raise RuntimeError("concurrent detach race")
+                return SimpleNamespace(rowcount=1)
+
+        monkeypatch.setattr(settings, "action_records_retention_months", 6, raising=False)
+        monkeypatch.setattr(settings, "state_history_retention_months", 0, raising=False)
+        dropped, deleted_default = await drop_old_partitions(cast(Any, _PartRaceSession()))
+        assert dropped == 1
+        assert deleted_default == 1
+        assert nested_entered == 2
+        assert any("DROP TABLE IF EXISTS action_records_2020_02" in s for s in executed_sql)
+
+        # 4. BudgetManager 兼容 bytes 键值与 Lua bytes 返回，防 check_budget/reserve 盲区
+        class _BytesBudgetRedis:
+            async def hgetall(self, _key: str) -> dict[bytes, bytes]:
+                return {b"tokens": b"150", b"cost": b"4.5", b"count": b"3", b"reserved": b"0.5"}
+
+            async def eval(self, *_a: Any) -> list[Any]:
+                return [1, b"9.5", b"0.5", b"global"]
+
+        bm = BudgetManager(cast(Redis, _BytesBudgetRedis()), daily_budget_usd=10.0)
+        usage = await bm.get_today_usage()
+        assert usage == {"tokens": 150, "cost": 4.5, "count": 3, "reserved": 0.5}
+        with pytest.raises(BudgetExceeded) as exc_info:
+            await bm.reserve(1.0)
+        assert exc_info.value.budget == 10.0
+
+        # 5. ResourceEvolution.setup 写入 base_price 且 evolve 容错损坏的非字典库存值
+        stored_res: dict[str, dict[str, Any]] = {}
+
+        class _ResRedis:
+            async def hgetall(self, _key: str) -> dict[str, str]:
+                return {k: json.dumps(v) for k, v in stored_res.items()}
+
+            async def hset(self, _key: str, mapping: dict[str, str]) -> int:
+                for k, v in mapping.items():
+                    stored_res[k] = json.loads(v)
+                return len(mapping)
+
+        rev = ResourceEvolution(
+            goods={"coffee": {"base_inventory": 20, "base_price": 30, "consumption": 2, "restock_to": 20}}
+        )
+        await rev.setup(cast(Redis, _ResRedis()))
+        assert stored_res["coffee"]["base_price"] == 30
+        stored_res["coffee"] = cast(Any, "corrupted-non-dict")
+        out = await rev.evolve(cast(Redis, _ResRedis()), tick_id=1, world_state={})
+        assert out["resources"]["coffee"]["base_price"] == 30
+
+        # 6. EmbeddingMixin.embed 与 embed_multimodal 防御空 response.data
+        class _DummyEmbed(emb_mod.EmbeddingMixin):
+            def __init__(self) -> None:
+                self._embed_cache = OrderedDict()
+                self._embed_cache_max = 8
+                self._embed_pool = cast(
+                    Any, SimpleNamespace(source=lambda _idx: SimpleNamespace(model="text-embedding-3-small"))
+                )
+
+            async def _check_cost_control(self, *_a: Any, **_kw: Any) -> None:
+                return None
+
+            async def _record_cost_control_success(self, *_a: Any, **_kw: Any) -> None:
+                return None
+
+            async def _record_cost_control_failure(self, *_a: Any, **_kw: Any) -> None:
+                return None
+
+        async def _empty_fallback(_pool: Any, _fn: Any) -> tuple[Any, int]:
+            return SimpleNamespace(data=[]), 0
+
+        monkeypatch.setattr(settings, "llm_mock_enabled", False, raising=False)
+        monkeypatch.setattr(emb_mod, "invoke_with_fallback", _empty_fallback)
+        dummy_emb = _DummyEmbed()
+        monkeypatch.setattr(dummy_emb, "_read_redis_embed_cache", lambda _t: async_val(None))
+        with pytest.raises(ValueError, match="empty data"):
+            await dummy_emb.embed("测试空向量")
+        with pytest.raises(ValueError, match="empty data"):
+            await dummy_emb.embed_multimodal("测试空多模态向量")
+
+        # 7. actions/social.py 内置回退动作补齐与 configs/actions.yaml 一致的 description
+        social_actions = {a.id: a for a in build_social_actions()}
+        assert all(bool((a.description or "").strip()) for a in social_actions.values())

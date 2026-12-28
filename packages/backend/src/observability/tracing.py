@@ -298,6 +298,12 @@ def trace_span(name: str) -> Callable[[F], F]:
     """
 
     def decorator(func: F) -> F:
+        # 在装饰阶段预解析函数签名，避免开启 OTel Tracing 后每次热路径调用重复执行 inspect.signature()
+        try:
+            cached_sig: inspect.Signature | None = inspect.signature(func)
+        except (TypeError, ValueError):
+            cached_sig = None
+
         if inspect.iscoroutinefunction(func):
 
             @functools.wraps(func)
@@ -309,18 +315,19 @@ def trace_span(name: str) -> Callable[[F], F]:
                     recording = span is not None and span.is_recording()
                     if recording:
                         span.set_attribute("code.function", func.__name__)
-                        try:
-                            bound = inspect.signature(func).bind(*args, **kwargs)
-                            bound.apply_defaults()
-                            for arg_name, arg_value in bound.arguments.items():
-                                if arg_name in ("self", "cls"):
-                                    continue
-                                if is_sensitive_key(arg_name):
-                                    span.set_attribute(f"args.{arg_name}", "***")
-                                else:
-                                    span.set_attribute(f"args.{arg_name}", _truncate(arg_value))
-                        except (TypeError, ValueError):
-                            pass
+                        if cached_sig is not None:
+                            try:
+                                bound = cached_sig.bind(*args, **kwargs)
+                                bound.apply_defaults()
+                                for arg_name, arg_value in bound.arguments.items():
+                                    if arg_name in ("self", "cls"):
+                                        continue
+                                    if is_sensitive_key(arg_name):
+                                        span.set_attribute(f"args.{arg_name}", "***")
+                                    else:
+                                        span.set_attribute(f"args.{arg_name}", _truncate(arg_value))
+                            except (TypeError, ValueError):
+                                pass
                     try:
                         result = await func(*args, **kwargs)
                     except Exception as e:
@@ -340,18 +347,19 @@ def trace_span(name: str) -> Callable[[F], F]:
                 recording = span is not None and span.is_recording()
                 if recording:
                     span.set_attribute("code.function", func.__name__)
-                    try:
-                        bound = inspect.signature(func).bind(*args, **kwargs)
-                        bound.apply_defaults()
-                        for arg_name, arg_value in bound.arguments.items():
-                            if arg_name in ("self", "cls"):
-                                continue
-                            if is_sensitive_key(arg_name):
-                                span.set_attribute(f"args.{arg_name}", "***")
-                            else:
-                                span.set_attribute(f"args.{arg_name}", _truncate(arg_value))
-                    except (TypeError, ValueError):
-                        pass
+                    if cached_sig is not None:
+                        try:
+                            bound = cached_sig.bind(*args, **kwargs)
+                            bound.apply_defaults()
+                            for arg_name, arg_value in bound.arguments.items():
+                                if arg_name in ("self", "cls"):
+                                    continue
+                                if is_sensitive_key(arg_name):
+                                    span.set_attribute(f"args.{arg_name}", "***")
+                                else:
+                                    span.set_attribute(f"args.{arg_name}", _truncate(arg_value))
+                        except (TypeError, ValueError):
+                            pass
                 try:
                     result = func(*args, **kwargs)
                 except Exception as e:

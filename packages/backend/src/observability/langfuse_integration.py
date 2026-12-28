@@ -52,7 +52,10 @@ def setup_langfuse() -> Langfuse | None:
             )
         return None
 
-    if not settings.langfuse_host or not settings.langfuse_public_key or not settings.langfuse_secret_key:
+    host = (settings.langfuse_host or "").strip()
+    public_key = (settings.langfuse_public_key or "").strip()
+    secret_key = (settings.langfuse_secret_key or "").strip()
+    if not host or not public_key or not secret_key:
         if not _langfuse_unconfigured_warned:
             _langfuse_unconfigured_warned = True
             logger.warning(
@@ -65,11 +68,11 @@ def setup_langfuse() -> Langfuse | None:
 
     try:
         _langfuse_client = _Langfuse(
-            host=settings.langfuse_host,
-            public_key=settings.langfuse_public_key,
-            secret_key=settings.langfuse_secret_key,
+            host=host,
+            public_key=public_key,
+            secret_key=secret_key,
         )
-        logger.info("langfuse_initialized", host=settings.langfuse_host)
+        logger.info("langfuse_initialized", host=host)
     except Exception:
         logger.error("langfuse_init_failed", exc_info=True)
         _langfuse_client = None

@@ -16,10 +16,31 @@ SENSITIVE_KEY_PATTERNS: tuple[str, ...] = (
     "private_key",
 )
 
+# 精确豁免非凭据的 LLM Token 用量统计键，避免 `"token"` 子串误把日志中的用量数值打码为 ***
+_SAFE_TOKEN_METRIC_KEYS: frozenset[str] = frozenset(
+    {
+        "tokens",
+        "tokens_delta",
+        "tokens_total",
+        "token_count",
+        "max_tokens",
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "cached_tokens",
+        "uncached_tokens",
+        "input_tokens",
+        "output_tokens",
+    }
+)
+
 
 def is_sensitive_key(key: str) -> bool:
-    """判断字段名是否命中敏感模式"""
-    return any(pattern in key.lower() for pattern in SENSITIVE_KEY_PATTERNS)
+    """判断字段名是否命中敏感模式（保留明确白名单内的 LLM Token 用量计数字段）。"""
+    lower = key.lower()
+    if lower in _SAFE_TOKEN_METRIC_KEYS:
+        return False
+    return any(pattern in lower for pattern in SENSITIVE_KEY_PATTERNS)
 
 
 def sanitize_url(url: str) -> str:

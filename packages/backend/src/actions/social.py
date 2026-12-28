@@ -15,6 +15,7 @@ def build_social_actions() -> list[Action]:
         Action(
             id="chat_with",
             name="聊天",
+            description="与同场景中的其他角色进行多轮对话",
             category=ActionCategory.SOCIAL,
             scene=None,  # 任意场景
             duration_minutes=30,
@@ -36,6 +37,7 @@ def build_social_actions() -> list[Action]:
         Action(
             id="wait",
             name="等待",
+            description="停留在原地观察周围",
             category=ActionCategory.SOCIAL,
             scene=None,  # 任意场景
             duration_minutes=10,
@@ -46,6 +48,7 @@ def build_social_actions() -> list[Action]:
         Action(
             id="group_activity",
             name="群聚",
+            description="与同场景多位角色一起聚会交流",
             category=ActionCategory.SOCIAL,
             scene=None,  # 任意场景
             duration_minutes=45,

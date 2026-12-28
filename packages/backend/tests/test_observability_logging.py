@@ -195,13 +195,28 @@ def test_mask_sensitive_keys_masks_nested_dicts_and_url_sanitizer() -> None:
     event_dict: dict[str, Any] = {
         "event": "http_debug",
         "cookie": "sid=abc",
+        "tokens": 512,
+        "prompt_tokens": 300,
+        "completion_tokens": 212,
+        "tokens_delta": 512,
+        "tokens_total": 1024,
+        "access_tokens": ["secret-tok"],
         "headers": {"Authorization": "Bearer secret", "X-Request-Id": "req-1"},
+        "items": [{"token": "jwt-in-list", "total_tokens": 99}],
         "nested": {"deep": {"private_key": "pem-data"}},
     }
     result = mask_sensitive_keys(None, "info", event_dict)
     assert result["cookie"] == "***"
+    assert result["tokens"] == 512
+    assert result["prompt_tokens"] == 300
+    assert result["completion_tokens"] == 212
+    assert result["tokens_delta"] == 512
+    assert result["tokens_total"] == 1024
+    assert result["access_tokens"] == "***"
     assert result["headers"]["Authorization"] == "***"
     assert result["headers"]["X-Request-Id"] == "req-1"
+    assert result["items"][0]["token"] == "***"
+    assert result["items"][0]["total_tokens"] == 99
     assert result["nested"]["deep"]["private_key"] == "***"
     assert sanitize_url("redis://:p%40ss@127.0.0.1:6379/0") == "redis://:***@127.0.0.1:6379/0"
     assert (

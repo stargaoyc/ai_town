@@ -410,66 +410,81 @@ function MapPage() {
       )}
 
       {/* 列表卡片视图（兼容快速总览） */}
-      {data && displayScenes.length > 0 && viewMode === "grid" && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-          {displayScenes
-            .filter((s) => matchedSceneIds === null || matchedSceneIds.has(s.id))
-            .map((scene) => (
-              <motion.div
-                key={scene.id}
-                initial={{ opacity: 0, y: 12 }}
-                animate={{ opacity: 1, y: 0 }}
-              >
-                <GlassCard className="space-y-3 h-full">
-                  <div className="flex items-start justify-between gap-2">
-                    <h3 className="font-semibold text-sakura-600 truncate">
-                      {SCENE_LAYOUT[scene.id]?.emoji ?? "📍"} {scene.name}
-                    </h3>
-                    <span
-                      className={`shrink-0 px-2 py-0.5 rounded-full text-xs font-medium border ${getCrowdednessColor(
-                        scene.crowdedness,
-                      )}`}
-                    >
-                      {Math.round(scene.crowdedness * 100)}%
-                    </span>
-                  </div>
-                  {scene.description && (
-                    <p className="text-xs text-twilight-400 line-clamp-2">{scene.description}</p>
-                  )}
-                  <div className="text-xs text-twilight-400 flex items-center gap-2 flex-wrap">
-                    <span className="px-1.5 py-0.5 rounded-lg bg-twilight-100 text-twilight-500">
-                      {isDirectorView ? scene.type : scene.type === "indoor" ? "室内" : "室外"}
-                    </span>
-                    <span>
-                      容量 {scene.characters.length}/{scene.capacity}
-                    </span>
-                    <span className={scene.is_open ? "text-emerald-600" : "text-rose-500"}>
-                      {scene.is_open ? "开放" : "打烊"}
-                    </span>
-                  </div>
-                  <ProgressBar
-                    value={scene.crowdedness * 100}
-                    color={scene.crowdedness > 0.7 ? "twilight" : "sakura"}
-                  />
-                  {scene.characters.length > 0 && (
-                    <div className="flex flex-wrap gap-1 pt-1">
-                      {scene.characters.map((ch) => (
-                        <Link
-                          key={ch.id}
-                          to="/characters/$characterId"
-                          params={{ characterId: ch.id }}
-                          className="px-2 py-0.5 rounded-full text-[11px] bg-white/80 border border-sakura-200/60 text-twilight-600 hover:bg-sakura-50"
-                        >
-                          {ch.name}
-                        </Link>
-                      ))}
+      {data &&
+        displayScenes.length > 0 &&
+        viewMode === "grid" &&
+        (() => {
+          const gridScenes = displayScenes.filter(
+            (s) => matchedSceneIds === null || matchedSceneIds.has(s.id),
+          );
+          if (gridScenes.length === 0) {
+            return (
+              <EmptyState
+                icon="🔍"
+                title="未找到匹配的场景或居民"
+                subtitle="尝试清空搜索关键词或更换角色名称"
+              />
+            );
+          }
+          return (
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+              {gridScenes.map((scene) => (
+                <motion.div
+                  key={scene.id}
+                  initial={{ opacity: 0, y: 12 }}
+                  animate={{ opacity: 1, y: 0 }}
+                >
+                  <GlassCard className="space-y-3 h-full">
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="font-semibold text-sakura-600 truncate">
+                        {SCENE_LAYOUT[scene.id]?.emoji ?? "📍"} {scene.name}
+                      </h3>
+                      <span
+                        className={`shrink-0 px-2 py-0.5 rounded-full text-xs font-medium border ${getCrowdednessColor(
+                          scene.crowdedness,
+                        )}`}
+                      >
+                        {Math.round(scene.crowdedness * 100)}%
+                      </span>
                     </div>
-                  )}
-                </GlassCard>
-              </motion.div>
-            ))}
-        </div>
-      )}
+                    {scene.description && (
+                      <p className="text-xs text-twilight-400 line-clamp-2">{scene.description}</p>
+                    )}
+                    <div className="text-xs text-twilight-400 flex items-center gap-2 flex-wrap">
+                      <span className="px-1.5 py-0.5 rounded-lg bg-twilight-100 text-twilight-500">
+                        {isDirectorView ? scene.type : scene.type === "indoor" ? "室内" : "室外"}
+                      </span>
+                      <span>
+                        容量 {scene.characters.length}/{scene.capacity}
+                      </span>
+                      <span className={scene.is_open ? "text-emerald-600" : "text-rose-500"}>
+                        {scene.is_open ? "开放" : "打烊"}
+                      </span>
+                    </div>
+                    <ProgressBar
+                      value={scene.crowdedness * 100}
+                      color={scene.crowdedness > 0.7 ? "twilight" : "sakura"}
+                    />
+                    {scene.characters.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-1">
+                        {scene.characters.map((ch) => (
+                          <Link
+                            key={ch.id}
+                            to="/characters/$characterId"
+                            params={{ characterId: ch.id }}
+                            className="px-2 py-0.5 rounded-full text-[11px] bg-white/80 border border-sakura-200/60 text-twilight-600 hover:bg-sakura-50"
+                          >
+                            {ch.name}
+                          </Link>
+                        ))}
+                      </div>
+                    )}
+                  </GlassCard>
+                </motion.div>
+              ))}
+            </div>
+          );
+        })()}
     </div>
   );
 }

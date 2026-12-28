@@ -84,16 +84,30 @@ async def drop_old_partitions(session: AsyncSession) -> tuple[int, int]:
             for (name,) in children
             if (m := _PARTITION_NAME_RE.match(name)) is not None and m.group("month") < cutoff
         )
+        has_savepoint = hasattr(session, "begin_nested")
         for partition_name in stale:
-            await session.execute(text(f"ALTER TABLE {parent} DETACH PARTITION {partition_name}"))
-            await session.execute(text(f"DROP TABLE {partition_name}"))
-            logger.info(
-                "partition_dropped",
-                parent=parent,
-                partition=partition_name,
-                retention_month_boundary=cutoff,
-            )
-            dropped += 1
+            try:
+                if has_savepoint:
+                    async with session.begin_nested():
+                        await session.execute(text(f"ALTER TABLE {parent} DETACH PARTITION {partition_name}"))
+                        await session.execute(text(f"DROP TABLE IF EXISTS {partition_name}"))
+                else:
+                    await session.execute(text(f"ALTER TABLE {parent} DETACH PARTITION {partition_name}"))
+                    await session.execute(text(f"DROP TABLE IF EXISTS {partition_name}"))
+                logger.info(
+                    "partition_dropped",
+                    parent=parent,
+                    partition=partition_name,
+                    retention_month_boundary=cutoff,
+                )
+                dropped += 1
+            except Exception as exc:
+                logger.warning(
+                    "partition_drop_skipped",
+                    parent=parent,
+                    partition=partition_name,
+                    error=str(exc),
+                )
 
     deleted_default_rows = 0
     if ar_cutoff_dt is not None:

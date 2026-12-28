@@ -232,24 +232,39 @@ class BudgetManager:
             key 不存在时各字段为 0。reserved 为在途预留额度（未结算部分）。
         """
         key = self._today_key()
-        raw = await self.redis.hgetall(key)
-        if not raw:
+        raw_map = await self.redis.hgetall(key)
+        if not raw_map:
             return {"tokens": 0, "cost": 0.0, "count": 0, "reserved": 0.0}
-        reserved = float(raw.get("reserved", 0.0))
-        if reserved > 0:
-            raw_reserved_at = raw.get("reserved_at")
+        raw: dict[str, Any] = {
+            (k.decode("utf-8") if isinstance(k, bytes | bytearray) else str(k)): (
+                v.decode("utf-8") if isinstance(v, bytes | bytearray) else v
+            )
+            for k, v in raw_map.items()
+        }
+
+        def _safe_float(val: Any, default: float = 0.0) -> float:
             try:
-                last_ts = float(raw_reserved_at) if raw_reserved_at is not None else 0.0
+                return float(val) if val is not None else default
             except (TypeError, ValueError):
-                last_ts = 0.0
+                return default
+
+        def _safe_int(val: Any, default: int = 0) -> int:
+            try:
+                return int(val) if val is not None else default
+            except (TypeError, ValueError):
+                return default
+
+        reserved = _safe_float(raw.get("reserved"), 0.0)
+        if reserved > 0:
+            last_ts = _safe_float(raw.get("reserved_at"), 0.0)
             # 与 _LUA_RESERVE 同口径自愈：滞留超过 _RESERVE_STALE_SECONDS 的在途预留视作已过期，
             # 避免 check_budget() 误判 exceeded 永久阻断 character_tick_loop 到达 reserve() 触发回收
             if last_ts > 0 and (time.time() - last_ts) > _RESERVE_STALE_SECONDS:
                 reserved = 0.0
         return {
-            "tokens": int(raw.get("tokens", 0)),
-            "cost": float(raw.get("cost", 0.0)),
-            "count": int(raw.get("count", 0)),
+            "tokens": _safe_int(raw.get("tokens"), 0),
+            "cost": _safe_float(raw.get("cost"), 0.0),
+            "count": _safe_int(raw.get("count"), 0),
             "reserved": reserved,
         }
 
@@ -415,7 +430,8 @@ class BudgetManager:
         flag = int(result[0])
         if flag == 1:
             used = float(result[1]) + float(result[2])
-            kind = str(result[3])
+            raw_kind = result[3]
+            kind = raw_kind.decode("utf-8") if isinstance(raw_kind, bytes | bytearray) else str(raw_kind)
             budget = self.daily_budget_usd if kind == "global" else sbudget
             logger.warning(
                 "budget_reserve_rejected",

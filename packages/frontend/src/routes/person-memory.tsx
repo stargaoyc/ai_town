@@ -12,6 +12,7 @@ import {
   AnimeInput,
 } from "@/components/ui";
 import { useCharacters, usePersonMemoriesList } from "@/lib/queries";
+import { describeUserCloseness } from "@/lib/companionStatus";
 import type { PersonMemoryEntry } from "@/lib/api";
 
 export const Route = createFileRoute("/person-memory")({
@@ -42,23 +43,28 @@ function formatTime(dateStr?: string): string {
 }
 
 function getHeatLevel(heat: number): { label: string; color: string } {
-  if (heat >= 50)
+  // 与后端 person_memory_helpers.describe_intimacy_stage 及对话抽屉共享同一四阶段阈值（0-2 / 3-9 / 10-24 / 25+）
+  const { stage } = describeUserCloseness(heat);
+  if (heat >= 25) {
     return {
-      label: "热络",
+      label: stage,
       color: "bg-red-100 text-red-600 border-red-200/50",
     };
-  if (heat >= 20)
+  }
+  if (heat >= 10) {
     return {
-      label: "熟悉",
+      label: stage,
       color: "bg-amber-100 text-amber-700 border-amber-200/50",
     };
-  if (heat >= 10)
+  }
+  if (heat >= 3) {
     return {
-      label: "认识",
+      label: stage,
       color: "bg-sky-soft-100 text-sky-soft-600 border-sky-soft-200/50",
     };
+  }
   return {
-    label: "初识",
+    label: stage,
     color: "bg-gray-100 text-gray-600 border-gray-200/50",
   };
 }
@@ -89,7 +95,7 @@ function PersonMemoryPage() {
   const stats = useMemo(() => {
     const totalHeat = memories.reduce((sum, m) => sum + (m.heat || 0), 0);
     const avgHeat = memories.length > 0 ? Math.round(totalHeat / memories.length) : 0;
-    const hotUsers = memories.filter((m) => m.heat >= 20).length;
+    const hotUsers = memories.filter((m) => (m.heat || 0) >= 10).length;
     return {
       total: memories.length,
       avgHeat,
@@ -232,7 +238,9 @@ function PersonMemoryPage() {
               <ul className="space-y-1">
                 <li>• 角色对每个用户维护独立的记忆，含偏好、关系进展、共同话题</li>
                 <li>• 热度机制：每次交互热度 +1（带上限钳制），超过 14 天未交互将定期减半衰减</li>
-                <li>• 热度 ≥ 20 为"熟悉"，≥ 50 为"热络"</li>
+                <li>
+                  • 亲近度阶段：0–2 初识礼貌、3–9 渐渐熟络、10–24 熟悉的朋友、25+ 彼此信赖的挚友
+                </li>
                 <li>• 记忆内容由 LLM 根据对话历史自动更新，并支持在对话页查看、确认、纠正与遗忘</li>
               </ul>
             </div>

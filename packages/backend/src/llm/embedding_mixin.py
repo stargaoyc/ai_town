@@ -141,6 +141,8 @@ class EmbeddingMixin:
 
             response, source_idx = await invoke_with_fallback(self._embed_pool, _run_embed)
             used_model = self._embed_pool.source(source_idx).model
+            if not getattr(response, "data", None):
+                raise ValueError("Embedding returned empty data")
             embedding = self._fit_dim(response.data[0].embedding)
             elapsed = time.perf_counter() - start_perf
             est_tokens = max(1, len(text) // 2)
@@ -267,6 +269,8 @@ class EmbeddingMixin:
 
             response, source_idx = await invoke_with_fallback(self._embed_pool, _run_multimodal)
             used_model = self._embed_pool.source(source_idx).model
+            if not getattr(response, "data", None):
+                raise ValueError("Multimodal embedding returned empty data")
             embedding = self._fit_dim(response.data[0].embedding)
             elapsed = time.perf_counter() - start_perf
             est_tokens = max(1, len(text) // 2)
