@@ -139,13 +139,13 @@ class ScheduleSystem:
     def get_schedule_from_traits(self, traits: dict[str, Any]) -> str:
         """从角色 traits 字典中提取作息类型
 
-        无 schedule 字段时默认 normal。
+        无 schedule 字段或类型非法时默认 normal（防非字符串/不可哈希配置触发 TypeError）。
         """
         schedule = traits.get("schedule", "normal")
-        if schedule not in self._profiles:
-            logger.warning("未知作息类型 %s，使用 normal", schedule)
+        if not isinstance(schedule, str) or schedule not in self._profiles:
+            logger.warning("unknown_schedule_type_fallback", schedule=str(schedule))
             return "normal"
-        return str(schedule)
+        return schedule
 
     def _is_in_sleep_window(self, profile: ScheduleProfile, hour: int) -> bool:
         """判断是否在睡眠时段

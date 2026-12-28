@@ -29,7 +29,9 @@ _PLAN_TYPE_LABEL = {"long_term": "长期", "short_term": "短期", "daily": "今
 
 def _resolve_action_id(raw_action: Any, candidates: list[Action]) -> str:
     """LLM 返回 action 的落地规则：放行 use_tool 保留字，其余非法值回退 wait。"""
-    action_id = raw_action if raw_action is not None else "wait"
+    action_id = raw_action.strip() if isinstance(raw_action, str) else "wait"
+    if not action_id:
+        action_id = "wait"
     if action_id == "use_tool":
         return action_id
     valid_action_ids = [a.id for a in candidates]
@@ -38,7 +40,7 @@ def _resolve_action_id(raw_action: Any, candidates: list[Action]) -> str:
         if "wait" in valid_action_ids:
             return "wait"
         return valid_action_ids[0] if valid_action_ids else "wait"
-    return str(action_id)
+    return action_id
 
 
 def _clamp_dynamic_duration(raw: Any) -> int | None:

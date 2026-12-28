@@ -296,12 +296,21 @@ async def drop_gift_to_character(
             try:
                 from src.memory.fact_ledger_service import CharacterFactService
 
-                await CharacterFactService(session).upsert_fact(
-                    cid,
-                    subject=sender_label,
-                    predicate="近期礼物",
-                    content=f"远方朋友 {sender_label} 寄来了{item.name}{note_suffix}",
-                )
+                if hasattr(session, "begin_nested"):
+                    async with session.begin_nested():
+                        await CharacterFactService(session).upsert_fact(
+                            cid,
+                            subject=sender_label,
+                            predicate="近期礼物",
+                            content=f"远方朋友 {sender_label} 寄来了{item.name}{note_suffix}",
+                        )
+                else:
+                    await CharacterFactService(session).upsert_fact(
+                        cid,
+                        subject=sender_label,
+                        predicate="近期礼物",
+                        content=f"远方朋友 {sender_label} 寄来了{item.name}{note_suffix}",
+                    )
             except Exception:
                 pass
             cache_payload = encode_state_mapping(

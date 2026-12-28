@@ -14,7 +14,7 @@ from enum import StrEnum
 from structlog import get_logger
 
 from src.config import settings
-from src.security.prompt_guard import PromptGuard
+from src.security.prompt_guard import _CONTROL_CHARS_RE, PromptGuard
 
 logger = get_logger(__name__)
 
@@ -68,9 +68,9 @@ def infer_episode_trust_level(source_type: str) -> str:
 
 
 def sanitize_memory_text(content: str) -> str:
-    """移除控制字符与内部边界标签，保留自然语言语义。"""
-    cleaned = _DELIMITER_RE.sub("", content or "")
-    cleaned = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", cleaned)
+    """先剥离控制/零宽/双向排版字符再移除内部边界标签，阻断零宽拆词绕过定界符过滤。"""
+    cleaned = _CONTROL_CHARS_RE.sub("", content or "")
+    cleaned = _DELIMITER_RE.sub("", cleaned)
     return " ".join(cleaned.split()).strip()
 
 

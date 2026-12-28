@@ -69,139 +69,150 @@ async def run_worker() -> None:
         start_http_server(settings.worker_metrics_port)
         logger.info("worker_metrics_server_started", port=settings.worker_metrics_port)
 
-    redis = Redis.from_url(settings.redis_url, decode_responses=True)
-    await redis.ping()
-    runtime.set_redis(redis)
-    REDIS_CONNECTED.set(1)
-
-    with suppress(Exception):
-        await load_runtime_config(redis)
-
-    set_budget_manager(redis, daily_budget_usd=settings.llm_daily_budget_usd)
-    set_circuit_breaker(
-        redis,
-        failure_threshold=settings.llm_circuit_breaker_threshold,
-        recovery_timeout=settings.llm_circuit_breaker_recovery_timeout,
-        probe_timeout=settings.llm_circuit_breaker_probe_timeout,
-    )
-    LLM_DAILY_BUDGET_USD.set(settings.llm_daily_budget_usd)
-
-    if is_primary_shard:
-        if settings.partition_scheduler_enabled:
-            try:
-                async with db.session() as session:
-                    await session.execute(text("SELECT pre_create_partitions(3);"))
-                logger.info("worker_partitions_pre_created", months_ahead=3)
-            except Exception as exc:
-                logger.warning("worker_partition_pre_create_failed", error=str(exc))
-        await sync_embedding_dim(db.session)
-    await check_embedding_dim(db.session)
-
-    llm = LLMClient()
-    prompts = PromptTemplates()
-    runtime.set_llm(llm)
-    runtime.set_prompts(prompts)
-    runtime.set_proactive_share_handler(run_tick_proactive_share)
-    await probe_embedding_dimension(llm)
-
-    scene_loader = SceneLoader(redis)
-    world_pack = resolve_world_pack_paths()
-    scenes_path = world_pack.scenes_yaml
-    map_path = world_pack.world_map_yaml
-    if scenes_path.exists() and map_path.exists():
-        await scene_loader.load_from_files(scenes_path, map_path)
-    runtime.set_scene_loader(scene_loader)
-    runtime.set_schedule_system(ScheduleSystem())
-    runtime.set_duration_calculator(DurationCalculator())
-    runtime.set_movement_system(MovementSystem(scene_loader))
-
-    # 在 SceneLoader 就绪后由主分片回灌 Redis 角色热态与全量场景占用（含空场景清零）
-    if is_primary_shard:
-        await rehydrate_states(redis)
-
-    registry = ActionRegistry(scene_loader=scene_loader)
-    register_all(registry)
-    runtime.set_registry(registry)
-
-    # 所有分片订阅配置热同步与管理指令（世界指令由 Leader 守卫，角色指令按分片归属路由）
-    event_subscriber = DomainEventSubscriber(
-        redis,
-        handle_shares=False,
-        handle_admin_commands=True,
-    )
-    spawn_background(event_subscriber.run(), name="worker_event_subscriber")
-
-    embedding_worker = EmbeddingWorker(session_factory=db.session, llm_client=llm, batch_size=20, poll_interval=5.0)
-    spawn_background(embedding_worker.run(), name="embedding_worker")
-    runtime.set_embedding_worker(embedding_worker)
-
-    outbox_relay = OutboxRelay(session_factory=db.session, redis=redis, batch_size=50, poll_interval=1.0)
-    spawn_background(outbox_relay.run(), name="outbox_relay")
-
-    character_engine = CharacterTickEngine(redis=redis, registry=registry, llm=llm, prompts=prompts)
-    runtime.set_character_engine(character_engine)
-    spawn_background(character_tick_loop(), name="character_tick_loop")
-    spawn_background(redis_health_loop(), name="redis_health_loop")
-
-    # 集群级单例维护任务仅在主分片（shard 0）运行，避免多分片并发冲突
+    redis: Redis | None = None
+    llm: LLMClient | None = None
+    event_subscriber: DomainEventSubscriber | None = None
+    embedding_worker: EmbeddingWorker | None = None
+    outbox_relay: OutboxRelay | None = None
     partition_scheduler: PartitionScheduler | None = None
     world_engine: WorldEngine | None = None
-    if is_primary_shard:
-        try:
-            from src.db.repositories import CharacterRepository
 
-            async with db.session() as session:
-                active_chars = await CharacterRepository(session).get_active_characters()
-            ACTIVE_CHARACTERS.set(len(active_chars))
-        except Exception as exc:
-            logger.warning("worker_active_characters_metric_failed", error=str(exc))
-        if settings.partition_scheduler_enabled:
-            partition_scheduler = PartitionScheduler()
-            await partition_scheduler.start()
-            runtime.set_partition_scheduler(partition_scheduler)
-
-        world_engine = WorldEngine(redis)
-        await world_engine.start()
-        runtime.set_world_engine(world_engine)
-
-        spawn_background(diary_scheduler_loop(), name="diary_scheduler_loop")
-        spawn_background(daily_plan_loop(), name="daily_plan_loop")
-        spawn_background(person_memory_heat_decay_loop(), name="person_memory_heat_decay_loop")
-        spawn_background(memory_retention_loop(), name="memory_retention_loop")
-        spawn_background(person_memory_compaction_loop(), name="person_memory_compaction_loop")
-        spawn_background(reconciliation_loop(), name="reconciliation_loop")
-        if settings.hnsw_reindex_enabled:
-            spawn_background(hnsw_reindex_loop(), name="hnsw_reindex_loop")
-
-    stop_event = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        with suppress(NotImplementedError):
-            loop.add_signal_handler(sig, stop_event.set)
-
-    logger.info(
-        "ai_town_worker_started",
-        shard_index=settings.simulation_shard_index,
-        shard_total=settings.simulation_shard_total,
-        primary_shard=is_primary_shard,
-    )
     try:
+        redis = Redis.from_url(settings.redis_url, decode_responses=True)
+        await redis.ping()
+        runtime.set_redis(redis)
+        REDIS_CONNECTED.set(1)
+
+        with suppress(Exception):
+            await load_runtime_config(redis)
+
+        set_budget_manager(redis, daily_budget_usd=settings.llm_daily_budget_usd)
+        set_circuit_breaker(
+            redis,
+            failure_threshold=settings.llm_circuit_breaker_threshold,
+            recovery_timeout=settings.llm_circuit_breaker_recovery_timeout,
+            probe_timeout=settings.llm_circuit_breaker_probe_timeout,
+        )
+        LLM_DAILY_BUDGET_USD.set(settings.llm_daily_budget_usd)
+
+        if is_primary_shard:
+            if settings.partition_scheduler_enabled:
+                try:
+                    async with db.session() as session:
+                        await session.execute(text("SELECT pre_create_partitions(3);"))
+                    logger.info("worker_partitions_pre_created", months_ahead=3)
+                except Exception as exc:
+                    logger.warning("worker_partition_pre_create_failed", error=str(exc))
+            await sync_embedding_dim(db.session)
+        await check_embedding_dim(db.session)
+
+        llm = LLMClient()
+        prompts = PromptTemplates()
+        runtime.set_llm(llm)
+        runtime.set_prompts(prompts)
+        runtime.set_proactive_share_handler(run_tick_proactive_share)
+        await probe_embedding_dimension(llm)
+
+        scene_loader = SceneLoader(redis)
+        world_pack = resolve_world_pack_paths()
+        scenes_path = world_pack.scenes_yaml
+        map_path = world_pack.world_map_yaml
+        if scenes_path.exists() and map_path.exists():
+            await scene_loader.load_from_files(scenes_path, map_path)
+        runtime.set_scene_loader(scene_loader)
+        runtime.set_schedule_system(ScheduleSystem())
+        runtime.set_duration_calculator(DurationCalculator())
+        runtime.set_movement_system(MovementSystem(scene_loader))
+
+        # 在 SceneLoader 就绪后由主分片回灌 Redis 角色热态与全量场景占用（含空场景清零）
+        if is_primary_shard:
+            await rehydrate_states(redis)
+
+        registry = ActionRegistry(scene_loader=scene_loader)
+        register_all(registry)
+        runtime.set_registry(registry)
+
+        # 所有分片订阅配置热同步与管理指令（世界指令由 Leader 守卫，角色指令按分片归属路由）
+        event_subscriber = DomainEventSubscriber(
+            redis,
+            handle_shares=False,
+            handle_admin_commands=True,
+        )
+        spawn_background(event_subscriber.run(), name="worker_event_subscriber")
+
+        embedding_worker = EmbeddingWorker(session_factory=db.session, llm_client=llm, batch_size=20, poll_interval=5.0)
+        spawn_background(embedding_worker.run(), name="embedding_worker")
+        runtime.set_embedding_worker(embedding_worker)
+
+        outbox_relay = OutboxRelay(session_factory=db.session, redis=redis, batch_size=50, poll_interval=1.0)
+        spawn_background(outbox_relay.run(), name="outbox_relay")
+
+        character_engine = CharacterTickEngine(redis=redis, registry=registry, llm=llm, prompts=prompts)
+        runtime.set_character_engine(character_engine)
+        spawn_background(character_tick_loop(), name="character_tick_loop")
+        spawn_background(redis_health_loop(), name="redis_health_loop")
+
+        # 集群级单例维护任务仅在主分片（shard 0）运行，避免多分片并发冲突
+        if is_primary_shard:
+            try:
+                from src.db.repositories import CharacterRepository
+
+                async with db.session() as session:
+                    active_chars = await CharacterRepository(session).get_active_characters()
+                ACTIVE_CHARACTERS.set(len(active_chars))
+            except Exception as exc:
+                logger.warning("worker_active_characters_metric_failed", error=str(exc))
+            if settings.partition_scheduler_enabled:
+                partition_scheduler = PartitionScheduler()
+                await partition_scheduler.start()
+                runtime.set_partition_scheduler(partition_scheduler)
+
+            world_engine = WorldEngine(redis)
+            await world_engine.start()
+            runtime.set_world_engine(world_engine)
+
+            spawn_background(diary_scheduler_loop(), name="diary_scheduler_loop")
+            spawn_background(daily_plan_loop(), name="daily_plan_loop")
+            spawn_background(person_memory_heat_decay_loop(), name="person_memory_heat_decay_loop")
+            spawn_background(memory_retention_loop(), name="memory_retention_loop")
+            spawn_background(person_memory_compaction_loop(), name="person_memory_compaction_loop")
+            spawn_background(reconciliation_loop(), name="reconciliation_loop")
+            if settings.hnsw_reindex_enabled:
+                spawn_background(hnsw_reindex_loop(), name="hnsw_reindex_loop")
+
+        stop_event = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with suppress(NotImplementedError):
+                loop.add_signal_handler(sig, stop_event.set)
+
+        logger.info(
+            "ai_town_worker_started",
+            shard_index=settings.simulation_shard_index,
+            shard_total=settings.simulation_shard_total,
+            primary_shard=is_primary_shard,
+        )
         await stop_event.wait()
     finally:
         logger.info("ai_town_worker_shutting_down")
         flush_langfuse()
-        # 先停生产侧（WorldEngine / 分区调度器），再停消费侧与后台循环，确保停机窗口零事件遗漏
-        if world_engine:
+        # 先停生产侧（WorldEngine / 分区调度器），再停消费侧与后台循环，确保中途启动失败或停机零泄漏
+        if world_engine is not None:
             await world_engine.stop()
-        if partition_scheduler:
+        if partition_scheduler is not None:
             await partition_scheduler.stop()
-        await outbox_relay.stop()
-        await embedding_worker.stop()
-        await event_subscriber.stop()
+        if outbox_relay is not None:
+            await outbox_relay.stop()
+        if embedding_worker is not None:
+            await embedding_worker.stop()
+        if event_subscriber is not None:
+            await event_subscriber.stop()
         await shutdown_background_tasks()
-        await llm.close()
+        if llm is not None:
+            await llm.close()
         await db.engine.dispose()
-        await redis.close()
+        if redis is not None:
+            await redis.close()
 
 
 def main() -> None:

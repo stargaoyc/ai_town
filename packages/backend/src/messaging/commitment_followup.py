@@ -120,6 +120,8 @@ async def send_commitment_followup(
                     "sent_at": now.isoformat(),
                 },
             )
+            if hasattr(conv_repo, "touch_last_message"):
+                await conv_repo.touch_last_message(conv.id)
             if getattr(conv, "platform", None) == "qq" and user_id.startswith("qq_") and user_id[3:].isdigit():
                 qq_numbers.append(user_id[3:])
 

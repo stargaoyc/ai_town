@@ -108,7 +108,7 @@ class MovementSystem:
             if count_raw is not None:
                 count_text = count_raw.decode("utf-8") if isinstance(count_raw, bytes | bytearray) else str(count_raw)
                 try:
-                    current_count = int(count_text.strip())
+                    current_count = int(count_text.strip().strip('"'))
                 except (TypeError, ValueError):
                     current_count = 0
                 if current_count >= scene.capacity:

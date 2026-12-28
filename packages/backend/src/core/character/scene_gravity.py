@@ -50,8 +50,9 @@ def _safe_int(mapping: Mapping[str, Any], key: str, default: int) -> int:
     if raw is None or isinstance(raw, bool):
         return default
     try:
-        return int(float(str(raw).strip()))
-    except (TypeError, ValueError):
+        text = (raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)).strip().strip('"')
+        return int(float(text)) if text else default
+    except (TypeError, ValueError, UnicodeDecodeError):
         return default
 
 

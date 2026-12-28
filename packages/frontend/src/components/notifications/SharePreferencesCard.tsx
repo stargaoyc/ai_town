@@ -17,17 +17,20 @@ export function SharePreferencesCard() {
   const [endHour, setEndHour] = useState(8);
   const [adaptive, setAdaptive] = useState(true);
   const [mutedIds, setMutedIds] = useState<string[]>([]);
+  const [hasEdits, setHasEdits] = useState(false);
 
   useEffect(() => {
-    if (!data) return;
+    // 仅在无未保存本地修改时同步远端偏好，防止切窗 refetchOnWindowFocus 冲掉正在编辑的开关
+    if (!data || hasEdits) return;
     setQuietEnabled(data.quiet_hours_enabled);
     setStartHour(data.quiet_start_hour);
     setEndHour(data.quiet_end_hour);
     setAdaptive(data.adaptive_backoff_enabled);
     setMutedIds(data.muted_characters ?? []);
-  }, [data]);
+  }, [data, hasEdits]);
 
   const toggleMute = (charId: string) => {
+    setHasEdits(true);
     setMutedIds((prev) =>
       prev.includes(charId) ? prev.filter((id) => id !== charId) : [...prev, charId],
     );
@@ -43,7 +46,10 @@ export function SharePreferencesCard() {
         adaptive_backoff_enabled: adaptive,
       },
       {
-        onSuccess: () => toast.success("防打扰偏好已保存"),
+        onSuccess: () => {
+          setHasEdits(false);
+          toast.success("防打扰偏好已保存");
+        },
         onError: (err) => toast.error(err instanceof Error ? err.message : "保存失败"),
       },
     );
@@ -74,7 +80,10 @@ export function SharePreferencesCard() {
             <input
               type="checkbox"
               checked={quietEnabled}
-              onChange={(e) => setQuietEnabled(e.target.checked)}
+              onChange={(e) => {
+                setHasEdits(true);
+                setQuietEnabled(e.target.checked);
+              }}
               className="rounded accent-sakura-500"
             />
             <span>启用夜间免打扰时段（Quiet Hours）</span>
@@ -84,7 +93,10 @@ export function SharePreferencesCard() {
             <select
               value={startHour}
               disabled={!quietEnabled}
-              onChange={(e) => setStartHour(Number(e.target.value))}
+              onChange={(e) => {
+                setHasEdits(true);
+                setStartHour(Number(e.target.value));
+              }}
               className="px-2 py-1 rounded-lg bg-white border border-white/70"
             >
               {Array.from({ length: 24 }, (_, h) => (
@@ -97,7 +109,10 @@ export function SharePreferencesCard() {
             <select
               value={endHour}
               disabled={!quietEnabled}
-              onChange={(e) => setEndHour(Number(e.target.value))}
+              onChange={(e) => {
+                setHasEdits(true);
+                setEndHour(Number(e.target.value));
+              }}
               className="px-2 py-1 rounded-lg bg-white border border-white/70"
             >
               {Array.from({ length: 24 }, (_, h) => (
@@ -114,7 +129,10 @@ export function SharePreferencesCard() {
             <input
               type="checkbox"
               checked={adaptive}
-              onChange={(e) => setAdaptive(e.target.checked)}
+              onChange={(e) => {
+                setHasEdits(true);
+                setAdaptive(e.target.checked);
+              }}
               className="rounded accent-sakura-500"
             />
             <span className="inline-flex items-center gap-1">

@@ -221,32 +221,37 @@ async def get_town_map() -> dict[str, Any]:
         cur_action = st.current_action
 
         if isinstance(cached, dict) and cached:
-            if cached.get("location"):
-                loc = str(decode_state_value("location", cached["location"]))
-            if cached.get("stamina"):
+            cached_map = {
+                (k.decode("utf-8") if isinstance(k, bytes | bytearray) else str(k)): v for k, v in cached.items()
+            }
+            if cached_map.get("location"):
+                loc = str(decode_state_value("location", cached_map["location"])).strip().strip('"') or loc
+            raw_stam = cached_map.get("stamina")
+            if raw_stam is not None and raw_stam != "" and raw_stam != b"":
                 try:
-                    stamina = int(decode_state_value("stamina", cached["stamina"]))
+                    stamina = int(decode_state_value("stamina", raw_stam))
                 except (TypeError, ValueError):
                     pass
-            if cached.get("satiety"):
+            raw_sat = cached_map.get("satiety")
+            if raw_sat is not None and raw_sat != "" and raw_sat != b"":
                 try:
-                    satiety = int(decode_state_value("satiety", cached["satiety"]))
+                    satiety = int(decode_state_value("satiety", raw_sat))
                 except (TypeError, ValueError):
                     pass
-            if cached.get("mood"):
-                mood = str(decode_state_value("mood", cached["mood"]))
-            if cached.get("mood_valence") is not None:
+            if cached_map.get("mood"):
+                mood = str(decode_state_value("mood", cached_map["mood"])).strip().strip('"') or mood
+            if cached_map.get("mood_valence") is not None:
                 try:
-                    mood_valence = float(decode_state_value("mood_valence", cached["mood_valence"]))
+                    mood_valence = float(decode_state_value("mood_valence", cached_map["mood_valence"]))
                 except (TypeError, ValueError):
                     pass
-            if cached.get("mood_arousal") is not None:
+            if cached_map.get("mood_arousal") is not None:
                 try:
-                    mood_arousal = float(decode_state_value("mood_arousal", cached["mood_arousal"]))
+                    mood_arousal = float(decode_state_value("mood_arousal", cached_map["mood_arousal"]))
                 except (TypeError, ValueError):
                     pass
-            if cached.get("current_action"):
-                decoded_act = decode_state_value("current_action", cached["current_action"])
+            if cached_map.get("current_action"):
+                decoded_act = decode_state_value("current_action", cached_map["current_action"])
                 if isinstance(decoded_act, dict):
                     cur_action = decoded_act
 

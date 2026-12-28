@@ -61,9 +61,9 @@ def _safe_stat(state: dict[str, Any], key: str, default: int = 50) -> int:
     if isinstance(raw, float):
         return int(raw)
     try:
-        text = str(raw).strip()
+        text = (raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)).strip().strip('"')
         return int(float(text)) if text else default
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, UnicodeDecodeError):
         return default
 
 

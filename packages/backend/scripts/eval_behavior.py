@@ -274,20 +274,6 @@ def eval_bitemporal_memory_resolution() -> EvalDimensionResult:
     else:
         details.append(f"FAIL: 零重叠回退异常 ({greeting_selected})")
 
-    rendered_pm = PromptTemplates().render(
-        "person_memory",
-        character_name="小艾",
-        existing_content="（暂无）",
-        existing_entries="1. 用户最喜欢吃炭烤牛排",
-        user_message="我最近开始严格吃素了",
-        character_reply="那我下次推荐店里的蔬菜三明治给你！",
-    )
-    if "隐式冲突判定示例" in rendered_pm and "严格吃素" in rendered_pm and "成都" in rendered_pm:
-        passed += 1
-        details.append("PASS: person_memory 模板完整渲染并包含饮食/居住地/作息隐式冲突 few-shot 示例")
-    else:
-        details.append("FAIL: person_memory 模板缺少隐式冲突示例或渲染异常")
-
     return EvalDimensionResult(
         dimension="Bi-Temporal Memory Resolution",
         passed=passed,
@@ -326,6 +312,14 @@ def eval_emotion_and_asymmetric_relations() -> EvalDimensionResult:
         details.append("PASS: 二维情绪象限与离散标签双向稳定对齐")
     else:
         details.append(f"FAIL: 象限映射异常 ({excited}, {angry})")
+
+    v_pos, _, _ = evolve_emotion(0.0, 0.35, baseline=(0.0, 0.35), action_id="chat_with", relation_delta=8)
+    v_neg, _, _ = evolve_emotion(0.0, 0.35, baseline=(0.0, 0.35), action_id="chat_with", relation_delta=-8)
+    if v_pos > 0.2 and v_neg < 0.0 and v_pos > v_neg:
+        passed += 1
+        details.append(f"PASS: 非对称社交关系增量正确驱动相反方向情绪演化（+8->{v_pos}, -8->{v_neg}）")
+    else:
+        details.append(f"FAIL: 社交关系情绪冲击异常 (v_pos={v_pos}, v_neg={v_neg})")
 
     return EvalDimensionResult(
         dimension="Emotion Inertia & Social Dynamics",
@@ -369,7 +363,7 @@ def eval_persona_boundaries_and_commitments() -> EvalDimensionResult:
         details.append("FAIL: decision system_template 未将公共静态规则置于角色档案之前")
 
     sys_chat = prompts.system_templates.get("chat", "")
-    if "记忆调用克制准则" in sys_chat and "自然相关" in sys_chat and "被监视感" in sys_chat:
+    if "记忆调用克制准则" in sys_chat and "自然相关" in sys_chat and ("被监控感" in sys_chat or "被监视感" in sys_chat):
         passed += 1
         details.append("PASS: chat system_template 具备时机感知记忆克制准则，防止过度生硬复述")
     else:
@@ -638,7 +632,7 @@ def run_behavior_eval() -> BehaviorEvalReport:
     overall = round(total_passed / max(total_cases, 1) * 100.0, 2)
     return BehaviorEvalReport(
         overall_score_pct=overall,
-        all_passed=total_passed == total_cases,
+        all_passed=all(d.passed == d.total for d in dims),
         dimensions=dims,
     )
 

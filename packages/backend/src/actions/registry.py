@@ -93,9 +93,9 @@ class ActionRegistry:
         if isinstance(value, float):
             return int(value)
         try:
-            text = str(value).strip()
+            text = (value.decode("utf-8") if isinstance(value, bytes | bytearray) else str(value)).strip().strip('"')
             return int(float(text)) if text else default
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, UnicodeDecodeError):
             return default
 
     def get_candidates(self, state: dict[str, Any], scene: str | None = None) -> list[Action]:

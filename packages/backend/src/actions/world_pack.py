@@ -85,9 +85,9 @@ def _safe_int(value: Any, default: int = 0) -> int:
     if isinstance(value, float):
         return int(value)
     try:
-        text = str(value).strip()
+        text = (value.decode("utf-8") if isinstance(value, bytes | bytearray) else str(value)).strip().strip('"')
         return int(float(text)) if text else default
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, UnicodeDecodeError):
         return default
 
 

@@ -365,10 +365,16 @@ class ProactiveSharingService:
         world_section = ""
         if self.redis:
             try:
-                world_state = await self.redis.hgetall("world:state")
-                if world_state:
+                raw_world_state = await self.redis.hgetall("world:state")
+                if raw_world_state:
                     import json
 
+                    world_state = {
+                        (k.decode("utf-8") if isinstance(k, bytes | bytearray) else str(k)): (
+                            v.decode("utf-8") if isinstance(v, bytes | bytearray) else v
+                        )
+                        for k, v in raw_world_state.items()
+                    }
                     world_time_raw = str(world_state.get("world_time", ""))
                     try:
                         world_time = json.loads(world_time_raw)
@@ -476,6 +482,8 @@ class ProactiveSharingService:
                                 "sent_at": now.isoformat(),
                             },
                         )
+                        if hasattr(self.conversation_repo, "touch_last_message"):
+                            await self.conversation_repo.touch_last_message(conv.id)
                 else:
                     try:
                         await self.message_repo.add(
@@ -490,6 +498,8 @@ class ProactiveSharingService:
                                 "sent_at": now.isoformat(),
                             },
                         )
+                        if hasattr(self.conversation_repo, "touch_last_message"):
+                            await self.conversation_repo.touch_last_message(conv.id)
                     except Exception:
                         await self.session.rollback()
                         raise
