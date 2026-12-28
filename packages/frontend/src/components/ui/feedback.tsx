@@ -153,6 +153,7 @@ export function ConfirmDialog({
   onCancel: () => void;
 }) {
   const titleId = useId();
+  const cancelRef = useRef<HTMLButtonElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -161,9 +162,10 @@ export function ConfirmDialog({
       if (e.key === "Escape") onCancel();
     };
     document.addEventListener("keydown", handleKeyDown);
-    confirmRef.current?.focus();
+    // 危险操作默认聚焦「取消」防误触回车，常规确认保持聚焦确认按钮
+    (danger ? cancelRef : confirmRef).current?.focus();
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [open, onCancel]);
+  }, [open, danger, onCancel]);
 
   return (
     <AnimatePresence>
@@ -198,6 +200,7 @@ export function ConfirmDialog({
               )}
               <div className="flex items-center justify-end gap-2 mt-5">
                 <AnimeButton
+                  ref={cancelRef}
                   variant="secondary"
                   onClick={onCancel}
                   className="!px-4 !py-2 !text-sm"

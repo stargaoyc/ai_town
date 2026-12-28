@@ -54,6 +54,7 @@ from src.cost_control.circuit_breaker import set_circuit_breaker
 from src.db.repositories import (
     CharacterRepository,
 )
+from src.db.session import db
 from src.llm import LLMClient, PromptTemplates
 from src.memory.embedding_worker import EmbeddingWorker
 from src.messaging import WebSocketManager
@@ -195,8 +196,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         try:
             from sqlalchemy import text
 
-            from src.db.session import db
-
             async with db.session() as session:
                 await session.execute(text("SELECT pre_create_partitions(3);"))
                 await session.commit()
@@ -207,12 +206,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # 1.5 EMBEDDING_DIM 与物理列一致性（纵深防御 + 自动对齐）
     # 仅承载后台 Worker 的实例执行 DDL 维度对齐；API-only 无状态副本仅执行只读校验，避免多副本并发 DDL 竞争
     from src.db.embedding_dim_sync import sync_embedding_dim
-    from src.db.session import db as _db
     from src.security.startup_checks import check_embedding_dim
 
     if settings.run_background_workers:
-        await sync_embedding_dim(_db.session)
-    await check_embedding_dim(_db.session)
+        await sync_embedding_dim(db.session)
+    await check_embedding_dim(db.session)
 
     # 2. 初始化 LLM 客户端
     try:
@@ -368,9 +366,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     # 5.6 启动时同步活跃角色数指标（避免重启后指标面板显示 0）
     try:
-        from src.db.session import db as _db
-
-        async with _db.session() as session:
+        async with db.session() as session:
             repo = CharacterRepository(session)
             active_chars = await repo.get_active_characters()
         from src.observability.metrics import ACTIVE_CHARACTERS

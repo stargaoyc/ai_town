@@ -395,7 +395,7 @@ class DomainEventSubscriber:
 
             new_time = payload.get("new_time")
             await self.redis.delete(TIME_KEY)
-            await self.redis.hdel("world:state", "world_time")
+            await self.redis.hdel("world:state", "world_time", "day_phase", "season")
             await clear_wakeup_schedule(self.redis)
             if isinstance(new_time, str) and new_time:
                 parsed = parse_world_time(new_time)
@@ -403,13 +403,15 @@ class DomainEventSubscriber:
                     logger.warning("remote_admin_reset_time_invalid", new_time=new_time)
                     return False
                 preserved_tick_id = str(world_engine.tick_id)
+                new_day_phase = compute_day_phase(parsed.hour)
+                new_season = compute_season(parsed.month)
                 await self.redis.hset(
                     TIME_KEY,
                     mapping={
                         "world_time": parsed.isoformat(),
                         "tick_id": preserved_tick_id,
-                        "day_phase": compute_day_phase(parsed.hour),
-                        "season": compute_season(parsed.month),
+                        "day_phase": new_day_phase,
+                        "season": new_season,
                     },
                 )
                 await self.redis.hset(
@@ -417,6 +419,8 @@ class DomainEventSubscriber:
                     mapping={
                         "world_time": parsed.isoformat(),
                         "tick_id": preserved_tick_id,
+                        "day_phase": new_day_phase,
+                        "season": new_season,
                     },
                 )
             logger.info("remote_admin_world_time_reset", new_time=new_time)

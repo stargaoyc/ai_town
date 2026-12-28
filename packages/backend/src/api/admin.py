@@ -255,29 +255,33 @@ async def reset_world_time(
     from src.core.wakeup import clear_wakeup_schedule
 
     await redis.delete("world:state:time")
-    # 同时清除主哈希中的 world_time 字段
-    await redis.hdel("world:state", "world_time")
+    # 同时清除主哈希中的时间派生字段，避免重置后残留旧 day_phase / season
+    await redis.hdel("world:state", "world_time", "day_phase", "season")
     await clear_wakeup_schedule(redis)
 
     # 如果指定了新时间，直接写入（保留单调递增的 world_engine.tick_id，避免重置为 0 引发事件唯一键冲突）
     if parsed_new_time is not None:
         parsed = parsed_new_time
         preserved_tick_id = str(world_engine.tick_id)
+        new_day_phase = compute_day_phase(parsed.hour)
+        new_season = compute_season(parsed.month)
         await redis.hset(
             TIME_KEY,
             mapping={
                 "world_time": parsed.isoformat(),
                 "tick_id": preserved_tick_id,
-                "day_phase": compute_day_phase(parsed.hour),
-                "season": compute_season(parsed.month),
+                "day_phase": new_day_phase,
+                "season": new_season,
             },
         )
-        # 同步到主哈希
+        # 同步到主哈希（含 day_phase 与 season，确保前端地图与仪表盘立即生效）
         await redis.hset(
             "world:state",
             mapping={
                 "world_time": parsed.isoformat(),
                 "tick_id": preserved_tick_id,
+                "day_phase": new_day_phase,
+                "season": new_season,
             },
         )
         logger.info("world_time_reset", old_time=old_time, new_time=parsed.isoformat(), source="api_specified")

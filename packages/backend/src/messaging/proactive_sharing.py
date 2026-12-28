@@ -440,24 +440,25 @@ class ProactiveSharingService:
 
         seen_users: set[str] = set()
         qq_numbers: set[str] = set()
-        suppressed_users: dict[str, str] = {}
+        # 按 user_id 缓存防打扰判定结果（含放行与压制），避免同一用户在 web+qq 多会话下重复读 Redis
+        checked_users: dict[str, str | None] = {}
         char_id_str = str(character_id)
         char_name = character.name
         for conv in conversations:
             # 用户侧免打扰时段 / 角色静音 / 连续忽略自适应退避
-            if self.redis is not None and conv.user_id not in suppressed_users:
-                suppress, suppress_reason = await should_suppress_share(self.redis, conv.user_id, char_id_str)
-                if suppress:
-                    suppressed_users[conv.user_id] = suppress_reason or "suppressed"
-                    logger.info(
-                        "proactive_share_suppressed_by_user_pref",
-                        character_id=char_id_str,
-                        user_id=conv.user_id,
-                        reason=suppress_reason,
-                    )
+            if self.redis is not None:
+                if conv.user_id not in checked_users:
+                    suppress, suppress_reason = await should_suppress_share(self.redis, conv.user_id, char_id_str)
+                    checked_users[conv.user_id] = (suppress_reason or "suppressed") if suppress else None
+                    if suppress:
+                        logger.info(
+                            "proactive_share_suppressed_by_user_pref",
+                            character_id=char_id_str,
+                            user_id=conv.user_id,
+                            reason=suppress_reason,
+                        )
+                if checked_users[conv.user_id] is not None:
                     continue
-            elif conv.user_id in suppressed_users:
-                continue
 
             try:
                 # 单条会话使用 SAVEPOINT，避免某条失败回滚前面已成功写入的会话消息

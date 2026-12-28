@@ -393,8 +393,12 @@ class ToolRegistry:
         if invalid:
             return {"success": False, "error": f"参数校验失败: {'; '.join(invalid)}", "result": None}
 
-        # 合并 LLM 参数与注入参数
-        final_args = dict(args)
+        # 合并 LLM 参数与注入参数：传入 context 时剥离 LLM 伪造的受控注入字段防提示注入提权
+        injected_keys = set(meta.get("injected_params", {}).keys())
+        if context is not None:
+            final_args = {k: v for k, v in args.items() if k not in injected_keys}
+        else:
+            final_args = dict(args)
         injected = self._resolve_injected_params(meta["injected_params"], context)
         final_args.update(injected)
 
@@ -501,8 +505,9 @@ class ToolRegistry:
         if invalid:
             return {"success": False, "error": f"参数校验失败: {'; '.join(invalid)}", "result": None}
 
-        # 合并 LLM 参数
-        final_args = dict(args)
+        # 仅放行声明的 llm_params 键（既过滤 LLM 幻觉多余参数防 TypeError，又彻底阻断伪造注入字段）
+        allowed_llm_keys = set(meta.get("llm_params", {}).keys())
+        final_args = {k: v for k, v in args.items() if k in allowed_llm_keys}
 
         # 补充默认值
         if "quantity" in meta["llm_params"] and "quantity" not in final_args:
@@ -518,12 +523,14 @@ class ToolRegistry:
                 if character_id is not None:
                     final_args[param_name] = str(character_id)
             elif source == "_relation_strength_with_target":
-                target_id = final_args.get("target_id", "")
+                target_id = str(final_args.get("target_id", "") or "")
                 final_args[param_name] = relations.get(target_id, 0)
             else:
                 value = state.get(source)
                 if value is not None:
                     final_args[param_name] = value
+                elif source == "inventory":
+                    final_args[param_name] = {}
 
         return await self._call_tool(full_name, meta, final_args)
 
