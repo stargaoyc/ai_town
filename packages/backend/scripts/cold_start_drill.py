@@ -106,6 +106,7 @@ async def main(include_characters: bool = True) -> int:
         return 0 if not failed else 1
     finally:
         await r.aclose()
+        await db.engine.dispose()
 
 
 async def _spot_check_character(r: Redis, states: list[CharacterState]) -> bool:

@@ -4421,3 +4421,132 @@ class TestTownEndpointsRegressions:
         )
         assert "type=flash]" not in sanitized
         assert sanitized.count("[CQ:image,file=https://cdn.example.com/x.png]") == 1
+
+    async def test_world_stale_fence_abort_action_stock_comp_unicode_extract_seed_lock_and_dedup_queries(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import inspect
+        from datetime import UTC
+
+        import scripts.clear_redis_lock as clear_lock_mod
+        import scripts.seed_demo as seed_mod
+        from src.actions import Action, ActionCategory, ActionRegistry, DecisionResult
+        from src.core.character.action_runner import ActionExecutionMixin
+        from src.core.world.engine import WorldEngine, _decode_baseline_hash
+        from src.db.repositories.memory_repo import MemoryRepository
+        from src.messaging.reply_utils import extract_chat_response
+        from src.messaging.share_preferences import record_share_sent_to_user
+
+        # 1. WorldEngine._execute_tick 在 fencing CAS 被拒时立即中止，绝不续写 PG world_events / world_snapshots
+        pg_writes: list[str] = []
+
+        class _StaleFenceRedis:
+            async def hgetall(self, _key: str) -> dict[str, str]:
+                return {}
+
+            async def eval(self, *_a: Any) -> int:
+                return 0
+
+        we = WorldEngine(cast(Redis, _StaleFenceRedis()))
+        we.evolutions = []
+        we.is_leader = True
+        we._fence_epoch = "7"
+        we.tick_id = settings.world_full_snapshot_interval
+
+        async def _spy_events(_ws: dict[str, Any]) -> None:
+            pg_writes.append("events")
+
+        async def _spy_snapshot(_ws: dict[str, Any]) -> None:
+            pg_writes.append("snapshot")
+
+        monkeypatch.setattr(we, "_save_world_events", _spy_events)
+        monkeypatch.setattr(we, "_save_world_snapshot", _spy_snapshot)
+        await we._execute_tick()
+        assert we.is_leader is False
+        assert pg_writes == []
+        assert _decode_baseline_hash({b"time": b"2026-12-28T10:00:00", b"weather": b"sunny"})["weather"] == "sunny"
+
+        # 2. ActionExecutionMixin 在 fallback_wait 缺失早退与 executor 抛错时均补偿 ReAct 预扣的限量库存
+        compensated: list[list[tuple[str, int]]] = []
+
+        class _DummyRunner(ActionExecutionMixin):
+            def __init__(self, registry: ActionRegistry) -> None:
+                self.redis = cast(Redis, SimpleNamespace())
+                self.registry = registry
+
+            async def _compensate_pending_story_stock(self, context: dict[str, Any]) -> int:
+                items = list(context.pop("pending_story_stock_consumptions", None) or [])
+                if items:
+                    compensated.append(items)
+                return len(items)
+
+            async def _handle_character_chat(self, *_a: Any, **_kw: Any) -> str | None:
+                return None
+
+            async def _apply_duration_modifiers(self, _ctx: dict[str, Any], base_duration: int) -> int:
+                return base_duration
+
+        reg_no_wait = ActionRegistry()
+        reg_no_wait.register(Action(id="chat_with", name="聊天", category=ActionCategory.SOCIAL))
+        runner1 = _DummyRunner(reg_no_wait)
+        ctx1: dict[str, Any] = {
+            "state": {"location": "cafe", "stamina": 80, "satiety": 80, "mood": "calm"},
+            "world": {},
+            "pending_story_stock_consumptions": [("story-1", 1)],
+        }
+        await runner1._execute_action(CHAR_ID, DecisionResult(action="chat_with", reason="聊会儿天"), ctx1)
+        assert compensated == [[("story-1", 1)]]
+
+        def _boom_exec(_state: dict[str, Any], _params: dict[str, Any]) -> dict[str, Any]:
+            raise ValueError("executor boom")
+
+        reg_boom = ActionRegistry()
+        reg_boom.register(Action(id="boom", name="失败测试", category=ActionCategory.LIFE, executor=_boom_exec))
+        runner2 = _DummyRunner(reg_boom)
+        ctx2: dict[str, Any] = {
+            "state": {"location": "cafe", "stamina": 80, "satiety": 80, "mood": "calm"},
+            "world": {},
+            "pending_story_stock_consumptions": [("story-2", 2)],
+        }
+        with pytest.raises(ValueError, match="executor boom"):
+            await runner2._execute_action(CHAR_ID, DecisionResult(action="boom", reason="测试"), ctx2)
+        assert compensated == [[("story-1", 1)], [("story-2", 2)]]
+
+        # 3. extract_chat_response 正则兜底完整解码 \uXXXX Unicode 转义，不向用户泄露转义字面量
+        broken_json = '{"response": "\\u4f60\\u597d\\t\\u4e16\\u754c", "emotion": "happy"'
+        assert extract_chat_response(broken_json) == "你好\t世界"
+
+        # 4. share_preferences 无 incr 降级路径兼容 bytes + 引号计数
+        saved_kv: dict[str, str] = {}
+
+        class _NoIncrBytesRedis:
+            async def get(self, _k: str) -> bytes:
+                return b'"3"'
+
+            async def set(self, k: str, v: str) -> bool:
+                saved_kv[k] = v
+                return True
+
+        await record_share_sent_to_user(_NoIncrBytesRedis(), "resident", str(CHAR_ID))
+        assert list(saved_kv.values()) == ["4"]
+
+        # 5. scripts/clear_redis_lock 对齐 WorldEngine.LOCK_KEY 与 settings.redis_url；seed_demo 使用咨询锁
+        clear_src = inspect.getsource(clear_lock_mod)
+        assert "WorldEngine.LOCK_KEY" in clear_src and "settings.redis_url" in clear_src
+        seed_src = inspect.getsource(seed_mod.seed_demo_characters)
+        assert "pg_advisory_xact_lock" in seed_src and "*.yml" in seed_src
+
+        # 6. MemoryRepository.get_by_character_and_time_range 与 search_shared_with 过滤 is_duplicate=FALSE
+        captured_sqls: list[str] = []
+
+        class _SqlCaptureSess:
+            async def execute(self, stmt: Any) -> Any:
+                captured_sqls.append(str(stmt))
+                return SimpleNamespace(scalars=lambda: [])
+
+        mrepo = MemoryRepository(cast(Any, _SqlCaptureSess()))
+        now_dt = datetime(2026, 12, 28, 10, 0, tzinfo=UTC)
+        await mrepo.get_by_character_and_time_range(CHAR_ID, now_dt, now_dt)
+        await mrepo.search_shared_with(CHAR_ID, UUID(int=2))
+        assert len(captured_sqls) == 2
+        assert all("is_duplicate IS false" in sql for sql in captured_sqls)

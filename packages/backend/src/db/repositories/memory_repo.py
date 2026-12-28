@@ -76,6 +76,7 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
             select(MemoryEpisode)
             .where(
                 MemoryEpisode.character_id == character_id,
+                MemoryEpisode.is_duplicate.is_(False),
                 MemoryEpisode.related_characters.contains([other_id]),
             )
             .order_by(MemoryEpisode.timestamp.desc())
@@ -132,6 +133,7 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
             select(MemoryEpisode)
             .where(
                 MemoryEpisode.character_id == character_id,
+                MemoryEpisode.is_duplicate.is_(False),
                 MemoryEpisode.timestamp >= start_date,
                 MemoryEpisode.timestamp <= end_date,
             )

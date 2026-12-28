@@ -64,6 +64,22 @@ return 1
 FENCE_EPOCH_KEY = "world:fence:epoch"
 
 
+def _decode_baseline_hash(raw: dict[Any, Any]) -> dict[str, str]:
+    """容错解码 Redis 事件去重基线哈希（兼容 bytes 与 str 键值）。"""
+    decoded = {
+        (k.decode("utf-8") if isinstance(k, bytes | bytearray) else str(k)): (
+            v.decode("utf-8") if isinstance(v, bytes | bytearray) else str(v)
+        )
+        for k, v in (raw or {}).items()
+    }
+    return {
+        "time": decoded.get("time", ""),
+        "weather": decoded.get("weather", ""),
+        "_scenes_json": decoded.get("_scenes_json", ""),
+        "_resources_json": decoded.get("_resources_json", ""),
+    }
+
+
 def _parse_tick_id(raw: Any) -> int | None:
     """容错解析 Redis tick_id（兼容 bytes 与 JSON 引号包裹字符串）。"""
     if raw is None:
@@ -241,12 +257,7 @@ class WorldEngine:
         try:
             baseline = await self.redis.hgetall(self.BASELINE_KEY)
             if baseline:
-                self._last_persisted_state = {
-                    "time": str(baseline.get("time", "")),
-                    "weather": str(baseline.get("weather", "")),
-                    "_scenes_json": str(baseline.get("_scenes_json", "")),
-                    "_resources_json": str(baseline.get("_resources_json", "")),
-                }
+                self._last_persisted_state = _decode_baseline_hash(baseline)
                 logger.info("world_events_baseline_restored")
         except Exception as e:
             logger.warning("world_events_baseline_restore_failed", error=str(e))
@@ -334,12 +345,7 @@ class WorldEngine:
                             WORLD_TICK_ID.set(self.tick_id)
                         baseline = await self.redis.hgetall(self.BASELINE_KEY)
                         if baseline:
-                            self._last_persisted_state = {
-                                "time": str(baseline.get("time", "")),
-                                "weather": str(baseline.get("weather", "")),
-                                "_scenes_json": str(baseline.get("_scenes_json", "")),
-                                "_resources_json": str(baseline.get("_resources_json", "")),
-                            }
+                            self._last_persisted_state = _decode_baseline_hash(baseline)
                     except Exception as sync_exc:
                         logger.warning("world_leader_state_sync_failed", error=str(sync_exc))
                     # 领取全局唯一纪元并烙进 world:state，
@@ -494,8 +500,11 @@ class WorldEngine:
                     )
                     # 继续执行其他演化器，不中断整个 Tick
 
-            # 3. 持久化到 Redis world:state
-            await self._save_world_state(world_state)
+            # 3. 持久化到 Redis world:state（CAS 纪元失配被拒时立即中止，杜绝旧 Leader 续写 PG 事件/快照）
+            saved = await self._save_world_state(world_state)
+            if saved is False:
+                logger.warning("world_tick_aborted_stale_fence", tick_id=self.tick_id)
+                return
 
             # 4. 每 N Tick 持久化差分事件到 PG（仅状态变化时写入）
             if self.tick_id % settings.world_snapshot_interval == 0:
@@ -568,15 +577,8 @@ class WorldEngine:
         logger.debug("world_state_loaded", tick_id=self.tick_id)
         return world_state
 
-    async def _save_world_state(self, state: dict[str, Any]) -> None:
-        """保存世界状态到 Redis
-
-        将世界状态摘要保存到主哈希（world:state），
-        同时保留各演化器的详细状态到各自的哈希
-
-        Args:
-            state: 世界状态字典
-        """
+    async def _save_world_state(self, state: dict[str, Any]) -> bool:
+        """保存世界状态到 Redis（返回 False 表示 fencing CAS 失配被拒，调用方应中止后续 PG 持久化）。"""
         # 主哈希存储摘要（优先使用本 Tick 扁平演化结果，去除历史 JSON 引号）
         time_state = state.get("time", {}) if isinstance(state.get("time"), dict) else {}
         raw_world_time = state.get("world_time") or time_state.get("world_time", "")
@@ -631,11 +633,12 @@ class WorldEngine:
             if not accepted:
                 logger.warning("world_state_write_rejected_stale_fence", tick_id=self.tick_id)
                 self.is_leader = False
-                return
+                return False
         else:
             await self.redis.hset("world:state", mapping=mapping)  # type: ignore[arg-type]
 
         logger.debug("world_state_saved", tick_id=self.tick_id)
+        return True
 
     async def _save_world_events(self, world_state: dict[str, Any]) -> None:
         """持久化差分事件到 PostgreSQL（仅状态变化时写入）

@@ -215,8 +215,12 @@ def extract_chat_response(raw: str) -> str:
         re.DOTALL,
     )
     if match:
-        value = match.group(1)
-        value = value.replace("\\n", "\n").replace("\\'", "'").replace('\\"', '"')
+        raw_captured = match.group(1)
+        try:
+            # 优先走标准 JSON 字符串解码，完整还原 \uXXXX、UTF-16 代理对、\t、\\ 等合法转义
+            value = str(json.loads(f'"{raw_captured}"'))
+        except (json.JSONDecodeError, ValueError):
+            value = raw_captured.replace("\\n", "\n").replace("\\t", "\t").replace("\\'", "'").replace('\\"', '"')
         if value.strip():
             return value.strip()
 

@@ -17,16 +17,16 @@ function formatLogTime(ts?: string): string {
   }
 }
 
-const LEVEL_COLORS: Record<string, { bg: string; text: string; icon: string }> = {
-  debug: { bg: "bg-gray-100", text: "text-gray-500", icon: "🔍" },
-  info: { bg: "bg-sky-soft-100", text: "text-sky-soft-600", icon: "ℹ️" },
-  warning: { bg: "bg-amber-100", text: "text-amber-600", icon: "⚠️" },
-  warn: { bg: "bg-amber-100", text: "text-amber-600", icon: "⚠️" },
-  error: { bg: "bg-red-100", text: "text-red-600", icon: "❌" },
-  critical: { bg: "bg-red-200", text: "text-red-700", icon: "🔥" },
+const LEVEL_COLORS: Record<string, { rowBg: string; text: string; icon: string }> = {
+  debug: { rowBg: "bg-gray-800/40", text: "text-gray-400", icon: "🔍" },
+  info: { rowBg: "bg-sky-900/30", text: "text-sky-soft-400", icon: "ℹ️" },
+  warning: { rowBg: "bg-amber-900/30", text: "text-amber-400", icon: "⚠️" },
+  warn: { rowBg: "bg-amber-900/30", text: "text-amber-400", icon: "⚠️" },
+  error: { rowBg: "bg-red-900/30", text: "text-red-400", icon: "❌" },
+  critical: { rowBg: "bg-red-950/60", text: "text-red-300", icon: "🔥" },
 };
 
-const DEFAULT_LEVEL = { bg: "bg-gray-100", text: "text-gray-500", icon: "📝" };
+const DEFAULT_LEVEL = { rowBg: "bg-gray-800/40", text: "text-gray-400", icon: "📝" };
 
 interface LogViewerCardProps {
   logs: LogEntry[];
@@ -107,7 +107,7 @@ export function LogViewerCard({
             return (
               <div
                 key={idx}
-                className={`flex items-start gap-2 px-2 py-1 rounded-lg hover:bg-white/5 ${lc.bg.replace("100", "900/30")}`}
+                className={`flex items-start gap-2 px-2 py-1 rounded-lg hover:bg-white/5 ${lc.rowBg}`}
               >
                 <span className="text-gray-500 shrink-0">{formatLogTime(log.timestamp)}</span>
                 <span className={`shrink-0 font-bold ${lc.text}`}>

@@ -140,161 +140,170 @@ class ActionExecutionMixin:
 
             ACTION_DISCREPANCY_TOTAL.labels(kind=kind).inc()
 
-        chat_dialogue: str | None = None
-        if decision.action == "chat_with":
-            chat_dialogue = await self._handle_character_chat(character_id, decision, context, lock_lost=lost)
-            if chat_dialogue is None:
-                logger.warning("chat_with_failed_fallback_to_wait", character_id=str(character_id))
-                _record_discrepancy(
-                    "chat_unavailable",
-                    "chat_with",
-                    "本想找同场朋友聊聊天，但对方暂时没空或已经离开",
-                    0.45,
-                )
-                decision = decision.model_copy(update={"action": "wait", "params": {}})
-                action_def = self.registry.get(decision.action)
-                if action_def is None:
-                    logger.error("fallback_wait_action_not_found", character_id=str(character_id))
-                    tick_mod.ACTION_EXECUTION_TOTAL.labels(action_id="chat_with", status="failed").inc()
-                    return
-
-        group_narrative: str | None = None
-        if decision.action == "group_activity":
-            group_narrative = await self._handle_group_activity(character_id, decision, context, lock_lost=lost)
-            if group_narrative is None:
-                logger.warning("group_activity_failed_fallback_to_wait", character_id=str(character_id))
-                _record_discrepancy(
-                    "group_unavailable",
-                    "group_activity",
-                    "本想组织大家一起小聚，但没能凑齐同伴",
-                    0.4,
-                )
-                decision = decision.model_copy(update={"action": "wait", "params": {}})
-                action_def = self.registry.get(decision.action)
-                if action_def is None:
-                    logger.error("fallback_wait_action_not_found", character_id=str(character_id))
-                    tick_mod.ACTION_EXECUTION_TOTAL.labels(action_id="group_activity", status="failed").inc()
-                    return
-
-        move_total_minutes: int | None = None
-        if decision.action == "move":
-            movement_system = tick_mod.get_movement_system()
-            if movement_system is None:
-                logger.warning(
-                    "move_rejected_fallback_to_wait",
-                    character_id=str(character_id),
-                    reason="movement_system_not_initialized",
-                )
-                _record_discrepancy("move_rejected", "move", "想出门换个地方，但暂时无法动身", 0.3)
-                decision = decision.model_copy(update={"action": "wait", "params": {}})
-                action_def = self.registry.get(decision.action)
-                if action_def is None:
-                    logger.error("fallback_wait_action_not_found", character_id=str(character_id))
-                    tick_mod.ACTION_EXECUTION_TOTAL.labels(action_id="move", status="failed").inc()
-                    return
-            else:
-                target = str(decision.params.get("target_scene") or "")
-                current_location = str(context["state"].get("location") or "")
-                move_result = await movement_system.calculate_move(
-                    current_location,
-                    target,
-                    hour=self._current_world_hour(context),
-                    is_workday=self._current_is_workday(context),
-                    weather_move_multiplier=self._weather_move_multiplier(context),
-                )
-                if not move_result.success:
-                    logger.warning(
-                        "move_rejected_fallback_to_wait",
-                        character_id=str(character_id),
-                        from_scene=current_location,
-                        to_scene=target,
-                        reason=move_result.reason,
-                    )
-                    scene_loader_ref = tick_mod.get_scene_loader()
-                    target_scene_obj = scene_loader_ref.get_scene(target) if scene_loader_ref is not None else None
-                    target_label = target_scene_obj.name if target_scene_obj is not None else (target or "目的地")
+        try:
+            chat_dialogue: str | None = None
+            if decision.action == "chat_with":
+                chat_dialogue = await self._handle_character_chat(character_id, decision, context, lock_lost=lost)
+                if chat_dialogue is None:
+                    logger.warning("chat_with_failed_fallback_to_wait", character_id=str(character_id))
                     _record_discrepancy(
-                        "move_rejected",
-                        "move",
-                        f"本想前往{target_label}，但{move_result.reason or '暂时无法前往'}",
-                        0.55,
+                        "chat_unavailable",
+                        "chat_with",
+                        "本想找同场朋友聊聊天，但对方暂时没空或已经离开",
+                        0.45,
                     )
                     decision = decision.model_copy(update={"action": "wait", "params": {}})
                     action_def = self.registry.get(decision.action)
                     if action_def is None:
+                        await self._compensate_pending_story_stock(context)
+                        logger.error("fallback_wait_action_not_found", character_id=str(character_id))
+                        tick_mod.ACTION_EXECUTION_TOTAL.labels(action_id="chat_with", status="failed").inc()
+                        return
+
+            group_narrative: str | None = None
+            if decision.action == "group_activity":
+                group_narrative = await self._handle_group_activity(character_id, decision, context, lock_lost=lost)
+                if group_narrative is None:
+                    logger.warning("group_activity_failed_fallback_to_wait", character_id=str(character_id))
+                    _record_discrepancy(
+                        "group_unavailable",
+                        "group_activity",
+                        "本想组织大家一起小聚，但没能凑齐同伴",
+                        0.4,
+                    )
+                    decision = decision.model_copy(update={"action": "wait", "params": {}})
+                    action_def = self.registry.get(decision.action)
+                    if action_def is None:
+                        await self._compensate_pending_story_stock(context)
+                        logger.error("fallback_wait_action_not_found", character_id=str(character_id))
+                        tick_mod.ACTION_EXECUTION_TOTAL.labels(action_id="group_activity", status="failed").inc()
+                        return
+
+            move_total_minutes: int | None = None
+            if decision.action == "move":
+                movement_system = tick_mod.get_movement_system()
+                if movement_system is None:
+                    logger.warning(
+                        "move_rejected_fallback_to_wait",
+                        character_id=str(character_id),
+                        reason="movement_system_not_initialized",
+                    )
+                    _record_discrepancy("move_rejected", "move", "想出门换个地方，但暂时无法动身", 0.3)
+                    decision = decision.model_copy(update={"action": "wait", "params": {}})
+                    action_def = self.registry.get(decision.action)
+                    if action_def is None:
+                        await self._compensate_pending_story_stock(context)
                         logger.error("fallback_wait_action_not_found", character_id=str(character_id))
                         tick_mod.ACTION_EXECUTION_TOTAL.labels(action_id="move", status="failed").inc()
                         return
                 else:
-                    move_total_minutes = move_result.total_minutes
+                    target = str(decision.params.get("target_scene") or "")
+                    current_location = str(context["state"].get("location") or "")
+                    move_result = await movement_system.calculate_move(
+                        current_location,
+                        target,
+                        hour=self._current_world_hour(context),
+                        is_workday=self._current_is_workday(context),
+                        weather_move_multiplier=self._weather_move_multiplier(context),
+                    )
+                    if not move_result.success:
+                        logger.warning(
+                            "move_rejected_fallback_to_wait",
+                            character_id=str(character_id),
+                            from_scene=current_location,
+                            to_scene=target,
+                            reason=move_result.reason,
+                        )
+                        scene_loader_ref = tick_mod.get_scene_loader()
+                        target_scene_obj = scene_loader_ref.get_scene(target) if scene_loader_ref is not None else None
+                        target_label = target_scene_obj.name if target_scene_obj is not None else (target or "目的地")
+                        _record_discrepancy(
+                            "move_rejected",
+                            "move",
+                            f"本想前往{target_label}，但{move_result.reason or '暂时无法前往'}",
+                            0.55,
+                        )
+                        decision = decision.model_copy(update={"action": "wait", "params": {}})
+                        action_def = self.registry.get(decision.action)
+                        if action_def is None:
+                            await self._compensate_pending_story_stock(context)
+                            logger.error("fallback_wait_action_not_found", character_id=str(character_id))
+                            tick_mod.ACTION_EXECUTION_TOTAL.labels(action_id="move", status="failed").inc()
+                            return
+                    else:
+                        move_total_minutes = move_result.total_minutes
 
-        if move_total_minutes is not None:
-            duration = move_total_minutes
-        else:
-            if action_def.allow_dynamic_duration and decision.duration:
-                duration = decision.duration
+            if move_total_minutes is not None:
+                duration = move_total_minutes
             else:
-                duration = action_def.duration_minutes
-            duration = await self._apply_duration_modifiers(context, duration)
+                if action_def.allow_dynamic_duration and decision.duration:
+                    duration = decision.duration
+                else:
+                    duration = action_def.duration_minutes
+                duration = await self._apply_duration_modifiers(context, duration)
 
-        new_state = context["state"].copy()
-        if isinstance(new_state.get("inventory"), dict):
-            new_state["inventory"] = dict(new_state["inventory"])
+            new_state = context["state"].copy()
+            if isinstance(new_state.get("inventory"), dict):
+                new_state["inventory"] = dict(new_state["inventory"])
 
-        changes = apply_cost_fields(new_state, action_def)
-        new_state.update(changes)
+            changes = apply_cost_fields(new_state, action_def)
+            new_state.update(changes)
 
-        if action_def.executor is not None:
-            executor_changes = action_def.executor(new_state, decision.params)
-            if executor_changes:
-                new_state.update(executor_changes)
+            if action_def.executor is not None:
+                executor_changes = action_def.executor(new_state, decision.params)
+                if executor_changes:
+                    new_state.update(executor_changes)
 
-        if settings.continuous_emotion_enabled:
-            from src.core.character.emotion import evolve_emotion, mood_to_vector, personality_baseline
+            if settings.continuous_emotion_enabled:
+                from src.core.character.emotion import evolve_emotion, mood_to_vector, personality_baseline
 
-            character_obj = context.get("character")
-            baseline = personality_baseline(getattr(character_obj, "traits", None))
-            cur_v_raw = new_state.get("mood_valence")
-            cur_a_raw = new_state.get("mood_arousal")
-            if cur_v_raw is None or cur_a_raw is None:
-                cur_v, cur_a = mood_to_vector(new_state.get("mood"))
-            else:
-                cur_v, cur_a = float(cur_v_raw), float(cur_a_raw)
+                character_obj = context.get("character")
+                baseline = personality_baseline(getattr(character_obj, "traits", None))
+                cur_v_raw = new_state.get("mood_valence")
+                cur_a_raw = new_state.get("mood_arousal")
+                if cur_v_raw is None or cur_a_raw is None:
+                    cur_v, cur_a = mood_to_vector(new_state.get("mood"))
+                else:
+                    cur_v, cur_a = float(cur_v_raw), float(cur_a_raw)
 
-            tool_mood_override = context.pop("tool_mood_override", None)
-            if tool_mood_override or new_state.get("mood") != context["state"].get("mood"):
-                cur_v, cur_a = mood_to_vector(tool_mood_override or new_state.get("mood"))
+                tool_mood_override = context.pop("tool_mood_override", None)
+                if tool_mood_override or new_state.get("mood") != context["state"].get("mood"):
+                    cur_v, cur_a = mood_to_vector(tool_mood_override or new_state.get("mood"))
 
-            discrepancies = context.get("action_discrepancies") or []
-            discrepancy_severity = (
-                max((float(d.get("severity") or 0.0) for d in discrepancies), default=0.0)
-                if settings.action_awareness_enabled and discrepancies
-                else 0.0
-            )
-            next_v, next_a, next_mood = evolve_emotion(
-                cur_v,
-                cur_a,
-                baseline=baseline,
-                action_id=decision.action,
-                stamina=int(new_state.get("stamina", 80) or 0),
-                satiety=int(new_state.get("satiety", 60) or 0),
-                relation_delta=int(context.get("last_relation_delta", 0) or 0),
-                discrepancy_severity=discrepancy_severity,
-            )
-            new_state["mood_valence"] = next_v
-            new_state["mood_arousal"] = next_a
-            new_state["mood"] = next_mood
+                discrepancies = context.get("action_discrepancies") or []
+                discrepancy_severity = (
+                    max((float(d.get("severity") or 0.0) for d in discrepancies), default=0.0)
+                    if settings.action_awareness_enabled and discrepancies
+                    else 0.0
+                )
+                next_v, next_a, next_mood = evolve_emotion(
+                    cur_v,
+                    cur_a,
+                    baseline=baseline,
+                    action_id=decision.action,
+                    stamina=int(new_state.get("stamina", 80) or 0),
+                    satiety=int(new_state.get("satiety", 60) or 0),
+                    relation_delta=int(context.get("last_relation_delta", 0) or 0),
+                    discrepancy_severity=discrepancy_severity,
+                )
+                new_state["mood_valence"] = next_v
+                new_state["mood_arousal"] = next_a
+                new_state["mood"] = next_mood
 
-        world_now = self._world_time_from_context(context) or datetime.now(UTC)
-        action_end = compute_action_end_time(world_now, duration)
-        new_state["current_action"] = {
-            "action_id": decision.action,
-            "action_name": action_def.name,
-            "params": decision.params,
-            "reason": decision.reason,
-            "end_time": action_end.isoformat(),
-            "virtual_end_time": action_end.isoformat(),
-        }
+            world_now = self._world_time_from_context(context) or datetime.now(UTC)
+            action_end = compute_action_end_time(world_now, duration)
+            new_state["current_action"] = {
+                "action_id": decision.action,
+                "action_name": action_def.name,
+                "params": decision.params,
+                "reason": decision.reason,
+                "end_time": action_end.isoformat(),
+                "virtual_end_time": action_end.isoformat(),
+            }
+        except Exception:
+            await self._compensate_pending_story_stock(context)
+            tick_mod.ACTION_EXECUTION_TOTAL.labels(action_id=decision.action, status="failed").inc()
+            raise
 
         if lost.is_set():
             await self._compensate_pending_story_stock(context)

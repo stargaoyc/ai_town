@@ -13,7 +13,7 @@ from typing import Any
 
 import yaml
 from redis.asyncio import Redis
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from structlog import get_logger
 
 from src.actions.world_pack import resolve_world_pack_paths
@@ -191,20 +191,18 @@ async def seed_initial_lore(
     }
 
 
-async def seed_demo_characters(max_characters: int = 12) -> int:
-    """当数据库暂无角色时，从当前 World Pack 导入示例角色卡并灌入初始世界羁绊。"""
-    async with db.session() as session:
-        existing = int((await session.execute(select(func.count()).select_from(Character))).scalar_one() or 0)
-        if existing > 0:
-            logger.info("demo_seed_skipped_existing", existing=existing)
-            return 0
+# 事务级咨询锁 ID：多副本同时启用 AUTO_SEED_DEMO=1 启动时串行化空库灌种，防止重复导入
+_SEED_DEMO_ADVISORY_LOCK_ID = 718_293_105
 
+
+async def seed_demo_characters(max_characters: int = 12) -> int:
+    """当数据库暂无角色时，从当前 World Pack 导入示例角色卡并灌入初始世界羁绊（带事务咨询锁防并发重复灌种）。"""
     chars_dir = resolve_world_pack_paths().characters_dir
     if not chars_dir.is_dir():
         logger.warning("demo_seed_characters_dir_missing", path=str(chars_dir))
         return 0
 
-    yaml_files = sorted(chars_dir.glob("*.yaml"))[: max(1, max_characters)]
+    yaml_files = (sorted(chars_dir.glob("*.yaml")) + sorted(chars_dir.glob("*.yml")))[: max(1, max_characters)]
     if not yaml_files:
         return 0
 
@@ -212,6 +210,16 @@ async def seed_demo_characters(max_characters: int = 12) -> int:
     imported_chars: dict[str, Character] = {}
     try:
         async with db.session() as session:
+            # 事务级咨询锁 + 锁内复查 COUNT(*)，确保多副本并发冷启动时严格仅执行一次种子导入
+            await session.execute(
+                text("SELECT pg_advisory_xact_lock(:lock_id)"),
+                {"lock_id": _SEED_DEMO_ADVISORY_LOCK_ID},
+            )
+            existing = int((await session.execute(select(func.count()).select_from(Character))).scalar_one() or 0)
+            if existing > 0:
+                logger.info("demo_seed_skipped_existing", existing=existing)
+                return 0
+
             importer = CharacterImporter(session, redis)
             for path in yaml_files:
                 try:

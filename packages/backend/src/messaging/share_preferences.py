@@ -125,7 +125,14 @@ async def record_share_sent_to_user(redis: Any | None, user_id: str, character_i
             await redis.incr(key)
         else:
             raw = await redis.get(key)
-            cur = int(raw) if raw else 0
+            if raw is not None:
+                raw_text = (raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)).strip().strip('"')
+                try:
+                    cur = int(raw_text) if raw_text else 0
+                except ValueError:
+                    cur = 0
+            else:
+                cur = 0
             await redis.set(key, str(cur + 1))
         if hasattr(redis, "expire"):
             await redis.expire(key, _IGNORED_TTL_SECONDS)
