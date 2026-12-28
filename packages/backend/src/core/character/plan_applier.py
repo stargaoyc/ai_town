@@ -383,6 +383,8 @@ class PlanChangeApplier:
         plan_repo: PlanRepository,
         character_id: UUID,
         world_now: datetime,
+        *,
+        expired_out: list[Plan] | None = None,
     ) -> int:
         """短期计划超期处理：事件型直接过期，任务型按上限顺延，超出总量按 FIFO 淘汰。"""
         if not settings.plan_remedy_enabled:
@@ -393,6 +395,20 @@ class PlanChangeApplier:
         # 跟踪超限阶段已处理的计划 ID，避免主循环重复处理
         limit_handled_ids: set[UUID] = set()
 
+        async def _expire_plan(plan: Plan, log_event: str, **extra_log: Any) -> None:
+            nonlocal handled
+            await plan_repo.mark_expired(plan.id)
+            handled += 1
+            if expired_out is not None:
+                expired_out.append(plan)
+            logger.info(
+                log_event,
+                character_id=str(character_id),
+                plan_id=str(plan.id),
+                title=plan.title,
+                **extra_log,
+            )
+
         # 硬防膨胀：超上限时优先过期已过期计划，避免误伤未到期计划
         over_limit = len(plans) - settings.plan_max_active_short_term
         if over_limit > 0:
@@ -402,34 +418,18 @@ class PlanChangeApplier:
                 if expired_count >= over_limit:
                     break
                 if plan.deadline is not None and PlanChangeApplier._normalize_dt(plan.deadline) < norm_now:
-                    await plan_repo.mark_expired(plan.id)
-                    handled += 1
+                    await _expire_plan(plan, "plan_expired_over_limit", reason="overdue")
                     expired_count += 1
                     limit_handled_ids.add(plan.id)
-                    logger.info(
-                        "plan_expired_over_limit",
-                        character_id=str(character_id),
-                        plan_id=str(plan.id),
-                        title=plan.title,
-                        reason="overdue",
-                    )
             # 第二步：仍超限时淘汰最旧未过期（FIFO）
             if expired_count < over_limit:
                 for plan in plans:
                     if expired_count >= over_limit:
                         break
                     if plan.deadline is None or PlanChangeApplier._normalize_dt(plan.deadline) >= norm_now:
-                        await plan_repo.mark_expired(plan.id)
-                        handled += 1
+                        await _expire_plan(plan, "plan_expired_over_limit", reason="fifo")
                         expired_count += 1
                         limit_handled_ids.add(plan.id)
-                        logger.info(
-                            "plan_expired_over_limit",
-                            character_id=str(character_id),
-                            plan_id=str(plan.id),
-                            title=plan.title,
-                            reason="fifo",
-                        )
 
         for plan in plans:
             if plan.id in limit_handled_ids:
@@ -438,29 +438,14 @@ class PlanChangeApplier:
                 continue  # 未到期或无限期，保留
             if plan.extend_count >= settings.plan_remedy_max_extends:
                 # 顺延已到上限：任务拖了太久仍未完成，强制过期收敛
-                await plan_repo.mark_expired(plan.id)
-                handled += 1
-                logger.info(
-                    "plan_expired_max_extends",
-                    character_id=str(character_id),
-                    plan_id=str(plan.id),
-                    title=plan.title,
-                    extend_count=plan.extend_count,
-                )
+                await _expire_plan(plan, "plan_expired_max_extends", extend_count=plan.extend_count)
                 continue
             if _is_event_plan(plan.title):
                 # 事件型：错过即失效（画展不会改期）
-                await plan_repo.mark_expired(plan.id)
-                handled += 1
-                logger.info(
-                    "plan_expired_event",
-                    character_id=str(character_id),
-                    plan_id=str(plan.id),
-                    title=plan.title,
-                )
+                await _expire_plan(plan, "plan_expired_event")
                 continue
-            # 任务型：顺延 deadline（同一记录，不新增行）
-            new_deadline = world_now + timedelta(hours=settings.plan_remedy_extend_hours)
+            # 任务型：顺延 deadline（统一使用带时区 norm_now，防 naive/aware 混用）
+            new_deadline = norm_now + timedelta(hours=settings.plan_remedy_extend_hours)
             await plan_repo.extend_deadline(plan.id, new_deadline)
             handled += 1
             logger.info(

@@ -286,37 +286,37 @@ def _is_cancel_frame(raw: str) -> bool:
     return isinstance(data, dict) and data.get("type") == "cancel"
 
 
-def _parse_incoming(raw: str) -> str | None:
-    """解析入站消息，返回用户文本内容
+def _parse_incoming_payload(raw: str) -> tuple[str | None, bool]:
+    """解析入站消息，返回 `(用户文本内容, 是否无痕模式)`。
 
     支持两种格式：
-    - 纯文本：直接返回
-    - JSON：{"type": "message", "content": "..."}，取 content 字段
-
-    Args:
-        raw: WebSocket receive_text() 的原始字符串
-
-    Returns:
-        用户消息内容；无法解析时返回 None
+    - 纯文本：返回 `(text, False)`
+    - JSON：`{"type": "message", "content": "...", "incognito": false}`
     """
     text = raw.strip()
     if not text:
-        return None
+        return None, False
 
-    # 尝试 JSON 解析（容错：失败则按纯文本处理）
     if text.startswith("{"):
         try:
             data = json.loads(text)
         except json.JSONDecodeError:
-            return text  # 非法 JSON，按纯文本返回
+            return text, False  # 非法 JSON，按纯文本返回
         if isinstance(data, dict):
             content = data.get("content")
+            incognito = bool(data.get("incognito", False))
             if isinstance(content, str) and content.strip():
-                return content
-            return None
-        return None
+                return content, incognito
+            return None, False
+        return None, False
 
-    return text
+    return text, False
+
+
+def _parse_incoming(raw: str) -> str | None:
+    """解析入站消息，返回用户文本内容（兼容既有单测与调用方）。"""
+    content, _incognito = _parse_incoming_payload(raw)
+    return content
 
 
 async def _get_llm_globals() -> tuple[LLMClient | None, PromptTemplates | None]:
@@ -445,6 +445,8 @@ async def ws_chat_endpoint(
         content_text: str,
         llm_client: LLMClient,
         prompts_obj: PromptTemplates,
+        *,
+        incognito: bool = False,
     ) -> None:
         # 发送流式开始帧
         await asyncio.wait_for(
@@ -469,13 +471,23 @@ async def ws_chat_endpoint(
                     prompts=prompts_obj,
                     redis=get_redis(),
                 )
-                result = await svc.handle_user_message(
-                    character_id=cid,
-                    user_id=user_id,
-                    platform=platform,
-                    content=content_text,
-                    on_delta=_push_delta,
-                )
+                try:
+                    result = await svc.handle_user_message(
+                        character_id=cid,
+                        user_id=user_id,
+                        platform=platform,
+                        content=content_text,
+                        on_delta=_push_delta,
+                        incognito=incognito,
+                    )
+                except TypeError:
+                    result = await svc.handle_user_message(
+                        character_id=cid,
+                        user_id=user_id,
+                        platform=platform,
+                        content=content_text,
+                        on_delta=_push_delta,
+                    )
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -501,6 +513,7 @@ async def ws_chat_endpoint(
             "cost": result["cost"],
             "error": result.get("error"),
             "memory_cues": result.get("memory_cues") or None,
+            "incognito": bool(result.get("incognito", incognito)),
         }
         await asyncio.wait_for(websocket.send_json(reply_payload), timeout=_WS_SEND_TIMEOUT_SECONDS)
 
@@ -539,8 +552,8 @@ async def ws_chat_endpoint(
                     )
                 continue
 
-            # 解析入站消息
-            content = _parse_incoming(raw)
+            # 解析入站消息（支持可选 incognito 无痕开关）
+            content, incognito = _parse_incoming_payload(raw)
             if content is None or not content.strip():
                 await asyncio.wait_for(
                     websocket.send_json(_safe_error("Message content cannot be empty")),
@@ -577,7 +590,9 @@ async def ws_chat_endpoint(
                 continue
 
             # 并发监听：在流式生成期间继续监听客户端 {"type": "cancel"} 控制帧或断连
-            active_reply_task = asyncio.create_task(_run_reply_pipeline(content, llm_client, prompts_obj))
+            active_reply_task = asyncio.create_task(
+                _run_reply_pipeline(content, llm_client, prompts_obj, incognito=incognito)
+            )
             disconnected = False
             while not active_reply_task.done():
                 if pending_recv_task is None:

@@ -6,6 +6,7 @@ import { UserMemoryDrawer } from "./UserMemoryDrawer";
 const confirmMutate = vi.fn();
 const correctMutate = vi.fn();
 const forgetMutate = vi.fn();
+const resetMutate = vi.fn();
 
 vi.mock("@/lib/queries", () => ({
   usePersonMemory: () => ({
@@ -42,6 +43,10 @@ vi.mock("@/lib/queries", () => ({
     mutate: forgetMutate,
     isPending: false,
   }),
+  useResetPersonMemory: () => ({
+    mutate: resetMutate,
+    isPending: false,
+  }),
 }));
 
 describe("UserMemoryDrawer", () => {
@@ -49,6 +54,7 @@ describe("UserMemoryDrawer", () => {
     confirmMutate.mockReset();
     correctMutate.mockReset();
     forgetMutate.mockReset();
+    resetMutate.mockReset();
   });
 
   afterEach(() => {
@@ -97,6 +103,14 @@ describe("UserMemoryDrawer", () => {
     fireEvent.click(screen.getByText("忘掉"));
     expect(forgetMutate).toHaveBeenCalledWith(
       { characterId: "char-12345678", entryId: "entry-1", userId: "resident" },
+      expect.any(Object),
+    );
+
+    // 点击「重新认识」并在二次确认弹窗中确认清空三层记忆
+    fireEvent.click(screen.getByText("重新认识"));
+    fireEvent.click(screen.getByText("确认重新认识"));
+    expect(resetMutate).toHaveBeenCalledWith(
+      { characterId: "char-12345678", userId: "resident" },
       expect.any(Object),
     );
   });

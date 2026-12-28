@@ -7,10 +7,11 @@ import {
   CheckCircle2,
   Eraser,
   Pencil,
+  RotateCcw,
   Sparkles,
   X,
 } from "lucide-react";
-import { EmptyState, GlassCard, LoadingSpinner } from "@/components/ui";
+import { ConfirmDialog, EmptyState, GlassCard, LoadingSpinner } from "@/components/ui";
 import { api } from "@/lib/api";
 import {
   useCharacterCommitments,
@@ -19,6 +20,7 @@ import {
   useForgetPersonMemoryEntry,
   usePersonMemory,
   usePersonMemoryEntries,
+  useResetPersonMemory,
 } from "@/lib/queries";
 import { toast } from "@/stores/toast";
 
@@ -42,15 +44,33 @@ export function UserMemoryDrawer({ open, characterId, userId, onClose }: UserMem
   const forgetMutation = useForgetPersonMemoryEntry();
   const confirmMutation = useConfirmPersonMemoryEntry();
   const correctMutation = useCorrectPersonMemoryEntry();
+  const resetMutation = useResetPersonMemory();
   const [exporting, setExporting] = useState(false);
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState("");
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
   if (!open) return null;
 
   const entries = entriesData?.data ?? [];
   const commitments = commitmentsData?.data ?? [];
   const profileContent = profileData?.data?.content?.trim() ?? "";
+  const hasAnyMemory = entries.length > 0 || Boolean(profileContent);
+
+  const handleConfirmReset = () => {
+    setConfirmResetOpen(false);
+    resetMutation.mutate(
+      { characterId, userId },
+      {
+        onSuccess: () => {
+          setEditingEntryId(null);
+          setEditingText("");
+          toast.success("已清空 TA 对你的长期记忆，可以像初见一样重新认识啦");
+        },
+        onError: (err) => toast.error(err instanceof Error ? err.message : "重置记忆失败"),
+      },
+    );
+  };
 
   const handleForget = (entryId: string) => {
     forgetMutation.mutate(
@@ -128,6 +148,18 @@ export function UserMemoryDrawer({ open, characterId, userId, onClose }: UserMem
           </span>
         </div>
         <div className="flex items-center gap-1.5">
+          {hasAnyMemory && (
+            <button
+              type="button"
+              disabled={resetMutation.isPending}
+              onClick={() => setConfirmResetOpen(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-rose-50 text-rose-600 border border-rose-200/70 hover:bg-rose-100 transition-colors disabled:opacity-50"
+              title="一键清空 TA 对你的长期印象、全部记忆条目与会话摘要（保留聊天记录）"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              {resetMutation.isPending ? "清空中..." : "重新认识"}
+            </button>
+          )}
           <button
             type="button"
             disabled={exporting}
@@ -323,6 +355,15 @@ export function UserMemoryDrawer({ open, characterId, userId, onClose }: UserMem
           })}
         </div>
       )}
+      <ConfirmDialog
+        open={confirmResetOpen}
+        danger
+        title="清空 TA 对你的全部记忆？"
+        description="将清空长期印象主档、全部已记住的事实条目与历史对话摘要，让你们像初次见面一样重新认识；原有聊天记录本身不会被删除。"
+        confirmText="确认重新认识"
+        onConfirm={handleConfirmReset}
+        onCancel={() => setConfirmResetOpen(false)}
+      />
     </GlassCard>
   );
 }

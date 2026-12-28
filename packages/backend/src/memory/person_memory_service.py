@@ -41,6 +41,17 @@ _debounce_buffers: dict[tuple[UUID, str], list[tuple[str, str, UUID | None]]] = 
 _debounce_tasks: dict[tuple[UUID, str], asyncio.Task[Any]] = {}
 
 
+def cancel_pending_person_memory_debounce(character_id: UUID, user_id: str) -> bool:
+    """取消并清空指定 (character_id, user_id) 尚未落盘的防抖缓冲，防重置记忆后旧对话延迟回写复活。"""
+    key = (character_id, user_id)
+    had_pending = bool(_debounce_buffers.pop(key, None))
+    prev_task = _debounce_tasks.pop(key, None)
+    if prev_task is not None and not prev_task.done():
+        prev_task.cancel()
+        had_pending = True
+    return had_pending
+
+
 def schedule_debounced_person_memory_update(
     *,
     service: PersonMemoryService,
@@ -185,13 +196,13 @@ class PersonMemoryService:
             for entry in entries
         ]
 
-    async def invalidate_entry(
+    async def invalidate_entry_returning_content(
         self,
         character_id: UUID,
         user_id: str,
         entry_id: UUID,
-    ) -> bool:
-        """用户主动将某条事实标记为已失效（双时态软遗忘，严格校验归属防越权）。"""
+    ) -> tuple[bool, str | None]:
+        """原子将单条事实标记为已失效并返回原正文（单次 SQL 往返，消除先查后改竞态）。"""
         now = datetime.now(UTC)
         async with self.session_factory() as session:
             stmt = (
@@ -203,19 +214,103 @@ class PersonMemoryService:
                     PersonMemoryEntry.invalidated_at.is_(None),
                 )
                 .values(invalidated_at=now)
-                .returning(PersonMemoryEntry.id)
+                .returning(PersonMemoryEntry.content)
             )
-            updated_id = (await session.execute(stmt)).scalar_one_or_none()
+            stale_content = (await session.execute(stmt)).scalar_one_or_none()
             await session.commit()
-        if updated_id is not None:
+        if stale_content is not None:
             logger.info(
                 "person_memory_entry_forgotten_by_user",
                 character_id=str(character_id),
                 user_id=user_id,
                 entry_id=str(entry_id),
             )
-            return True
-        return False
+            return True, str(stale_content)
+        return False, None
+
+    async def invalidate_entry(
+        self,
+        character_id: UUID,
+        user_id: str,
+        entry_id: UUID,
+    ) -> bool:
+        """用户主动将某条事实标记为已失效（双时态软遗忘，严格校验归属防越权）。"""
+        ok, _content = await self.invalidate_entry_returning_content(character_id, user_id, entry_id)
+        return ok
+
+    async def reset_all_memory(
+        self,
+        character_id: UUID,
+        user_id: str,
+    ) -> dict[str, int]:
+        """「重新认识」三层记忆一键清空：软失效全部条目 + 清空长期印象主档 + 清除会话压缩摘要（保留聊天记录）。"""
+        from src.db.models import Conversation
+
+        cancel_pending_person_memory_debounce(character_id, user_id)
+        now = datetime.now(UTC)
+        entries_invalidated = 0
+        profiles_cleared = 0
+        summaries_cleared = 0
+
+        async with self.session_factory() as session:
+            # 1. 双时态软失效该用户与该角色的全部有效事实条目
+            entry_stmt = (
+                update(PersonMemoryEntry)
+                .where(
+                    PersonMemoryEntry.character_id == character_id,
+                    PersonMemoryEntry.user_id == user_id,
+                    PersonMemoryEntry.invalidated_at.is_(None),
+                )
+                .values(invalidated_at=now)
+                .returning(PersonMemoryEntry.id)
+            )
+            entries_invalidated = len(list((await session.execute(entry_stmt)).scalars()))
+
+            # 2. 清空长期印象主档（保留行主键结构，归零热度/偏好/印象）
+            prof_stmt = (
+                update(PersonMemory)
+                .where(
+                    PersonMemory.character_id == character_id,
+                    PersonMemory.user_id == user_id,
+                )
+                .values(content="", summary=None, preferences=None, heat=0)
+                .returning(PersonMemory.id)
+            )
+            profiles_cleared = len(list((await session.execute(prof_stmt)).scalars()))
+
+            # 3. 清除会话上下文中的压缩摘要（保留原始 messages 表聊天记录不丢失）
+            conv_stmt = select(Conversation).where(
+                Conversation.character_id == character_id,
+                Conversation.user_id == user_id,
+            )
+            convs = list((await session.execute(conv_stmt)).scalars())
+            for conv in convs:
+                if isinstance(conv.context, dict) and any(
+                    k in conv.context for k in ("summary", "compressed_at", "compressed_count")
+                ):
+                    cleaned_ctx = {
+                        k: v
+                        for k, v in conv.context.items()
+                        if k not in ("summary", "compressed_at", "compressed_count")
+                    }
+                    conv.context = cleaned_ctx or None
+                    summaries_cleared += 1
+
+            await session.commit()
+
+        logger.info(
+            "person_memory_reset_by_user",
+            character_id=str(character_id),
+            user_id=user_id,
+            entries_invalidated=entries_invalidated,
+            profiles_cleared=profiles_cleared,
+            summaries_cleared=summaries_cleared,
+        )
+        return {
+            "entries_invalidated": entries_invalidated,
+            "profiles_cleared": profiles_cleared,
+            "summaries_cleared": summaries_cleared,
+        }
 
     async def confirm_entry(
         self,

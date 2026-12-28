@@ -365,6 +365,8 @@ class MessageService(ChatContextMixin):
         content: str,
         group_context: list[dict[str, str]] | None = None,
         on_delta: Callable[[str], Awaitable[None]] | None = None,
+        *,
+        incognito: bool = False,
     ) -> dict[str, Any]:
         """处理用户消息的完整流程
 
@@ -455,12 +457,21 @@ class MessageService(ChatContextMixin):
             platform=platform,
         )
 
-        # 2. 写入用户消息
-        user_msg = await self.message_repo.add(
-            conversation_id=conversation.id,
-            sender="user",
-            content=content,
-        )
+        # 2. 写入用户消息（无痕轮次在 extra_data 显式标记，供后续摘要压缩与纪念册导出跳过）
+        user_extra = {"incognito": True} if incognito else None
+        if user_extra is not None:
+            user_msg = await self.message_repo.add(
+                conversation_id=conversation.id,
+                sender="user",
+                content=content,
+                extra_data=user_extra,
+            )
+        else:
+            user_msg = await self.message_repo.add(
+                conversation_id=conversation.id,
+                sender="user",
+                content=content,
+            )
 
         # 3. 加载角色档案
         character_data = await self.character_repo.get_character_with_state(character_id)
@@ -554,6 +565,8 @@ class MessageService(ChatContextMixin):
             extra_data = {"error": error}
         elif memory_cues:
             extra_data = {"memory_cues": memory_cues}
+        if incognito:
+            extra_data = {**(extra_data or {}), "incognito": True}
 
         # 生成失败（error 非 None）时 reply_text 为兜底文案，不能以「character」
         # 身份落库：否则会作为角色自己的话混入后续 prompt 的 history，污染人设。
@@ -595,8 +608,8 @@ class MessageService(ChatContextMixin):
             error=error,
         )
 
-        # 异步更新角色对用户的记忆（仅在回复成功时触发，避免把系统兜底报错文案污染进用户记忆）
-        if not error:
+        # 异步更新角色对用户的记忆（仅在回复成功且非无痕轮次时触发，防止隐私倾诉或报错文案污染长期记忆）
+        if not error and not incognito:
             try:
                 from src.db.session import db
                 from src.memory.person_memory_service import (
@@ -630,6 +643,7 @@ class MessageService(ChatContextMixin):
             "cost": cost,
             "error": error,
             "memory_cues": memory_cues,
+            "incognito": incognito,
         }
 
     @staticmethod

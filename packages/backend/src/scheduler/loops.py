@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.engine import CursorResult
 from structlog import get_logger
 
@@ -22,6 +22,7 @@ from src import runtime
 from src.config import settings
 from src.core.character.actor import ActorEvent, ActorEventKind, ActorSupervisor
 from src.core.clock import parse_world_time as _parse_world_time
+from src.core.clock import world_time_from_state as _world_time_from_state
 from src.db.models import PersonMemory, PersonMemoryEntry, Plan
 from src.db.repositories import CharacterRepository, PlanRepository
 from src.db.session import db
@@ -202,20 +203,12 @@ async def diary_scheduler_loop() -> None:
             if not redis:
                 continue
 
-            # 读取世界状态（world:state 主哈希中的 world_time 字段为 ISO 格式时间）
+            # 读取世界状态（兼容 str 与 bytes 键值）
             world_state = await redis.hgetall("world:state")
             if not world_state:
                 continue
 
-            world_time_raw = str(world_state.get("world_time", ""))
-            if not world_time_raw:
-                continue
-
-            try:
-                world_now = _parse_world_time(world_time_raw)
-            except ValueError:
-                logger.warning("diary_scheduler_invalid_world_time", raw=world_time_raw)
-                continue
+            world_now = _world_time_from_state(world_state)
             if world_now is None:
                 continue
 
@@ -317,14 +310,7 @@ async def daily_plan_loop() -> None:
             if not redis:
                 continue
             world_state = await redis.hgetall("world:state")
-            world_time_raw = str(world_state.get("world_time", "")) if world_state else ""
-            if not world_time_raw:
-                continue
-            try:
-                world_now = _parse_world_time(world_time_raw)
-            except ValueError:
-                logger.warning("daily_plan_invalid_world_time", raw=world_time_raw)
-                continue
+            world_now = _world_time_from_state(world_state) if world_state else None
             if world_now is None:
                 continue
 
@@ -648,6 +634,8 @@ async def _merge_profile(prompts: Any, llm: Any, *, profile: str, entries: list[
         if text.startswith("```"):
             text = "\n".join(ln for ln in text.split("\n") if not ln.startswith("```")).strip()
         start, end = text.find("{"), text.rfind("}") + 1
+        if start == -1 or end <= start:
+            return None
         parsed = json.loads(text[start:end])
         content = parsed.get("content")
         return content.strip() if isinstance(content, str) and content.strip() else None
@@ -657,14 +645,19 @@ async def _merge_profile(prompts: Any, llm: Any, *, profile: str, entries: list[
 
 
 async def expire_daily_plans(session_factory: Any | None = None, world_now: datetime | None = None) -> int:
-    """将已过世界日期的 active daily 计划置为 expired（无 world_now 时回落真实时间 TTL）。"""
+    """将已过世界日期的 active daily 计划置为 expired（兼顾无 plan_date 的 LLM 自建当日计划防永久滞留）。"""
     factory = session_factory or db.session
+    cutoff = datetime.now(UTC) - timedelta(hours=settings.daily_plan_ttl_hours)
     async with factory() as session:
         stmt = update(Plan).where(Plan.type == "daily", Plan.status == "active")
         if world_now is not None:
-            stmt = stmt.where(Plan.plan_date.is_not(None), Plan.plan_date < world_now.date())
+            stmt = stmt.where(
+                or_(
+                    and_(Plan.plan_date.is_not(None), Plan.plan_date < world_now.date()),
+                    and_(Plan.plan_date.is_(None), Plan.created_at < cutoff),
+                )
+            )
         else:
-            cutoff = datetime.now(UTC) - timedelta(hours=settings.daily_plan_ttl_hours)
             stmt = stmt.where(Plan.created_at < cutoff)
         stmt = stmt.values(status="expired", updated_at=func.now())
         result = cast("CursorResult[Any]", await session.execute(stmt))
@@ -675,19 +668,49 @@ async def expire_daily_plans(session_factory: Any | None = None, world_now: date
 
 
 async def expire_short_term_plans(world_now: datetime) -> int:
-    """按世界时间逐角色执行短期计划超期处理（可补救顺延，不可补救或超上限置 expired）。"""
+    """按世界时间逐角色执行短期计划超期处理；对超期未兑现的用户对话约定写入温和遗憾记忆形成双向情感闭环。"""
     from src.core.character.plan_applier import PlanChangeApplier
+    from src.db.models import MemoryEpisode
+    from src.memory.admission import TrustLevel
 
     async with db.session() as session:
         chars = await CharacterRepository(session).get_active_characters()
+    redis = runtime.get_redis()
     total = 0
     for char in chars:
+        expired_plans: list[Plan] = []
         try:
             async with db.session() as session:
                 plan_repo = PlanRepository(session)
-                handled = await PlanChangeApplier.remedy_short_term_plans(plan_repo, char.id, world_now)
-                await session.commit()
+                handled = await PlanChangeApplier.remedy_short_term_plans(
+                    plan_repo, char.id, world_now, expired_out=expired_plans
+                )
+                # 双向承诺闭环：约定超期爽约时沉淀轻量遗憾记忆（零额外 LLM 调用），供下次聊天自然温柔致歉
+                for exp_plan in expired_plans:
+                    if not getattr(exp_plan, "source_user_id", None):
+                        continue
+                    session.add(
+                        MemoryEpisode(
+                            character_id=char.id,
+                            content=(
+                                f"原本答应远方朋友要「{exp_plan.title}」，"
+                                "结果没来得及按时完成，心里有点愧疚，下次聊天要记得好好道个歉。"
+                            ),
+                            importance=6,
+                            action_id="missed_commitment",
+                            source_type="action",
+                            trust_level=TrustLevel.AGENT_OBSERVED.value,
+                            materialized=False,
+                        )
+                    )
                 total += handled
+            if redis is not None and expired_plans:
+                for exp_plan in expired_plans:
+                    if getattr(exp_plan, "source_user_id", None):
+                        try:
+                            await redis.delete(f"plan:commitment_user:{exp_plan.id}")
+                        except Exception:
+                            pass
         except Exception as e:
             logger.warning(
                 "short_term_remedy_failed",

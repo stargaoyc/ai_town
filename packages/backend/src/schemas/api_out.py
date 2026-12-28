@@ -89,6 +89,7 @@ class MessageOut(BaseModel):
     created_at: str
     share_type: str | None = None
     memory_cues: list[str] | None = None
+    incognito: bool = False
 
 
 class MessagesListOut(BaseModel):
@@ -124,6 +125,7 @@ class SendMessageDataOut(BaseModel):
     cost: float | None = None
     error: str | None = None
     memory_cues: list[str] | None = None
+    incognito: bool = False
 
 
 class SendMessageOut(BaseModel):
@@ -534,6 +536,15 @@ class PersonMemoryEntryCorrectedOut(BaseModel):
     success: bool
     superseded_entry_id: str
     entry: PersonMemoryEntryOut
+
+
+class PersonMemoryResetOut(BaseModel):
+    success: bool
+    character_id: str
+    user_id: str
+    entries_invalidated: int = 0
+    profiles_cleared: int = 0
+    summaries_cleared: int = 0
 
 
 class KeepsakeOut(BaseModel):

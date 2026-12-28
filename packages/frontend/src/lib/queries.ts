@@ -107,11 +107,13 @@ export function useSendMessage() {
       characterId,
       userId,
       content,
+      incognito = false,
     }: {
       characterId: string;
       userId: string;
       content: string;
-    }) => api.sendMessage(characterId, userId, content),
+      incognito?: boolean;
+    }) => api.sendMessage(characterId, userId, content, incognito),
     onSuccess: (_data, vars) => {
       qc.invalidateQueries({ queryKey: queryKeys.messages(vars.characterId) });
       qc.invalidateQueries({ queryKey: queryKeys.conversations });
@@ -289,6 +291,22 @@ export function useCorrectPersonMemoryEntry() {
       content: string;
       userId?: string;
     }) => api.correctPersonMemoryEntry(characterId, entryId, content, userId),
+    onSuccess: (_data, vars) => {
+      qc.invalidateQueries({
+        queryKey: queryKeys.personMemoryEntries(vars.characterId, vars.userId),
+      });
+      if (vars.userId) {
+        qc.invalidateQueries({ queryKey: queryKeys.personMemory(vars.characterId, vars.userId) });
+      }
+    },
+  });
+}
+
+export function useResetPersonMemory() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ characterId, userId }: { characterId: string; userId?: string }) =>
+      api.resetPersonMemory(characterId, userId),
     onSuccess: (_data, vars) => {
       qc.invalidateQueries({
         queryKey: queryKeys.personMemoryEntries(vars.characterId, vars.userId),

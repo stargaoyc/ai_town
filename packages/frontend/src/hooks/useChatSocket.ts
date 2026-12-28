@@ -197,10 +197,17 @@ export function useChatSocket(
     };
   }, [characterId, token, userId]);
 
-  const send = (content: string): boolean => {
+  const send = (content: string, sendOptions?: { incognito?: boolean }): boolean => {
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    ws.send(JSON.stringify({ type: "message", content }));
+    const payload: { type: "message"; content: string; incognito?: boolean } = {
+      type: "message",
+      content,
+    };
+    if (sendOptions?.incognito) {
+      payload.incognito = true;
+    }
+    ws.send(JSON.stringify(payload));
     return true;
   };
 

@@ -19,7 +19,7 @@ export interface paths {
         put?: never;
         /**
          * Create Notification
-         * @description 创建一条用户通知。
+         * @description 创建一条用户通知（含类型白名单、长度钳制与限流，防止大载荷撑爆 Redis noeviction 内存）。
          */
         post: operations["create_notification_api_v1_notifications_post"];
         /**
@@ -325,7 +325,11 @@ export interface paths {
         get: operations["get_person_memory_api_v1_characters__character_id__person_memory_get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Reset Person Memory
+         * @description 「重新认识」一键清空三层记忆：软失效全部私人条目 + 清空长期印象主档 + 清除会话摘要（保留聊天记录本身）。
+         */
+        delete: operations["reset_person_memory_api_v1_characters__character_id__person_memory_delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1535,16 +1539,7 @@ export interface paths {
         put?: never;
         /**
          * Import Character Card
-         * @description 导入角色卡 YAML 文件
-         *
-         *     通过 JSON body 提供 yaml 字段（值为 YAML 字符串）。
-         *     同名角色将更新档案与初始状态，保留历史数据（记忆/行为/关系）。
-         *
-         *     Args:
-         *         payload: JSON body，包含 yaml 字段
-         *
-         *     Returns:
-         *         创建或更新的角色信息
+         * @description 导入角色卡 YAML 文件（同名角色默认仅热更静态档案，传 reset_state=True 重置状态）。
          */
         post: operations["import_character_card_api_v1_admin_characters_import_post"];
         delete?: never;
@@ -1564,13 +1559,7 @@ export interface paths {
         put?: never;
         /**
          * Import Characters Batch
-         * @description 批量导入角色卡（多角色 YAML，用 --- 分隔）
-         *
-         *     Args:
-         *         payload: JSON body，包含 yaml 字段（多角色 YAML 文本）
-         *
-         *     Returns:
-         *         导入结果统计
+         * @description 批量导入角色卡（多角色 YAML，用 --- 分隔；单条包裹 SAVEPOINT 互不影响）。
          */
         post: operations["import_characters_batch_api_v1_admin_characters_import_batch_post"];
         delete?: never;
@@ -1591,22 +1580,7 @@ export interface paths {
         post?: never;
         /**
          * Delete Character
-         * @description 删除角色及其所有相关数据（管理接口，仅 admin）
-         *
-         *     删除范围（依赖 PG ON DELETE CASCADE 自动级联）：
-         *     - characters / character_states / character_state_history
-         *     - action_records / memory_episodes / reflections / reflection_sources
-         *     - plans / person_memories / conversations→messages / relations / character_diaries
-         *     - Redis 状态键 char:{id}:state
-         *
-         *     Args:
-         *         character_id: 角色 ID
-         *
-         *     Returns:
-         *         删除结果
-         *
-         *     Raises:
-         *         404: 角色不存在
+         * @description 删除角色及其所有相关数据（仅 admin，依赖 PG ON DELETE CASCADE 自动级联并清理 Redis 缓存）。
          */
         delete: operations["delete_character_api_v1_admin_characters__character_id__delete"];
         options?: never;
@@ -2013,6 +1987,11 @@ export interface components {
              * @default
              */
             content: string;
+            /**
+             * Incognito
+             * @default false
+             */
+            incognito: boolean;
         };
         /** Body_send_message_stream_api_v1_messages_send_stream_post */
         Body_send_message_stream_api_v1_messages_send_stream_post: {
@@ -2030,6 +2009,11 @@ export interface components {
              * @default
              */
             content: string;
+            /**
+             * Incognito
+             * @default false
+             */
+            incognito: boolean;
         };
         /** CharacterCommitmentOut */
         CharacterCommitmentOut: {
@@ -2501,6 +2485,11 @@ export interface components {
             share_type?: string | null;
             /** Memory Cues */
             memory_cues?: string[] | null;
+            /**
+             * Incognito
+             * @default false
+             */
+            incognito: boolean;
         };
         /** MessageStatsOut */
         MessageStatsOut: {
@@ -2728,6 +2717,30 @@ export interface components {
             created_at?: string | null;
             /** Updated At */
             updated_at?: string | null;
+        };
+        /** PersonMemoryResetOut */
+        PersonMemoryResetOut: {
+            /** Success */
+            success: boolean;
+            /** Character Id */
+            character_id: string;
+            /** User Id */
+            user_id: string;
+            /**
+             * Entries Invalidated
+             * @default 0
+             */
+            entries_invalidated: number;
+            /**
+             * Profiles Cleared
+             * @default 0
+             */
+            profiles_cleared: number;
+            /**
+             * Summaries Cleared
+             * @default 0
+             */
+            summaries_cleared: number;
         };
         /** PlanOut */
         PlanOut: {
@@ -2966,6 +2979,11 @@ export interface components {
             error?: string | null;
             /** Memory Cues */
             memory_cues?: string[] | null;
+            /**
+             * Incognito
+             * @default false
+             */
+            incognito: boolean;
         };
         /** SendMessageOut */
         SendMessageOut: {
@@ -3879,6 +3897,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PersonMemoryGetOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reset_person_memory_api_v1_characters__character_id__person_memory_delete: {
+        parameters: {
+            query?: {
+                /** @description 用户标识（缺省为当前登录用户） */
+                user_id?: string | null;
+            };
+            header?: never;
+            path: {
+                character_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonMemoryResetOut"];
                 };
             };
             /** @description Validation Error */

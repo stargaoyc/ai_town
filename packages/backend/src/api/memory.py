@@ -38,6 +38,7 @@ from src.schemas.api_out import (
     PersonMemoryEntryCorrectedOut,
     PersonMemoryEntryForgottenOut,
     PersonMemoryGetOut,
+    PersonMemoryResetOut,
 )
 
 logger = get_logger(__name__)
@@ -200,22 +201,10 @@ async def forget_person_memory_entry(
 
     service = _get_person_memory_service()
     stale_text: str | None = None
-    try:
-        from src.db.models import PersonMemoryEntry
-
-        async with db.session() as lookup_sess:
-            stale_text = await lookup_sess.scalar(
-                select(PersonMemoryEntry.content).where(
-                    PersonMemoryEntry.id == eid,
-                    PersonMemoryEntry.character_id == cid,
-                    PersonMemoryEntry.user_id == target_user_id,
-                    PersonMemoryEntry.invalidated_at.is_(None),
-                )
-            )
-    except Exception:
-        stale_text = None
-
-    forgotten = await service.invalidate_entry(cid, target_user_id, eid)
+    if hasattr(service, "invalidate_entry_returning_content"):
+        forgotten, stale_text = await service.invalidate_entry_returning_content(cid, target_user_id, eid)
+    else:
+        forgotten = await service.invalidate_entry(cid, target_user_id, eid)
     if not forgotten:
         raise HTTPException(status_code=404, detail="Memory entry not found or already forgotten")
     # 衍生状态连带清理：按被遗忘事实精准剥离长期印象主档与会话摘要中的旧句，保留其他无关记忆
@@ -225,6 +214,34 @@ async def forget_person_memory_entry(
     except Exception as exc:
         logger.debug("person_memory_forget_derived_cleanup_skipped", error=str(exc))
     return {"success": True, "entry_id": str(eid)}
+
+
+@router.delete(
+    "/characters/{character_id}/person-memory",
+    response_model=PersonMemoryResetOut,
+)
+async def reset_person_memory(
+    character_id: str,
+    user: PrincipalWithRole,
+    user_id: Annotated[str | None, Query(description="用户标识（缺省为当前登录用户）")] = None,
+) -> dict[str, Any]:
+    """「重新认识」一键清空三层记忆：软失效全部私人条目 + 清空长期印象主档 + 清除会话摘要（保留聊天记录本身）。"""
+    target_user_id = (user_id or user["user_id"]).strip()
+    assert_owner_or_privileged(user, target_user_id)
+
+    try:
+        cid = UUID(character_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid UUID format") from None
+
+    service = _get_person_memory_service()
+    stats = await service.reset_all_memory(cid, target_user_id)
+    return {
+        "success": True,
+        "character_id": str(cid),
+        "user_id": target_user_id,
+        **stats,
+    }
 
 
 @router.post(
@@ -426,6 +443,9 @@ async def export_character_keepsake(
         for conv in own_convs:
             rows = await msg_repo.list_by_conversation(conv.id, limit=message_limit, order_desc=True)
             for m in rows:
+                extra = getattr(m, "extra_data", None)
+                if isinstance(extra, dict) and extra.get("incognito"):
+                    continue
                 collected_msgs.append(
                     {
                         "id": str(m.id),

@@ -70,7 +70,7 @@ export const api = {
   getMemories: (characterId: string, limit = 20) =>
     request<{ data: Memory[] }>(`/memories/${characterId}?limit=${limit}`),
 
-  sendMessage: (characterId: string, userId: string, content: string) =>
+  sendMessage: (characterId: string, userId: string, content: string, incognito = false) =>
     request<{
       data: {
         conversation_id: string | null;
@@ -80,6 +80,7 @@ export const api = {
         cost: number | null;
         error: string | null;
         memory_cues?: string[] | null;
+        incognito?: boolean;
       };
     }>("/messages/send", {
       method: "POST",
@@ -87,6 +88,7 @@ export const api = {
         character_id: characterId,
         user_id: userId,
         content,
+        incognito,
       }),
     }),
   getHistory: (characterId: string, limit = 20) =>
@@ -266,6 +268,17 @@ export const api = {
       `/characters/${characterId}/person-memory/entries/${entryId}${qs}`,
       { method: "DELETE" },
     );
+  },
+  resetPersonMemory: (characterId: string, userId?: string) => {
+    const qs = userId ? `?user_id=${encodeURIComponent(userId)}` : "";
+    return request<{
+      success: boolean;
+      character_id: string;
+      user_id: string;
+      entries_invalidated: number;
+      profiles_cleared: number;
+      summaries_cleared: number;
+    }>(`/characters/${characterId}/person-memory${qs}`, { method: "DELETE" });
   },
   confirmPersonMemoryEntry: (characterId: string, entryId: string, userId?: string) => {
     const qs = userId ? `?user_id=${encodeURIComponent(userId)}` : "";

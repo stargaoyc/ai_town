@@ -38,7 +38,7 @@ def _snap_frames(frames: int) -> int:
     return max(25, snapped)
 
 
-async def _finalize_video(character_id: str, prompt: str, frames: int) -> None:
+async def _finalize_video(character_id: UUID, prompt: str, frames: int) -> None:
     """后台轮询视频任务并把产物写入角色记忆（后台半场）
 
     在进程后台注册表中运行，不占用任何 Tick 槽位；完成后以
@@ -50,6 +50,8 @@ async def _finalize_video(character_id: str, prompt: str, frames: int) -> None:
     if llm is None:
         return
 
+    cid_str = str(character_id)
+
     async def _run() -> None:
         try:
             # 异步视频生成耗时 1~10 分钟，使用独立的 media_video_timeout_seconds 防止被短时工具超时误杀
@@ -59,15 +61,15 @@ async def _finalize_video(character_id: str, prompt: str, frames: int) -> None:
             )
         except Exception as exc:
             MEDIA_GENERATION_TOTAL.labels(tool="generate_video", outcome="failed").inc()
-            logger.warning("generate_video_bg_failed", error=str(exc), character_id=character_id)
+            logger.warning("generate_video_bg_failed", error=str(exc), character_id=cid_str)
             return
         if not url.startswith("http"):
             MEDIA_GENERATION_TOTAL.labels(tool="generate_video", outcome="failed").inc()
-            logger.warning("generate_video_bg_invalid_url", character_id=character_id)
+            logger.warning("generate_video_bg_invalid_url", character_id=cid_str)
             return
 
         MEDIA_GENERATION_TOTAL.labels(tool="generate_video", outcome="success").inc()
-        logger.info("generate_video_bg_ok", character_id=character_id, frames=frames)
+        logger.info("generate_video_bg_ok", character_id=cid_str, frames=frames)
 
         from src.db.session import db
         from src.memory.episode_service import EpisodeService
@@ -76,13 +78,13 @@ async def _finalize_video(character_id: str, prompt: str, frames: int) -> None:
             from src.db.repositories import CharacterRepository, MemoryRepository
 
             # 后台回调可能晚于角色删除，写记忆前确认角色仍在
-            if await CharacterRepository(session).get_by_id(UUID(character_id)) is None:
-                logger.info("generate_video_bg_character_gone", character_id=character_id)
+            if await CharacterRepository(session).get_by_id(character_id) is None:
+                logger.info("generate_video_bg_character_gone", character_id=cid_str)
                 return
 
             service = EpisodeService(llm, MemoryRepository(session))
             await service.create_episode(
-                character_id=UUID(character_id),
+                character_id=character_id,
                 content=f"[视频作品] 我生成了一段短视频：{prompt[:80]}……成片已就绪：{url}",
                 action_id="media.generate_video",
                 importance=6,
@@ -91,7 +93,7 @@ async def _finalize_video(character_id: str, prompt: str, frames: int) -> None:
                 skip_llm_scoring=True,
             )
 
-    spawn_background(_run(), name=f"media.generate_video:{character_id}")
+    spawn_background(_run(), name=f"media.generate_video:{cid_str}")
 
 
 async def generate_video_clip(prompt: str, frames: int = 25, character_id: str = "") -> dict[str, Any]:
@@ -114,16 +116,20 @@ async def generate_video_clip(prompt: str, frames: int = 25, character_id: str =
     if llm is None:
         return {"success": False, "error": "LLM 未初始化，无法生成视频"}
 
+    try:
+        parsed_cid = UUID(str(character_id).strip())
+    except (ValueError, TypeError):
+        return {"success": False, "error": "缺少有效的 character_id，无法归属异步视频产物"}
+
     snapped = _snap_frames(frames)
-    if character_id:
-        await _finalize_video(character_id, prompt, snapped)
+    await _finalize_video(parsed_cid, prompt, snapped)
 
     MEDIA_GENERATION_TOTAL.labels(tool="generate_video", outcome="submitted").inc()
-    logger.info("generate_video_submitted", frames=snapped, character_id=character_id)
+    logger.info("generate_video_submitted", frames=snapped, character_id=str(parsed_cid))
     return {
         "success": True,
         "pending": True,
-        "message": f"视频生成任务已提交（约 {frames} 帧），完成后我会把成片分享出来",
+        "message": f"视频生成任务已提交（约 {snapped} 帧），完成后我会把成片分享出来",
         "prompt": prompt,
         "frames": snapped,
     }

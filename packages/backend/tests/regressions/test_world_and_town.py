@@ -3399,3 +3399,277 @@ class TestTownEndpointsRegressions:
         sched = ScheduleSystem()
         assert sched.get_schedule_from_traits({"schedule": ["night_owl"]}) == "normal"
         assert sched.get_schedule_from_traits({"schedule": "early_bird"}) == "early_bird"
+
+    async def test_memory_reset_incognito_turn_media_character_id_guard_and_openapi_sync(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from datetime import UTC
+        from pathlib import Path
+
+        import src.memory.person_memory_service as pm_mod
+        import src.tools.media as media_mod
+        from src.memory.person_memory_service import PersonMemoryService
+        from src.messaging.service import MessageService
+        from src.messaging.websocket import _parse_incoming_payload
+
+        # 1. media.generate_video_clip 缺少或非法 character_id 时拒绝静默假成功，且文案使用 snapped 帧数
+        monkeypatch.setattr(media_mod, "get_llm", lambda: object())
+        bad_vid = await media_mod.generate_video_clip("海边日落", frames=30, character_id="")
+        assert bad_vid["success"] is False
+        bad_vid2 = await media_mod.generate_video_clip("海边日落", frames=30, character_id="not-a-uuid")
+        assert bad_vid2["success"] is False
+
+        finalized_args: list[tuple[UUID, str, int]] = []
+
+        async def _fake_finalize(cid: UUID, prompt: str, frames: int) -> None:
+            finalized_args.append((cid, prompt, frames))
+
+        monkeypatch.setattr(media_mod, "_finalize_video", _fake_finalize)
+        ok_vid = await media_mod.generate_video_clip("海边日落", frames=30, character_id=str(CHAR_ID))
+        assert ok_vid["success"] is True and ok_vid["frames"] == 33 and "33 帧" in ok_vid["message"]
+        assert finalized_args == [(CHAR_ID, "海边日落", 33)]
+
+        # 2. PersonMemoryService.reset_all_memory 取消未刷新的防抖缓冲并三层清理（条目/主档/会话摘要）
+        pm_mod._debounce_buffers[(CHAR_ID, "resident")] = [("刚说过的旧话", "好的", None)]
+        conv_stub = SimpleNamespace(
+            context={"summary": "用户爱喝美式", "compressed_at": "2026-12-27T00:00:00Z", "keep_flag": True}
+        )
+        committed = False
+
+        class _ResetSession:
+            def __init__(self) -> None:
+                self._step = 0
+
+            async def execute(self, stmt: Any) -> Any:
+                del stmt
+                self._step += 1
+                if self._step == 1:
+                    return SimpleNamespace(scalars=lambda: [UUID(int=1), UUID(int=2)])
+                if self._step == 2:
+                    return SimpleNamespace(scalars=lambda: [UUID(int=3)])
+                return SimpleNamespace(scalars=lambda: [conv_stub])
+
+            async def commit(self) -> None:
+                nonlocal committed
+                committed = True
+
+        @asynccontextmanager
+        async def _reset_factory() -> Any:
+            yield _ResetSession()
+
+        pm_svc = PersonMemoryService(session_factory=_reset_factory)
+        reset_stats = await pm_svc.reset_all_memory(CHAR_ID, "resident")
+        assert (CHAR_ID, "resident") not in pm_mod._debounce_buffers
+        assert committed is True
+        assert reset_stats == {"entries_invalidated": 2, "profiles_cleared": 1, "summaries_cleared": 1}
+        assert conv_stub.context == {"keep_flag": True}
+
+        # 3. invalidate_entry_returning_content 单次 UPDATE RETURNING 返回被遗忘正文
+        class _InvSession:
+            async def execute(self, stmt: Any) -> Any:
+                del stmt
+                return SimpleNamespace(scalar_one_or_none=lambda: "用户喜欢冰美式")
+
+            async def commit(self) -> None:
+                return None
+
+        @asynccontextmanager
+        async def _inv_factory() -> Any:
+            yield _InvSession()
+
+        ok_inv, stale_txt = await PersonMemoryService(session_factory=_inv_factory).invalidate_entry_returning_content(
+            CHAR_ID, "resident", UUID(int=9)
+        )
+        assert ok_inv is True and stale_txt == "用户喜欢冰美式"
+
+        # 4. WebSocket 入站解析支持 incognito，且 MessageService 无痕轮次跳过 PersonMemory 抽取并标记 extra_data
+        assert _parse_incoming_payload('{"type":"message","content":"悄悄话","incognito":true}') == ("悄悄话", True)
+        assert _parse_incoming_payload('{"type":"message","content":"普通消息"}') == ("普通消息", False)
+
+        added_msgs: list[dict[str, Any]] = []
+        pm_spawned: list[Any] = []
+        conv_id = UUID("01964000-0000-7000-8000-000000000998")
+
+        class _IncogSession:
+            async def commit(self) -> None:
+                return None
+
+        svc = MessageService(
+            session=cast(Any, _IncogSession()),
+            llm=cast(Any, object()),
+            prompts=cast(Any, object()),
+            redis=None,
+        )
+        svc.conversation_repo = cast(
+            Any,
+            SimpleNamespace(
+                get_or_create=lambda **_kw: async_val(SimpleNamespace(id=conv_id, user_id="resident", context=None)),
+                touch_last_message=lambda _cid: async_val(None),
+            ),
+        )
+
+        async def _rec_add(**kw: Any) -> Any:
+            added_msgs.append(kw)
+            return SimpleNamespace(id=UUID(int=len(added_msgs)), **kw)
+
+        svc.message_repo = cast(
+            Any,
+            SimpleNamespace(
+                add=_rec_add,
+                list_recent=lambda **_kw: async_val([]),
+                list_by_conversation=lambda **_kw: async_val([]),
+            ),
+        )
+        char_stub = SimpleNamespace(id=CHAR_ID, name="林汐", traits={}, backstory="")
+        state_stub = SimpleNamespace(location="cafe", stamina=80, mood="calm", mood_valence=0.1, mood_arousal=0.3)
+        svc.character_repo = cast(
+            Any, SimpleNamespace(get_character_with_state=lambda _cid: async_val((char_stub, state_stub)))
+        )
+        monkeypatch.setattr(svc, "_build_context", lambda **_kw: async_val({}))
+        monkeypatch.setattr(svc, "_generate_reply", lambda **_kw: async_val(("我会替你保密的。", 12, 0.0, None)))
+        monkeypatch.setattr(
+            "src.memory.person_memory_service.schedule_debounced_person_memory_update",
+            lambda **kw: pm_spawned.append(kw),
+        )
+        incog_res = await svc.handle_user_message(CHAR_ID, "resident", "web", "这是一句临时私密倾诉", incognito=True)
+        assert incog_res["incognito"] is True
+        assert pm_spawned == []
+        assert added_msgs[0]["extra_data"] == {"incognito": True}
+        assert added_msgs[1]["extra_data"] == {"incognito": True}
+
+        # 5. _maybe_compress_context 遇到全无痕消息时不触发 LLM 摘要，仅推进 compressed_at 水位线
+        updated_ctx: list[dict[str, Any]] = []
+        llm_called = False
+
+        class _NoCompressLLM:
+            async def chat(self, *_a: Any, **_kw: Any) -> str:
+                nonlocal llm_called
+                llm_called = True
+                return "should not happen"
+
+        async def _update_ctx(conversation_id: UUID, context: dict[str, Any]) -> None:
+            del conversation_id
+            updated_ctx.append(context)
+
+        svc.llm = cast(Any, _NoCompressLLM())
+        svc.conversation_repo = cast(
+            Any,
+            SimpleNamespace(
+                touch_last_message=lambda _cid: async_val(None),
+                update_context=_update_ctx,
+            ),
+        )
+        t0 = datetime(2026, 12, 27, 10, 0, tzinfo=UTC)
+        incog_batch = [
+            SimpleNamespace(sender="user", content=f"secret-{i}", created_at=t0, extra_data={"incognito": True})
+            for i in range(52)
+        ]
+        svc.message_repo = cast(Any, SimpleNamespace(list_by_conversation=lambda **_kw: async_val(incog_batch)))
+        await svc._maybe_compress_context(
+            cast(Any, SimpleNamespace(id=conv_id, context={})),
+            cast(Any, char_stub),
+        )
+        assert llm_called is False
+        assert len(updated_ctx) == 1 and "summary" not in updated_ctx[0] and "compressed_at" in updated_ctx[0]
+
+        # 6. openapi.json 与 FastAPI app.openapi() 契约严格一致（防 CI OpenAPI 守卫漂移）
+        from src.main import app
+
+        spec_path = Path(__file__).resolve().parents[2] / "openapi.json"
+        committed_spec = json.loads(spec_path.read_text(encoding="utf-8"))
+        live_spec = app.openapi()
+        if committed_spec != live_spec:
+            diff_paths = [
+                p
+                for p in sorted(set(committed_spec.get("paths", {})) | set(live_spec.get("paths", {})))
+                if committed_spec.get("paths", {}).get(p) != live_spec.get("paths", {}).get(p)
+            ]
+            diff_schemas = [
+                s
+                for s in sorted(
+                    set(committed_spec.get("components", {}).get("schemas", {}))
+                    | set(live_spec.get("components", {}).get("schemas", {}))
+                )
+                if committed_spec.get("components", {}).get("schemas", {}).get(s)
+                != live_spec.get("components", {}).get("schemas", {}).get(s)
+            ]
+            pytest.fail(f"openapi.json drifted: paths={diff_paths}, schemas={diff_schemas}")
+
+        # 7. 双向承诺闭环：短期对话约定超期爽约时写入遗憾记忆（action_id="missed_commitment"）并清理 Redis 绑定键
+        import src.scheduler.loops as loops_mod
+        from src.core.character.plan_applier import PlanChangeApplier
+        from src.db.models import MemoryEpisode
+
+        expired_plan = SimpleNamespace(
+            id=UUID("01964000-0000-7000-8000-000000000777"),
+            title="去咖啡店尝新款抹茶蛋糕",
+            deadline=datetime(2026, 12, 26, 20, 0, tzinfo=WORLD_TIMEZONE),
+            extend_count=0,
+            source_user_id="resident",
+        )
+        added_objs: list[Any] = []
+        deleted_redis_keys: list[str] = []
+
+        class _RemedySession:
+            def add(self, obj: Any) -> None:
+                added_objs.append(obj)
+
+        @asynccontextmanager
+        async def _remedy_factory() -> Any:
+            yield _RemedySession()
+
+        class _RemedyCharRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def get_active_characters(self) -> list[Any]:
+                return [SimpleNamespace(id=CHAR_ID, name="林汐")]
+
+        class _RemedyPlanRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def get_active_short_term(self, _cid: UUID) -> list[Any]:
+                return [expired_plan]
+
+            async def mark_expired(self, _pid: UUID) -> None:
+                return None
+
+        class _RemedyRedis:
+            async def delete(self, key: str) -> int:
+                deleted_redis_keys.append(key)
+                return 1
+
+        monkeypatch.setattr(loops_mod.db, "session", _remedy_factory)
+        monkeypatch.setattr(loops_mod, "CharacterRepository", _RemedyCharRepo)
+        monkeypatch.setattr(loops_mod, "PlanRepository", _RemedyPlanRepo)
+        monkeypatch.setattr(loops_mod.runtime, "get_redis", lambda: _RemedyRedis())
+        handled = await loops_mod.expire_short_term_plans(datetime(2026, 12, 28, 10, 0, tzinfo=WORLD_TIMEZONE))
+        assert handled == 1
+        assert len(added_objs) == 1 and isinstance(added_objs[0], MemoryEpisode)
+        assert added_objs[0].action_id == "missed_commitment"
+        assert "咖啡店尝新款抹茶蛋糕" in added_objs[0].content
+        assert deleted_redis_keys == [f"plan:commitment_user:{expired_plan.id}"]
+
+        # 8. remedy_short_term_plans 顺延任务型计划时归一化 naive world_now 时区
+        extended_deadlines: list[datetime] = []
+
+        class _TaskPlanRepo:
+            async def get_active_short_term(self, _cid: UUID) -> list[Any]:
+                return [
+                    SimpleNamespace(
+                        id=UUID(int=888),
+                        title="整理书架上的漫画",
+                        deadline=datetime(2026, 12, 27, 10, 0, tzinfo=WORLD_TIMEZONE),
+                        extend_count=0,
+                        source_user_id=None,
+                    )
+                ]
+
+            async def extend_deadline(self, _pid: UUID, new_dl: datetime) -> None:
+                extended_deadlines.append(new_dl)
+
+        ext_cnt = await PlanChangeApplier.remedy_short_term_plans(
+            cast(Any, _TaskPlanRepo()), CHAR_ID, datetime(2026, 12, 28, 10, 0)
+        )
+        assert ext_cnt == 1 and len(extended_deadlines) == 1 and extended_deadlines[0].tzinfo is not None

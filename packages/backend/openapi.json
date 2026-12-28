@@ -64,7 +64,7 @@
           "notifications"
         ],
         "summary": "Create Notification",
-        "description": "创建一条用户通知。",
+        "description": "创建一条用户通知（含类型白名单、长度钳制与限流，防止大载荷撑爆 Redis noeviction 内存）。",
         "operationId": "create_notification_api_v1_notifications_post",
         "requestBody": {
           "required": true,
@@ -716,6 +716,65 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PersonMemoryGetOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "memory-extension"
+        ],
+        "summary": "Reset Person Memory",
+        "description": "「重新认识」一键清空三层记忆：软失效全部私人条目 + 清空长期印象主档 + 清除会话摘要（保留聊天记录本身）。",
+        "operationId": "reset_person_memory_api_v1_characters__character_id__person_memory_delete",
+        "parameters": [
+          {
+            "name": "character_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Character Id"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "用户标识（缺省为当前登录用户）",
+              "title": "User Id"
+            },
+            "description": "用户标识（缺省为当前登录用户）"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonMemoryResetOut"
                 }
               }
             }
@@ -3326,7 +3385,7 @@
           "admin"
         ],
         "summary": "Import Character Card",
-        "description": "导入角色卡 YAML 文件\n\n通过 JSON body 提供 yaml 字段（值为 YAML 字符串）。\n同名角色将更新档案与初始状态，保留历史数据（记忆/行为/关系）。\n\nArgs:\n    payload: JSON body，包含 yaml 字段\n\nReturns:\n    创建或更新的角色信息",
+        "description": "导入角色卡 YAML 文件（同名角色默认仅热更静态档案，传 reset_state=True 重置状态）。",
         "operationId": "import_character_card_api_v1_admin_characters_import_post",
         "requestBody": {
           "content": {
@@ -3372,7 +3431,7 @@
           "admin"
         ],
         "summary": "Import Characters Batch",
-        "description": "批量导入角色卡（多角色 YAML，用 --- 分隔）\n\nArgs:\n    payload: JSON body，包含 yaml 字段（多角色 YAML 文本）\n\nReturns:\n    导入结果统计",
+        "description": "批量导入角色卡（多角色 YAML，用 --- 分隔；单条包裹 SAVEPOINT 互不影响）。",
         "operationId": "import_characters_batch_api_v1_admin_characters_import_batch_post",
         "requestBody": {
           "content": {
@@ -3416,7 +3475,7 @@
           "admin"
         ],
         "summary": "Delete Character",
-        "description": "删除角色及其所有相关数据（管理接口，仅 admin）\n\n删除范围（依赖 PG ON DELETE CASCADE 自动级联）：\n- characters / character_states / character_state_history\n- action_records / memory_episodes / reflections / reflection_sources\n- plans / person_memories / conversations→messages / relations / character_diaries\n- Redis 状态键 char:{id}:state\n\nArgs:\n    character_id: 角色 ID\n\nReturns:\n    删除结果\n\nRaises:\n    404: 角色不存在",
+        "description": "删除角色及其所有相关数据（仅 admin，依赖 PG ON DELETE CASCADE 自动级联并清理 Redis 缓存）。",
         "operationId": "delete_character_api_v1_admin_characters__character_id__delete",
         "parameters": [
           {
@@ -4347,6 +4406,11 @@
             "type": "string",
             "title": "Content",
             "default": ""
+          },
+          "incognito": {
+            "type": "boolean",
+            "title": "Incognito",
+            "default": false
           }
         },
         "type": "object",
@@ -4375,6 +4439,11 @@
             "type": "string",
             "title": "Content",
             "default": ""
+          },
+          "incognito": {
+            "type": "boolean",
+            "title": "Incognito",
+            "default": false
           }
         },
         "type": "object",
@@ -5736,6 +5805,11 @@
               }
             ],
             "title": "Memory Cues"
+          },
+          "incognito": {
+            "type": "boolean",
+            "title": "Incognito",
+            "default": false
           }
         },
         "type": "object",
@@ -6447,6 +6521,44 @@
           "content"
         ],
         "title": "PersonMemoryRecordOut"
+      },
+      "PersonMemoryResetOut": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "character_id": {
+            "type": "string",
+            "title": "Character Id"
+          },
+          "user_id": {
+            "type": "string",
+            "title": "User Id"
+          },
+          "entries_invalidated": {
+            "type": "integer",
+            "title": "Entries Invalidated",
+            "default": 0
+          },
+          "profiles_cleared": {
+            "type": "integer",
+            "title": "Profiles Cleared",
+            "default": 0
+          },
+          "summaries_cleared": {
+            "type": "integer",
+            "title": "Summaries Cleared",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "character_id",
+          "user_id"
+        ],
+        "title": "PersonMemoryResetOut"
       },
       "PlanOut": {
         "properties": {
@@ -7206,6 +7318,11 @@
               }
             ],
             "title": "Memory Cues"
+          },
+          "incognito": {
+            "type": "boolean",
+            "title": "Incognito",
+            "default": false
           }
         },
         "type": "object",

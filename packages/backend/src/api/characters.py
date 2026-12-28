@@ -734,6 +734,7 @@ async def get_character_messages(
                     if isinstance(extra, dict) and isinstance(extra.get("memory_cues"), list)
                     else None
                 ),
+                "incognito": bool(isinstance(extra, dict) and extra.get("incognito")),
             }
             for m in all_messages
         ],

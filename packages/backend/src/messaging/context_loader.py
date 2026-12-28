@@ -512,7 +512,20 @@ class ChatContextMixin:
             f"{'用户' if m.sender == 'user' else character.name}: {m.content}"
             for m in reversed(to_compress)
             if m.sender in ("user", "character")
+            and not (isinstance((extra := getattr(m, "extra_data", None)), dict) and extra.get("incognito"))
         ]
+        if not lines:
+            # 待压缩段全为无痕或系统消息：仅推进水位线跳过，不把无痕内容写入长期摘要
+            compressed_times = [m.created_at for m in to_compress if getattr(m, "created_at", None) is not None]
+            if compressed_times:
+                existing_context["compressed_at"] = max(compressed_times).isoformat()
+                await self.conversation_repo.update_context(
+                    conversation_id=conversation.id,
+                    context=existing_context,
+                )
+            else:
+                await self.conversation_repo.touch_last_message(conversation.id)
+            return
         if prior_summary:
             lines.insert(0, f"[已有历史摘要] {prior_summary}")
         history_text = "\n".join(lines)

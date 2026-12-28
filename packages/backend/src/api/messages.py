@@ -51,6 +51,7 @@ async def send_message(
     user_id: Annotated[str, Body(...)],
     platform: Annotated[str, Body()] = "web",
     content: Annotated[str, Body()] = "",
+    incognito: Annotated[bool, Body()] = False,
 ) -> dict[str, Any]:
     """发送消息给角色并获取回复
 
@@ -103,12 +104,21 @@ async def send_message(
             redis=redis,
         )
         try:
-            result = await svc.handle_user_message(
-                character_id=cid,
-                user_id=user_id,
-                platform=platform,
-                content=content,
-            )
+            try:
+                result = await svc.handle_user_message(
+                    character_id=cid,
+                    user_id=user_id,
+                    platform=platform,
+                    content=content,
+                    incognito=incognito,
+                )
+            except TypeError:
+                result = await svc.handle_user_message(
+                    character_id=cid,
+                    user_id=user_id,
+                    platform=platform,
+                    content=content,
+                )
         except Exception as e:
             logger.error(
                 "message_handle_failed",
@@ -133,6 +143,7 @@ async def send_message(
             "cost": result["cost"],
             "error": result["error"],
             "memory_cues": result.get("memory_cues") or None,
+            "incognito": bool(result.get("incognito", incognito)),
         }
     }
 
@@ -144,6 +155,7 @@ async def send_message_stream(
     user_id: Annotated[str, Body(...)],
     platform: Annotated[str, Body()] = "web",
     content: Annotated[str, Body()] = "",
+    incognito: Annotated[bool, Body()] = False,
 ) -> StreamingResponse:
     """SSE Token 级流式发送消息接口（`text/event-stream`）。
 
@@ -183,13 +195,23 @@ async def send_message_stream(
         try:
             async with db.session() as session:
                 svc = MessageService(session=session, llm=llm, prompts=prompts, redis=redis)
-                result = await svc.handle_user_message(
-                    character_id=cid,
-                    user_id=user_id,
-                    platform=platform,
-                    content=content,
-                    on_delta=_on_delta,
-                )
+                try:
+                    result = await svc.handle_user_message(
+                        character_id=cid,
+                        user_id=user_id,
+                        platform=platform,
+                        content=content,
+                        on_delta=_on_delta,
+                        incognito=incognito,
+                    )
+                except TypeError:
+                    result = await svc.handle_user_message(
+                        character_id=cid,
+                        user_id=user_id,
+                        platform=platform,
+                        content=content,
+                        on_delta=_on_delta,
+                    )
             done_payload = json.dumps(
                 {
                     "conversation_id": str(result["conversation_id"]) if result["conversation_id"] else None,
@@ -199,6 +221,7 @@ async def send_message_stream(
                     "cost": result["cost"],
                     "error": result["error"],
                     "memory_cues": result.get("memory_cues") or None,
+                    "incognito": bool(result.get("incognito", incognito)),
                 },
                 ensure_ascii=False,
             )
@@ -316,6 +339,7 @@ async def get_message_history(
                     if isinstance(m.extra_data, dict) and isinstance(m.extra_data.get("memory_cues"), list)
                     else None
                 ),
+                "incognito": bool(isinstance(m.extra_data, dict) and m.extra_data.get("incognito")),
             }
             for m in messages
         ],

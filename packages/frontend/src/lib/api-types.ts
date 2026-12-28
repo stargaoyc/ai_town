@@ -43,6 +43,7 @@ export interface Memory {
 
 export type Message = components["schemas"]["MessageOut"] & {
   memory_cues?: string[] | null;
+  incognito?: boolean;
 };
 
 export type Conversation = components["schemas"]["ConversationOut"];
