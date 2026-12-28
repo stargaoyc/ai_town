@@ -102,7 +102,7 @@ async def _physical_dim(session: Any, table: str, column: str) -> int | None:
     result = await session.execute(
         text(
             "SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a "
-            "WHERE a.attrelid = CAST(:table AS regclass) AND a.attname = :column"
+            "WHERE a.attrelid = CAST(:table AS regclass) AND a.attname = :column AND NOT a.attisdropped"
         ),
         {"table": table, "column": column},
     )

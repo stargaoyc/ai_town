@@ -122,7 +122,7 @@ def rank_scenes_by_gravity(
         for p in (plans or ())[:6]
         if getattr(p, "title", None)
     ]
-    fact_blob = "\n".join(str(line) for line in (fact_texts or ())[:6])
+    fact_lines = [str(line) for line in (fact_texts or ())[:6] if line]
 
     events_by_scene: dict[str, list[tuple[str, Mapping[str, Any]]]] = {}
     for eid, ev in active_events:
@@ -193,9 +193,10 @@ def rank_scenes_by_gravity(
             raw_score += 2.8
             reasons.append("契合当前计划")
 
-        if fact_blob and (scene.name in fact_blob or sid in fact_blob):
-            # 信念事实提到停业/装修/打烊时反向避坑，否则正向吸引
-            if any(neg in fact_blob for neg in ("停业", "装修", "关闭")):
+        matched_fact_lines = [line for line in fact_lines if scene.name in line or sid in line]
+        if matched_fact_lines:
+            # 按单条事实逐行判定，避免“书店装修”的负向事实跨行污染“咖啡店有新品”的引力评分
+            if any(any(neg in line for neg in ("停业", "装修", "关闭")) for line in matched_fact_lines):
                 raw_score *= 0.4
                 reasons.append("听说近期可能停业")
             else:

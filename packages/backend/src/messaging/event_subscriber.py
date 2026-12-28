@@ -96,7 +96,7 @@ class DomainEventSubscriber:
         self._pubsub: Any = None
         self._stream_group_ready = False
         self._seen_event_ids: OrderedDict[str, None] = OrderedDict()
-        self._stream_fail_counts: dict[str, int] = {}
+        self._stream_fail_counts: OrderedDict[str, int] = OrderedDict()
 
     @property
     def channels(self) -> tuple[str, ...]:
@@ -159,6 +159,9 @@ class DomainEventSubscriber:
                 except Exception as exc:
                     attempts = self._stream_fail_counts.get(msg_id_str, 0) + 1
                     self._stream_fail_counts[msg_id_str] = attempts
+                    self._stream_fail_counts.move_to_end(msg_id_str)
+                    while len(self._stream_fail_counts) > _EVENT_DEDUP_MAX:
+                        self._stream_fail_counts.popitem(last=False)
                     logger.warning(
                         "domain_event_stream_entry_failed",
                         msg_id=msg_id_str,
@@ -347,23 +350,29 @@ class DomainEventSubscriber:
         if event_id and self._mark_seen(event_id):
             return False
 
-        if channel == CHANNEL_CONFIG_UPDATED:
-            if payload.get("scope") == "tools":
-                from src.tools.registry import invalidate_enabled_cache
+        try:
+            if channel == CHANNEL_CONFIG_UPDATED:
+                if payload.get("scope") == "tools":
+                    from src.tools.registry import invalidate_enabled_cache
 
-                invalidate_enabled_cache()
-                logger.info("tool_enabled_cache_invalidated_from_event", origin=payload.get("origin"))
+                    invalidate_enabled_cache()
+                    logger.info("tool_enabled_cache_invalidated_from_event", origin=payload.get("origin"))
+                    return True
+                await load_runtime_config(self.redis)
+                logger.info("runtime_config_synced_from_event", origin=payload.get("origin"))
                 return True
-            await load_runtime_config(self.redis)
-            logger.info("runtime_config_synced_from_event", origin=payload.get("origin"))
-            return True
 
-        if channel == CHANNEL_SHARE_CREATED and self.handle_shares:
-            await self._deliver_remote_share(payload)
-            return True
+            if channel == CHANNEL_SHARE_CREATED and self.handle_shares:
+                await self._deliver_remote_share(payload)
+                return True
 
-        if channel == CHANNEL_ADMIN_COMMAND and self.handle_admin_commands:
-            return await self._handle_admin_command(payload)
+            if channel == CHANNEL_ADMIN_COMMAND and self.handle_admin_commands:
+                return await self._handle_admin_command(payload)
+        except Exception:
+            # 消费抛错时回滚本地去重记录，确保 Stream XAUTOCLAIM 重试不会被误判为重复消息而静默吞掉
+            if event_id:
+                self._seen_event_ids.pop(event_id, None)
+            raise
 
         return False
 

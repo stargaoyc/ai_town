@@ -120,16 +120,38 @@ class EventQueue:
         """
         await self.ensure_group()
         processed = 0
-        for start_id in ("0", ">"):
-            for _batch in range(max_batches):
-                page = cast(ReadPage, await self.redis.xreadgroup(GROUP, CONSUMER, {STREAM: start_id}, count=50))
-                if not page or not page[0][1]:
-                    break
-                for entry_id, fields in page[0][1]:
-                    if processed >= max_entries:
-                        return processed
-                    await self._handle_entry(entry_id, fields, handler)
-                    processed += 1
+        # 阶段一：用游标分页遍历当前 PEL（待确认崩溃残留），每条消息单轮仅重放一次，
+        # 防止瞬时故障在同一 recover_drain() 内连续撞 5 次被误判毒丸直接送入 DLQ
+        pending_cursor = "0"
+        seen_pending_ids: set[str] = set()
+        for _batch in range(max_batches):
+            page = cast(ReadPage, await self.redis.xreadgroup(GROUP, CONSUMER, {STREAM: pending_cursor}, count=50))
+            if not page or not page[0][1]:
+                break
+            batch_entries = page[0][1]
+            unseen = [(eid, fields) for eid, fields in batch_entries if eid not in seen_pending_ids]
+            if not unseen:
+                break
+            for entry_id, fields in unseen:
+                if processed >= max_entries:
+                    return processed
+                seen_pending_ids.add(entry_id)
+                await self._handle_entry(entry_id, fields, handler)
+                processed += 1
+            pending_cursor = batch_entries[-1][0]
+            if len(batch_entries) < 50:
+                break
+
+        # 阶段二：消费尚未投递的新条目（">"）
+        for _batch in range(max_batches):
+            page = cast(ReadPage, await self.redis.xreadgroup(GROUP, CONSUMER, {STREAM: ">"}, count=50))
+            if not page or not page[0][1]:
+                break
+            for entry_id, fields in page[0][1]:
+                if processed >= max_entries:
+                    return processed
+                await self._handle_entry(entry_id, fields, handler)
+                processed += 1
         return processed
 
     async def _handle_entry(

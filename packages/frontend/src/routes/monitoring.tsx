@@ -22,7 +22,7 @@ import {
 import { EmergencePanel, ObservabilityHubNav } from "@/components/monitoring/EmergencePanel";
 import { LogViewerCard } from "@/components/monitoring/LogViewerCard";
 import { MonitoringCharts } from "@/components/monitoring/MonitoringCharts";
-import { useDetailedMetrics, useLogs } from "@/lib/queries";
+import { useCharacters, useDetailedMetrics, useLogs } from "@/lib/queries";
 
 export const Route = createFileRoute("/monitoring")({
   component: MonitoringPage,
@@ -55,6 +55,15 @@ function MonitoringPage() {
     error: metricsError,
   } = useDetailedMetrics();
   const { data: logsData, isLoading: logsLoading, error: logsError } = useLogs(logLines, logLevel);
+  const { data: charactersData } = useCharacters();
+
+  const characterNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of charactersData?.data ?? []) {
+      map.set(c.id, c.name);
+    }
+    return map;
+  }, [charactersData?.data]);
 
   const metrics = metricsData?.data;
   const logs = logsData?.data ?? [];
@@ -81,17 +90,17 @@ function MonitoringPage() {
     }));
   }, [metrics]);
 
-  // 角色 Tick Top 5
+  // 角色 Tick Top 5（优先展示居民姓名，未命中回退 UUID 前 8 位）
   const charTickData = useMemo(() => {
     if (!metrics?.characters?.by_character) return [];
     return Object.entries(metrics.characters.by_character)
       .map(([charId, count]) => ({
-        name: charId.slice(0, 8),
+        name: characterNameMap.get(charId) ?? charId.slice(0, 8),
         ticks: count,
       }))
       .sort((a, b) => b.ticks - a.ticks)
       .slice(0, 5);
-  }, [metrics]);
+  }, [metrics, characterNameMap]);
 
   // HTTP 请求 Top 5
   const httpReqData = useMemo(() => {

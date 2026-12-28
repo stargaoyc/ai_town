@@ -147,7 +147,12 @@ class ChatContextMixin:
                 mood_prompt_value = f"{live_mood}（{describe_emotion(live_valence, live_arousal)}）"
 
         if raw_world_state:
-            world_state_map = {str(k): v.decode() if isinstance(v, bytes) else v for k, v in raw_world_state.items()}
+            world_state_map = {
+                (k.decode("utf-8") if isinstance(k, bytes | bytearray) else str(k)): (
+                    v.decode("utf-8") if isinstance(v, bytes | bytearray) else v
+                )
+                for k, v in raw_world_state.items()
+            }
             world_time_raw = str(world_state_map.get("world_time", ""))
             try:
                 parsed = json.loads(world_time_raw)
@@ -377,21 +382,31 @@ class ChatContextMixin:
                     )
 
                 try:
-                    raw_tick_str = str(world.get("tick_id", "0")).strip().strip('"')
-                    current_tick = int(raw_tick_str) if raw_tick_str else 0
+                    raw_tick_str = str(world.get("tick_id", "0") or "0").strip().strip('"')
+                    try:
+                        current_tick = int(raw_tick_str) if raw_tick_str else 0
+                    except ValueError:
+                        current_tick = 0
                     world_lines: list[str] = []
                     if current_tick > 0:
                         notable = await WorldEventRepository(session).get_recent_notable(current_tick)
                         if notable:
                             world_lines.extend(f"- {e.event_type}: {str(e.payload)[:120]}" for e in notable)
-                    # 接入双时态语义事实与 Pre-Storage EDU 预分解三元组，让高重要度预存结构化事实直接赋能用户聊天召回
+                    # 接入双时态语义事实与 Pre-Storage EDU 预分解三元组（SAVEPOINT 隔离防 SQL 异常污染后续 plans 查询）
                     try:
                         from src.memory.fact_ledger_service import CharacterFactService
 
-                        fact_lines = await CharacterFactService(session).build_graph_context(
-                            character_id,
-                            limit=4,
-                        )
+                        if hasattr(session, "begin_nested"):
+                            async with session.begin_nested():
+                                fact_lines = await CharacterFactService(session).build_graph_context(
+                                    character_id,
+                                    limit=4,
+                                )
+                        else:
+                            fact_lines = await CharacterFactService(session).build_graph_context(
+                                character_id,
+                                limit=4,
+                            )
                         if fact_lines:
                             world_lines.extend(fact_lines)
                     except Exception:
@@ -440,7 +455,12 @@ class ChatContextMixin:
             raw = await self.redis.hgetall("world:state")
             if not raw:
                 return {}
-            return {str(k): v.decode() if isinstance(v, bytes) else v for k, v in raw.items()}
+            return {
+                (k.decode("utf-8") if isinstance(k, bytes | bytearray) else str(k)): (
+                    v.decode("utf-8") if isinstance(v, bytes | bytearray) else v
+                )
+                for k, v in raw.items()
+            }
         except Exception as e:
             logger.warning("chat_world_state_read_failed_continue", error=str(e))
             return {}

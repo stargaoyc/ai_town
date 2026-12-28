@@ -69,6 +69,7 @@ class DB:
 
     @asynccontextmanager
     async def session(self) -> AsyncIterator[AsyncSession]:
+        callbacks: list[PostCommitCallback] = []
         async with self.session_factory() as s:
             try:
                 yield s
@@ -77,12 +78,13 @@ class DB:
                 s.info.pop(_POST_COMMIT_KEY, None)
                 await s.rollback()
                 raise
-            callbacks: list[PostCommitCallback] = s.info.pop(_POST_COMMIT_KEY, None) or []
-            for cb in callbacks:
-                try:
-                    await cb()
-                except Exception as exc:
-                    logger.warning("post_commit_callback_failed", error=str(exc))
+            callbacks = s.info.pop(_POST_COMMIT_KEY, None) or []
+        # 在数据库会话与连接彻底归还连接池后再执行提交后回调（如 Redis 缓存刷新）
+        for cb in callbacks:
+            try:
+                await cb()
+            except Exception as exc:
+                logger.warning("post_commit_callback_failed", error=str(exc))
 
 
 db = DB()

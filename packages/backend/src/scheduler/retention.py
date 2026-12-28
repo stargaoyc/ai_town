@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Delete, delete, false, or_, select, true, tuple_
+from sqlalchemy import ColumnElement, Delete, delete, false, or_, select, tuple_
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from structlog import get_logger
@@ -338,34 +338,48 @@ async def run_memory_retention_cycle(
 
             planned_archives, deletable_small_ids = await _prepare_archive_batches(llm, candidate_snapshots, name_by_id)
 
-    async with factory() as session:
-        repo = MemoryRepository(session)
-        for character_id, month, digest, last_ts, source_ids in planned_archives:
-            archive = MemoryEpisode(
-                character_id=character_id,
-                content=f"[归档] {month}：{digest}",
-                importance=3,
-                timestamp=last_ts,
-                event_time=last_ts,
-                source_type="archive",
-                materialized=False,
-            )
-            await repo.add(archive)
-            await repo.delete_by_ids(source_ids, character_id=character_id)
-            archived_groups += 1
+    low_tier, mid_tier = MemoryRepository.retention_tier_conditions(low_cutoff, mid_cutoff)
+    deleted_low = 0
+    deleted_mid = 0
+    if compression_active:
+        async with factory() as session:
+            repo = MemoryRepository(session)
+            for character_id, month, digest, last_ts, source_ids in planned_archives:
+                archive = MemoryEpisode(
+                    character_id=character_id,
+                    content=f"[归档] {month}：{digest}",
+                    importance=3,
+                    timestamp=last_ts,
+                    event_time=last_ts,
+                    source_type="archive",
+                    materialized=False,
+                )
+                await repo.add(archive)
+                await repo.delete_by_ids(source_ids, character_id=character_id)
+                archived_groups += 1
 
-        scope: Any = (
-            (MemoryEpisode.id.in_(deletable_small_ids) if deletable_small_ids else false())
-            if compression_active
-            else true()
+            scope: Any = MemoryEpisode.id.in_(deletable_small_ids) if deletable_small_ids else false()
+            low_stmt = delete(MemoryEpisode).where(scope, low_tier).returning(MemoryEpisode.id)
+            low_deleted = list((await session.execute(low_stmt)).scalars())
+
+            mid_stmt = delete(MemoryEpisode).where(scope, mid_tier).returning(MemoryEpisode.id)
+            mid_deleted = list((await session.execute(mid_stmt)).scalars())
+            deleted_low = len(low_deleted)
+            deleted_mid = len(mid_deleted)
+    else:
+        # 未开启月度压缩归档时走分批短事务主键删除，避免单条无上限 DELETE 锁死全部分区
+        batch_size = _settings.retention_delete_batch_size
+        deleted_low = await _delete_batches_short_txn(
+            factory,
+            lambda: _pk_batched_delete(MemoryEpisode, low_tier, batch_size=batch_size),
+            batch_size,
         )
-        low_tier, mid_tier = MemoryRepository.retention_tier_conditions(low_cutoff, mid_cutoff)
-        low_stmt = delete(MemoryEpisode).where(scope, low_tier).returning(MemoryEpisode.id)
-        low_deleted = list((await session.execute(low_stmt)).scalars())
-
-        mid_stmt = delete(MemoryEpisode).where(scope, mid_tier).returning(MemoryEpisode.id)
-        mid_deleted = list((await session.execute(mid_stmt)).scalars())
-        deleted_rows = len(low_deleted) + len(mid_deleted)
+        deleted_mid = await _delete_batches_short_txn(
+            factory,
+            lambda: _pk_batched_delete(MemoryEpisode, mid_tier, batch_size=batch_size),
+            batch_size,
+        )
+    deleted_rows = deleted_low + deleted_mid
 
     from src.observability.metrics import MEMORY_RETENTION_TOTAL
 
@@ -374,8 +388,8 @@ async def run_memory_retention_cycle(
     logger.info(
         "memory_retention_completed",
         archived_groups=archived_groups,
-        deleted_low=len(low_deleted),
-        deleted_mid=len(mid_deleted),
+        deleted_low=deleted_low,
+        deleted_mid=deleted_mid,
     )
     return (archived_groups, deleted_rows)
 

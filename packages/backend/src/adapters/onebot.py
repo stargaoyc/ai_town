@@ -52,6 +52,7 @@ if TYPE_CHECKING:
     from src.llm import LLMClient, PromptTemplates
 
 from src.adapters.onebot_dispatch import OneBotDispatchMixin
+from src.adapters.onebot_group import OneBotGroupMixin
 from src.adapters.onebot_outbound import OneBotOutboundMixin
 from src.adapters.onebot_protocol import (
     _CQ_AT_PATTERN,
@@ -243,7 +244,7 @@ def _get_llm_globals() -> tuple[LLMClient | None, PromptTemplates | None, Redis 
     return get_llm(), get_prompts(), get_redis()
 
 
-class OneBotAdapter(OneBotDispatchMixin, OneBotOutboundMixin):
+class OneBotAdapter(OneBotDispatchMixin, OneBotOutboundMixin, OneBotGroupMixin):
     """OneBot v11/v12 反向 WebSocket 适配器
 
     OneBot 实现（NapCat / Lagrange 等）作为客户端主动连接本服务端，
@@ -622,34 +623,6 @@ class OneBotAdapter(OneBotDispatchMixin, OneBotOutboundMixin):
             return
         await redis_client.delete(_reply_dedup_key(self_id, character_id, message_id))
 
-    async def _check_inbound_rate_limit(self, chat_kind: str, chat_id: str | int | None) -> bool:
-        """每会话入站固定窗口限流，返回 False 表示超限应静默丢弃
-
-        复用 security.RateLimiter 的 INCR+EXPIRE 原子实现；Redis 不可用时与
-        回复去重层同理放行（无 Redis 不改变消息语义，只失去保护层）。
-        """
-        limit = _get_rate_limit_per_minute()
-        if limit <= 0 or chat_id is None:
-            return True
-
-        from src.runtime import get_redis
-        from src.security.rate_limiter import RateLimiter
-
-        redis_client = get_redis()
-        if redis_client is None:
-            return True
-        limiter = RateLimiter(redis_client, key_prefix=f"onebot:rl:{chat_kind}")
-        allowed = await limiter.check(str(chat_id), max_requests=limit, window_seconds=_RATE_LIMIT_WINDOW_SECONDS)
-        if not allowed:
-            logger.warning(
-                "onebot_rate_limited",
-                chat_kind=chat_kind,
-                chat_id=str(chat_id),
-                limit=limit,
-                window_seconds=_RATE_LIMIT_WINDOW_SECONDS,
-            )
-        return allowed
-
     async def _handle_meta_event(self, event: dict[str, Any], onebot_ws: WebSocket) -> None:
         """处理 OneBot 元事件（心跳 / 生命周期），记录连接心跳时间与账号归属。"""
         detail_type = event.get("detail_type") or event.get("meta_event_type")
@@ -673,109 +646,6 @@ class OneBotAdapter(OneBotDispatchMixin, OneBotOutboundMixin):
             )
         else:
             logger.debug("onebot_meta_event", detail_type=detail_type)
-
-    @staticmethod
-    def _group_context_key(group_id: str) -> str:
-        return f"onebot:group:{group_id}:recent"
-
-    async def _record_group_message(self, redis: Any, group_id: str, sender: str, text: str) -> None:
-        """群消息写入共享上下文环（单次 pipeline 合并 LPUSH+LTRIM+EXPIRE，3 RTT -> 1 RTT）。"""
-        entry = json.dumps({"sender": sender[:50], "text": text[:200]}, ensure_ascii=False)
-        key = self._group_context_key(group_id)
-        if hasattr(redis, "pipeline"):
-            pipe = redis.pipeline(transaction=False)
-            pipe.lpush(key, entry)
-            pipe.ltrim(key, 0, _GROUP_CONTEXT_MAX_MESSAGES - 1)
-            pipe.expire(key, _GROUP_CONTEXT_TTL_SECONDS)
-            await pipe.execute()
-            return
-        await redis.lpush(key, entry)
-        await redis.ltrim(key, 0, _GROUP_CONTEXT_MAX_MESSAGES - 1)
-        await redis.expire(key, _GROUP_CONTEXT_TTL_SECONDS)
-
-    async def _read_group_context(self, redis: Any, group_id: str) -> list[dict[str, str]]:
-        """读取群共享上下文环（旧→新顺序）；坏行跳过
-
-        写入用 LPUSH（列表头=最新），LRANGE 天然最新在前，必须反转才满足
-        docstring 契约——LLM 按时间序理解群聊，倒序上下文会让角色误读因果。
-        """
-        raw_items = await redis.lrange(self._group_context_key(group_id), 0, _GROUP_CONTEXT_MAX_MESSAGES - 1)
-        out: list[dict[str, str]] = []
-        for item in reversed(raw_items):
-            try:
-                text = item.decode("utf-8") if isinstance(item, bytes | bytearray) else str(item)
-                parsed = json.loads(text)
-                if isinstance(parsed, dict):
-                    out.append({"sender": str(parsed.get("sender", "")), "text": str(parsed.get("text", ""))})
-            except Exception:
-                continue
-        return out
-
-    async def _should_reply_in_group(
-        self,
-        message: str,
-        sender_user_id: str | int | None,
-        onebot_ws: WebSocket,
-        group_id: str | int | None = None,
-    ) -> tuple[bool, str]:
-        """群聊智能回复决策 - 调用 MessageService.should_reply_in_group
-
-        流程：
-        1. 获取 LLM 全局实例
-        2. 解析角色 ID 和角色名（判定与回复必须解析到同一角色）
-        3. 调用 MessageService.should_reply_in_group 判断是否回复
-
-        Args:
-            message: 群聊消息纯文本
-            sender_user_id: 发送者 QQ 号
-            onebot_ws: OneBot WebSocket 连接
-            group_id: 群 ID（群-角色映射的键；缺省时仅默认角色兜底）
-
-        Returns:
-            (should_reply, reason)
-        """
-        llm_client, prompts_obj, redis_client = _get_llm_globals()
-        if llm_client is None or prompts_obj is None:
-            return False, "llm_not_ready"
-
-        # 解析角色 ID（群聊场景）：必须带 group_id，否则群-角色映射失效导致判定与回复角色不一致
-        character_id = _resolve_character_id(is_group=True, group_id=group_id)
-        if character_id is None:
-            return False, "character_not_configured"
-
-        # 合并为单会话读取角色名并执行群聊回复决策（消除原两段连续 db.session() 借还开销）
-        try:
-            async with db.session() as session:
-                from src.db.repositories import CharacterRepository
-
-                char_repo = CharacterRepository(session)
-                character = await char_repo.get_by_id(character_id)
-                character_name = character.name if character is not None else ""
-                if not character_name:
-                    return False, "character_name_empty"
-
-                assert llm_client is not None and prompts_obj is not None
-                svc = MessageService(
-                    session=session,
-                    llm=llm_client,
-                    prompts=prompts_obj,
-                    redis=redis_client,
-                )
-                internal_user_id = f"qq_{sender_user_id}" if sender_user_id is not None else "qq_unknown"
-                return await svc.should_reply_in_group(
-                    character_id=character_id,
-                    character_name=character_name,
-                    message=message,
-                    sender_user_id=internal_user_id,
-                )
-        except Exception as e:
-            logger.error(
-                "group_reply_decision_failed",
-                character_id=str(character_id),
-                error=str(e),
-                exc_info=True,
-            )
-            return False, f"decision_error:{type(e).__name__}"
 
 
 def _get_at_only() -> bool:

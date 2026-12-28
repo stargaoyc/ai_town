@@ -221,6 +221,17 @@ class ReactMixin:
                 new_inventory=current_inventory,
             )
 
+        story_event_id = tool_result.get("story_event_id")
+        bought_qty = tool_result.get("quantity")
+        if (
+            isinstance(story_event_id, str)
+            and story_event_id
+            and isinstance(bought_qty, int)
+            and not isinstance(bought_qty, bool)
+            and bought_qty > 0
+        ):
+            context.setdefault("pending_story_stock_consumptions", []).append((story_event_id, bought_qty))
+
         mood_delta = tool_result.get("mood_delta")
         if mood_delta and isinstance(mood_delta, str):
             state["mood"] = mood_delta

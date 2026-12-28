@@ -303,3 +303,38 @@ async def try_consume_story_stock(redis: Any | None, event_id: str, quantity: in
         await redis.set(key, str(left))
         return True, left
     return False, 0
+
+
+# 原子补偿归还限量库存（仅当键仍存在时回加，防过期事件复活）
+_LUA_RESTORE_STORY_STOCK = """
+local cur = tonumber(redis.call('GET', KEYS[1]))
+if not cur then
+  return -2
+end
+local qty = tonumber(ARGV[1])
+return redis.call('INCRBY', KEYS[1], qty)
+"""
+
+
+async def restore_story_stock(redis: Any | None, event_id: str, quantity: int = 1) -> int | None:
+    """补偿回退已扣减的限量微事件库存（仅当主 PG 事务回滚或失锁中止时调用）。"""
+    if quantity <= 0 or redis is None or not event_id:
+        return None
+    key = story_stock_key(event_id)
+    if hasattr(redis, "eval"):
+        try:
+            res = await redis.eval(_LUA_RESTORE_STORY_STOCK, 1, key, int(quantity))
+            val = int(res)
+            return val if val >= 0 else None
+        except Exception as exc:
+            logger.debug("story_stock_restore_lua_failed", event_id=event_id, error=str(exc))
+            return None
+    if hasattr(redis, "get") and hasattr(redis, "set"):
+        raw = await redis.get(key)
+        if raw is None:
+            return None
+        cur = max(0, int(raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)))
+        restored = cur + int(quantity)
+        await redis.set(key, str(restored))
+        return restored
+    return None

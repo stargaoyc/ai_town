@@ -113,12 +113,14 @@ class ActionExecutionMixin:
 
         lost = lock_lost if lock_lost is not None else asyncio.Event()
         if lost.is_set():
+            await self._compensate_pending_story_stock(context)
             logger.warning("character_tick_aborted_lock_lost", character_id=str(character_id))
             return
 
         start_perf = time.perf_counter()
         action_def = self.registry.get(decision.action)
         if not action_def:
+            await self._compensate_pending_story_stock(context)
             logger.error("action_not_found", action=decision.action)
             tick_mod.ACTION_EXECUTION_TOTAL.labels(action_id=decision.action, status="failed").inc()
             return
@@ -295,6 +297,7 @@ class ActionExecutionMixin:
         }
 
         if lost.is_set():
+            await self._compensate_pending_story_stock(context)
             logger.warning("character_tick_aborted_lock_lost", character_id=str(character_id))
             return
 
@@ -429,6 +432,9 @@ class ActionExecutionMixin:
 
                 await self._apply_pending_artifacts(session, character_id, context)
 
+            # 主 PG 事务已提交，清除待补偿的限量库存记录（后续失败不再回滚已入账的购买）
+            context.pop("pending_story_stock_consumptions", None)
+
             if lost.is_set():
                 logger.warning("character_tick_aborted_lock_lost", character_id=str(character_id))
                 return
@@ -504,8 +510,26 @@ class ActionExecutionMixin:
             )
             logger.info("action_executed", character_id=str(character_id), action=decision.action, duration=duration)
         except Exception:
+            await self._compensate_pending_story_stock(context)
             tick_mod.ACTION_EXECUTION_TOTAL.labels(action_id=decision.action, status="failed").inc()
             raise
+
+    async def _compensate_pending_story_stock(self, context: dict[str, Any]) -> int:
+        """PG 主事务回滚或失锁中止时，归还 ReAct 期已预扣的限量微事件库存。"""
+        pending = context.pop("pending_story_stock_consumptions", None) or []
+        if not pending or self.redis is None:
+            return 0
+        from src.core.world.story_director import restore_story_stock
+
+        restored = 0
+        for event_id, qty in pending:
+            try:
+                if await restore_story_stock(self.redis, str(event_id), int(qty)) is not None:
+                    restored += 1
+                    logger.info("story_stock_compensated_on_abort", event_id=str(event_id), quantity=int(qty))
+            except Exception as exc:
+                logger.warning("story_stock_compensation_failed", event_id=str(event_id), error=str(exc))
+        return restored
 
     @staticmethod
     async def _write_redis_state_with_repair(

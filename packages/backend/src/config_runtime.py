@@ -246,7 +246,8 @@ async def update_runtime_config(
         await clear_wakeup_schedule(redis)
     await _broadcast_config_updated(redis, list(updates.keys()))
 
-    result = {k: v for k, v in merged.items() if k in updates}
+    validated = new_config.model_dump()
+    result = {k: validated[k] for k in validated if k in updates}
     logger.info("runtime_config_updated", keys=list(result.keys()))
     return result
 

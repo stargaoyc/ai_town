@@ -175,17 +175,30 @@ class CircuitBreaker:
         self.capability = capability
         self.key = f"{_CB_KEY_PREFIX}:{capability}"
 
+    @staticmethod
+    def _decode_str(raw: object, default: str = "") -> str:
+        if raw is None:
+            return default
+        return raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)
+
     async def snapshot(self) -> tuple[CircuitState, int, float]:
         """读取当前熔断器状态快照（只读）。"""
         raw = await self.redis.hgetall(self.key)
         if not raw:
             return CircuitState.CLOSED, 0, 0.0
+        decoded = {self._decode_str(k): self._decode_str(v) for k, v in raw.items()}
         try:
-            state = CircuitState(str(raw.get("state", "CLOSED")))
+            state = CircuitState(decoded.get("state", "CLOSED"))
         except ValueError:
             state = CircuitState.CLOSED
-        failure_count = int(raw.get("failure_count", 0))
-        last_failure_time = float(raw.get("last_failure_time", 0.0))
+        try:
+            failure_count = int(decoded.get("failure_count", "0") or 0)
+        except (TypeError, ValueError):
+            failure_count = 0
+        try:
+            last_failure_time = float(decoded.get("last_failure_time", "0.0") or 0.0)
+        except (TypeError, ValueError):
+            last_failure_time = 0.0
         return state, failure_count, last_failure_time
 
     def _observe_state(self, state_str: str) -> None:
@@ -207,7 +220,7 @@ class CircuitBreaker:
             str(self.probe_timeout),
         )
         allowed = bool(int(result[0]))
-        state_str = str(result[1])
+        state_str = self._decode_str(result[1], "CLOSED")
         failures = int(result[2])
         transitioned = bool(int(result[3]))
         self._observe_state(state_str)
@@ -223,7 +236,7 @@ class CircuitBreaker:
     async def record_success(self) -> None:
         """原子记录成功调用并在必要时恢复 CLOSED。"""
         result = await self.redis.eval(_LUA_RECORD_SUCCESS, 1, self.key)
-        state_str = str(result[1])
+        state_str = self._decode_str(result[1], "CLOSED")
         recovered = bool(int(result[2]))
         self._observe_state(state_str)
         if recovered:
@@ -239,7 +252,7 @@ class CircuitBreaker:
             str(now),
             str(self.failure_threshold),
         )
-        state_str = str(result[0])
+        state_str = self._decode_str(result[0], "CLOSED")
         new_count = int(result[1])
         opened_now = bool(int(result[2]))
         self._observe_state(state_str)

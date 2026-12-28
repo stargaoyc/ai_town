@@ -592,6 +592,8 @@ async def buy_item(
     }
     if remaining_stock is not None:
         out["remaining_stock"] = remaining_stock
+    if limited_entry is not None:
+        out["story_event_id"] = limited_entry[0]
     return out
 
 

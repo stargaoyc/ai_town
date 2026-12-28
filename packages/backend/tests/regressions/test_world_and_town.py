@@ -2610,3 +2610,254 @@ class TestTownEndpointsRegressions:
         # 6. Plan ORM 元数据包含 0002 部分索引，防止 alembic autogenerate 误报 DROP INDEX
         plan_index_names = {idx.name for idx in cast(Any, Plan.__table__).indexes}
         assert {"idx_plans_char_status", "uq_plans_daily_char_date", "idx_plans_source_user"} <= plan_index_names
+
+    async def test_rehydration_local_tz_runtime_coercion_limited_gift_bytes_visitors_and_world_pack_validator(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from datetime import UTC
+
+        import scripts.validate_world_pack as vwp_mod
+        import src.config_runtime as cfg_rt_mod
+        import src.core.rehydration as reh_mod
+        import src.db.session as db_session_mod
+        from src.messaging.ws_dashboard import _dashboard_snapshot
+        from src.tools.social import give_gift
+
+        # 1. rehydrate_states 将 PG UTC TIMESTAMPTZ 归一化为 WORLD_TIMEZONE (+08:00) 并还原 day_phase/clock_multiplier
+        class _RehRedis:
+            def __init__(self) -> None:
+                self.hashes: dict[str, dict[str, str]] = {}
+
+            async def exists(self, key: str) -> int:
+                return 1 if key in self.hashes else 0
+
+            async def hset(self, key: str, mapping: dict[str, str] | None = None, **_kw: Any) -> int:
+                if mapping:
+                    self.hashes.setdefault(key, {}).update(mapping)
+                return 1
+
+            async def hgetall(self, key: str) -> dict[str, str]:
+                return dict(self.hashes.get(key, {}))
+
+            def pipeline(self, transaction: bool = False) -> Any:
+                del transaction
+                outer = self
+
+                class _Pipe:
+                    def __init__(self) -> None:
+                        self._ops: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+
+                    def hset(self, *a: Any, **kw: Any) -> None:
+                        self._ops.append(("hset", a, kw))
+
+                    def delete(self, *a: Any, **kw: Any) -> None:
+                        self._ops.append(("delete", a, kw))
+
+                    def sadd(self, *a: Any, **kw: Any) -> None:
+                        self._ops.append(("sadd", a, kw))
+
+                    async def execute(self) -> list[Any]:
+                        for op, a, kw in self._ops:
+                            if op == "hset":
+                                if kw.get("mapping"):
+                                    outer.hashes.setdefault(a[0], {}).update(kw["mapping"])
+                                elif len(a) >= 3:
+                                    outer.hashes.setdefault(a[0], {})[str(a[1])] = str(a[2])
+                        return [1] * len(self._ops)
+
+                return _Pipe()
+
+        class _EmptyCharRepo:
+            def __init__(self, s: Any) -> None:
+                del s
+
+            async def get_all_states(self, *, active_only: bool = False) -> list[Any]:
+                del active_only
+                return []
+
+        class _UtcSnapRepo:
+            def __init__(self, s: Any) -> None:
+                del s
+
+            async def get_latest(self) -> Any:
+                # 00:30 UTC == 08:30 Asia/Shanghai (morning, NOT night!)
+                return SimpleNamespace(
+                    tick_id=88,
+                    world_time=datetime(2026, 12, 27, 0, 30, tzinfo=UTC),
+                    weather="sunny",
+                )
+
+        @asynccontextmanager
+        async def _reh_session() -> Any:
+            yield object()
+
+        r_reh = _RehRedis()
+        monkeypatch.setattr(db_session_mod.db, "session", _reh_session)
+        monkeypatch.setattr(reh_mod, "CharacterRepository", _EmptyCharRepo)
+        monkeypatch.setattr(reh_mod, "WorldSnapshotRepository", _UtcSnapRepo)
+        await reh_mod.rehydrate_states(cast(Redis, r_reh))
+        assert r_reh.hashes["world:state"]["day_phase"] == "morning"
+        assert "+08:00" in r_reh.hashes["world:state"]["world_time"]
+        assert "clock_multiplier" in r_reh.hashes["world:state"]
+
+        # 2. update_runtime_config 返回 Pydantic 强转后的类型（"35" -> 35）
+        class _CfgRedis:
+            async def set(self, *_a: Any, **_kw: Any) -> bool:
+                return True
+
+            async def publish(self, *_a: Any, **_kw: Any) -> int:
+                return 1
+
+            async def delete(self, *_a: Any, **_kw: Any) -> int:
+                return 1
+
+        orig_tick_sec = settings.world_tick_seconds
+        try:
+            updated = await cfg_rt_mod.update_runtime_config(
+                cast(Redis, _CfgRedis()),
+                {"world_tick_seconds": "35"},
+            )
+            assert updated["world_tick_seconds"] == 35
+            assert isinstance(updated["world_tick_seconds"], int)
+        finally:
+            settings.world_tick_seconds = orig_tick_sec
+
+        # 3. Story Director 限量商品可直接作为礼物赠送
+        gift_res = await give_gift(
+            character_id=str(CHAR_ID),
+            target_id=str(UUID(int=22)),
+            item_id="matcha_basque",
+            current_relation_strength=55,
+            current_inventory={"matcha_basque": 1},
+        )
+        assert gift_res["success"] is True
+        assert gift_res["item_id"] == "matcha_basque"
+
+        # 4. _dashboard_snapshot 正确解码 bytes 类型的场景人数
+        class _BytesDashRedis:
+            async def hgetall(self, key: str) -> dict[Any, Any]:
+                if key == "world:state":
+                    return {"tick_id": "10", "world_time": "2026-12-27T10:00:00+08:00", "weather": "sunny"}
+                return {b"cafe": b"3", b"park": b"1"}
+
+        monkeypatch.setattr("src.runtime.count_unread_notifications", lambda _r, _u: async_val(0))
+        snap = await _dashboard_snapshot(_BytesDashRedis(), "resident")
+        assert snap["scene_counts"] == {"cafe": 3, "park": 1}
+
+        # 5. World Pack 离线校验 CLI 对默认 configs/ 全量通过
+        report = vwp_mod.validate_world_pack()
+        assert report.ok is True, f"World pack validation errors: {report.errors}"
+        assert report.stats.get("scenes", 0) >= 10
+        assert report.stats.get("actions", 0) >= 10
+        assert report.stats.get("characters", 0) >= 10
+
+    async def test_event_queue_cursor_subscriber_retry_rollback_relation_and_scene_bytes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.messaging.event_queue import DLQ_STREAM, STREAM, EventQueue
+        from src.messaging.event_subscriber import CHANNEL_CONFIG_UPDATED, DomainEventSubscriber
+        from src.modules.relation.graph import RelationGraph
+        from src.modules.town.loader import SceneLoader
+        from src.modules.town.schema import Scene, SceneType
+
+        # 1. EventQueue.recover_drain 对瞬时失败的 PEL 条目单轮仅重放一次，不连撞 5 次误杀进 DLQ
+        class _PendingCursorRedis:
+            def __init__(self) -> None:
+                self.deliveries = 1
+                self.dlq: list[Any] = []
+                self.pel_reads = 0
+
+            async def xgroup_create(self, *_a: Any, **_kw: Any) -> None:
+                return None
+
+            async def xreadgroup(
+                self, group: str, consumer: str, streams: dict[str, str], count: int | None = None
+            ) -> list[tuple[str, list[tuple[str, dict[str, str]]]]]:
+                del group, consumer, count
+                start = streams[STREAM]
+                if start == ">":
+                    return []
+                self.pel_reads += 1
+                if start == "0":
+                    self.deliveries += 1
+                    return [(STREAM, [("1-1", {"event": '{"post_type":"message"}'})])]
+                return []
+
+            async def xpending_range(self, *_a: Any, **_kw: Any) -> list[dict[str, Any]]:
+                return [{"message_id": "1-1", "times_delivered": self.deliveries}]
+
+            async def xadd(self, key: str, fields: dict[str, str], **_kw: Any) -> str:
+                if key == DLQ_STREAM:
+                    self.dlq.append(fields)
+                return "2-1"
+
+            async def xack(self, *_a: Any, **_kw: Any) -> int:
+                return 1
+
+            async def xdel(self, *_a: Any, **_kw: Any) -> int:
+                return 1
+
+        eq_redis = _PendingCursorRedis()
+        calls = 0
+
+        async def _transient_fail(_ev: dict[str, Any]) -> None:
+            nonlocal calls
+            calls += 1
+            raise RuntimeError("transient_timeout")
+
+        processed = await EventQueue(cast(Redis, eq_redis)).recover_drain(_transient_fail, max_batches=10)
+        assert processed == 1 and calls == 1 and eq_redis.dlq == []
+
+        # 2. DomainEventSubscriber.handle_message 抛错时回滚 _seen_event_ids，允许 Stream 重试成功执行
+        sub = DomainEventSubscriber(cast(Redis, object()), handle_shares=False, handle_admin_commands=False)
+        attempts = 0
+
+        async def _flaky_load(_redis: Any) -> None:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise RuntimeError("redis_blip")
+
+        import src.messaging.event_subscriber as ev_sub_mod
+
+        monkeypatch.setattr(ev_sub_mod, "load_runtime_config", _flaky_load)
+        raw_evt = '{"id":"evt-retry-1","payload":{"origin":"other-node","keys":["log_level"]}}'
+        with pytest.raises(RuntimeError, match="redis_blip"):
+            await sub.handle_message(CHANNEL_CONFIG_UPDATED, raw_evt)
+        assert "evt-retry-1" not in sub._seen_event_ids
+        assert await sub.handle_message(CHANNEL_CONFIG_UPDATED, raw_evt) is True
+        assert attempts == 2
+
+        # 3. RelationGraph.get_relation 安全解码 bytes 与引号/异常强度
+        class _RelBytesRedis:
+            async def hgetall(self, key: str) -> dict[Any, Any]:
+                del key
+                return {
+                    b"relationship_type": b'"close_friend"',
+                    b"strength": b'"78"',
+                    b"notes": b"helpful",
+                    b"last_interaction_at": b"",
+                }
+
+        graph = RelationGraph(cast(Any, None), cast(Redis, _RelBytesRedis()))
+        snap = await graph.get_relation(CHAR_ID, UUID(int=99))
+        assert snap is not None
+        assert snap.relationship_type == "close_friend"
+        assert snap.strength == 78
+        assert snap.notes == "helpful"
+
+        # 4. SceneLoader.get_crowdedness 与 get_present_characters 容错 bytes 与引号
+        class _SceneBytesRedis:
+            async def hget(self, key: str, field: str) -> Any:
+                del key, field
+                return b'"5"'
+
+            async def smembers(self, key: str) -> set[Any]:
+                del key
+                return {b"char-1", "char-2"}
+
+        loader = SceneLoader(cast(Redis, _SceneBytesRedis()))
+        loader._scenes["cafe"] = Scene(id="cafe", name="咖啡店", type=SceneType.INDOOR, capacity=10, open_hours=[7, 22])
+        assert await loader.get_crowdedness("cafe") == pytest.approx(0.5)
+        present = await loader.get_present_characters("cafe")
+        assert set(present) == {"char-1", "char-2"}

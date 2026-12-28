@@ -200,7 +200,11 @@ function NotificationsPage() {
               ))}
             </div>
             <AnimeButton
-              onClick={() => markAllRead.mutate()}
+              onClick={() =>
+                markAllRead.mutate(undefined, {
+                  onError: () => toast.error("批量标记已读失败"),
+                })
+              }
               variant="secondary"
               className="!px-3 !py-2 !text-sm"
               disabled={unreadCount === 0 || markAllRead.isPending}

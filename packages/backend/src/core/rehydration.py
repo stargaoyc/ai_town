@@ -10,6 +10,7 @@ from typing import Any
 from redis.asyncio import Redis
 from structlog import get_logger
 
+from src.core.clock import WORLD_TIMEZONE
 from src.core.state_codec import encode_state_mapping
 from src.db.models import CharacterState
 from src.db.repositories import CharacterRepository, WorldSnapshotRepository
@@ -86,18 +87,34 @@ async def rehydrate_states(redis: Redis) -> None:
         snapshot_repo = WorldSnapshotRepository(session)
         snapshot = await snapshot_repo.get_latest()
     if snapshot is not None and not await redis.exists("world:state"):
+        from src.config import settings
         from src.core.world.evolutions.time_evolution import TIME_KEY, compute_day_phase, compute_season
 
-        wt_iso = snapshot.world_time.isoformat() if snapshot.world_time else ""
+        local_wt: datetime | None = None
+        if snapshot.world_time is not None:
+            local_wt = (
+                snapshot.world_time.astimezone(WORLD_TIMEZONE)
+                if snapshot.world_time.tzinfo is not None
+                else snapshot.world_time.replace(tzinfo=WORLD_TIMEZONE)
+            )
+        wt_iso = local_wt.isoformat() if local_wt is not None else ""
+        clock_mode = (settings.world_clock_mode or "accelerated").strip().lower()
+        clock_mult = (
+            round(1.0 / 60.0, 6)
+            if clock_mode == "realtime"
+            else round(settings.world_tick_minutes / max(settings.world_tick_seconds, 1), 6)
+        )
         mapping: dict[str, str] = {
             "tick_id": str(snapshot.tick_id),
             "world_time": wt_iso,
             "weather": snapshot.weather or "sunny",
+            "clock_mode": clock_mode,
+            "clock_multiplier": str(clock_mult),
             "updated_at": datetime.now(UTC).isoformat(),
         }
-        if snapshot.world_time is not None:
-            day_phase = compute_day_phase(snapshot.world_time.hour)
-            season = compute_season(snapshot.world_time.month)
+        if local_wt is not None:
+            day_phase = compute_day_phase(local_wt.hour)
+            season = compute_season(local_wt.month)
             mapping["day_phase"] = day_phase
             mapping["season"] = season
             if not await redis.exists(TIME_KEY):
@@ -109,6 +126,8 @@ async def rehydrate_states(redis: Redis) -> None:
                         "tick_id": str(snapshot.tick_id),
                         "day_phase": day_phase,
                         "season": season,
+                        "clock_mode": clock_mode,
+                        "clock_multiplier": str(clock_mult),
                     },
                 )
                 await pipe.execute()

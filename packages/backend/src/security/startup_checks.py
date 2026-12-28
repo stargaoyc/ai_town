@@ -65,13 +65,19 @@ def check_default_secrets() -> None:
 
 
 def check_cors_origins() -> None:
-    """Require explicit CORS origins in production."""
-    if settings.cors_origins.strip():
+    """Require explicit non-wildcard CORS origins in production."""
+    origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
+    if not origins:
+        if _is_production():
+            logger.error("cors_origins_missing_blocked")
+            raise RuntimeError("CORS_ORIGINS must be set when ENVIRONMENT=production")
+        logger.warning("cors_origins_not_configured_dev")
         return
-    if _is_production():
-        logger.error("cors_origins_missing_blocked")
-        raise RuntimeError("CORS_ORIGINS must be set when ENVIRONMENT=production")
-    logger.warning("cors_origins_not_configured_dev")
+    if "*" in origins:
+        if _is_production():
+            logger.error("cors_wildcard_blocked")
+            raise RuntimeError("CORS_ORIGINS cannot contain '*' when allow_credentials=True in production")
+        logger.warning("cors_wildcard_in_dev")
 
 
 async def check_embedding_dim(session_factory: Callable[[], AbstractAsyncContextManager[Any]]) -> None:
@@ -84,13 +90,13 @@ async def check_embedding_dim(session_factory: Callable[[], AbstractAsyncContext
             result = await session.execute(
                 text(
                     "SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a "
-                    "WHERE a.attrelid = CAST(:table AS regclass) AND a.attname = :column"
+                    "WHERE a.attrelid = CAST(:table AS regclass) AND a.attname = :column AND NOT a.attisdropped"
                 ),
                 {"table": table, "column": column},
             )
             type_str = result.scalar_one_or_none()
-            if type_str is None:
-                logger.warning("embedding_dim_check_skipped", table=table, column=column)
+            if type_str is None or "(" not in str(type_str):
+                logger.warning("embedding_dim_check_skipped", table=table, column=column, type_str=type_str)
                 continue
             physical = int(str(type_str).split("(")[1].rstrip(")"))
             if physical != settings.embedding_dim:

@@ -29,6 +29,7 @@ caller（Action executor）拿到结果后：
 from __future__ import annotations
 
 import random
+from functools import lru_cache
 from typing import Any
 
 import structlog
@@ -146,8 +147,10 @@ RELATION_MAX = 100
 # ============================================================
 
 
+@lru_cache(maxsize=1)
 def _get_gift_catalog_dict() -> dict[str, GiftItem]:
-    """获取礼物 ID → GiftItem 映射（合并商店目录，确保角色买到的任意商品都可作为礼物赠送）。"""
+    """获取礼物 ID → GiftItem 映射（合并常规商店与内置限量微事件商品，进程内缓存避免重复构模）。"""
+    from src.core.world.story_director import DEFAULT_STORY_EVENTS
     from src.tools.shop import DEFAULT_CATALOG
 
     catalog: dict[str, GiftItem] = {
@@ -159,6 +162,20 @@ def _get_gift_catalog_dict() -> dict[str, GiftItem]:
         )
         for shop_item in DEFAULT_CATALOG
     }
+    # 合并内置 Story Director 限量商品，确保角色抢购的限定好物（如抹茶巴斯克）可直接作为礼物赠送
+    for ev in DEFAULT_STORY_EVENTS:
+        lim = ev.get("limited_item")
+        if isinstance(lim, dict) and lim.get("item_id") and lim.get("name"):
+            lid = str(lim["item_id"])
+            catalog.setdefault(
+                lid,
+                GiftItem(
+                    item_id=lid,
+                    name=str(lim["name"]),
+                    value=max(1, int(lim.get("base_price", 50))),
+                    description=str(lim.get("description") or ""),
+                ),
+            )
     # 专用礼物目录优先覆盖（保留既有价值档位与礼物专属条目）
     for item in DEFAULT_GIFT_CATALOG:
         catalog[item.item_id] = item
@@ -259,9 +276,21 @@ async def give_gift(
             "Cannot give gift to self",
         )
 
-    # 校验礼物存在
+    # 校验礼物存在（静态缓存未命中时回查当前活跃自定义 World Pack 限量商品）
     catalog = _get_gift_catalog_dict()
     gift = catalog.get(item_id)
+    if gift is None:
+        from src.tools.shop import _load_active_limited_items
+
+        active_limited = await _load_active_limited_items()
+        if item_id in active_limited:
+            _eid, shop_item, _rem = active_limited[item_id]
+            gift = GiftItem(
+                item_id=shop_item.item_id,
+                name=shop_item.name,
+                value=shop_item.base_price,
+                description=shop_item.description,
+            )
     if gift is None:
         return _gift_error_result(
             character_id,

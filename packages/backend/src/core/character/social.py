@@ -18,15 +18,26 @@ from structlog import get_logger
 
 from src.actions import DecisionResult
 from src.config import settings
+from src.core.character.social_group import SocialGroupMixin
 from src.core.locks import acquire_resource_locks
 from src.db.models import Character
-from src.db.repositories import CharacterRepository, MemoryRepository
-from src.db.session import db
+from src.db.repositories import (
+    CharacterRepository as CharacterRepository,
+)
+from src.db.repositories import (
+    MemoryRepository as MemoryRepository,
+)
+from src.db.session import db as db
 from src.llm import LLMClient, PromptTemplates
-from src.memory import EpisodeService
-from src.memory.group_activity_service import GroupActivityService, parse_group_narrative
-from src.modules.relation.graph import RelationGraph
-from src.runtime import get_proactive_share_handler
+from src.memory import EpisodeService as EpisodeService
+from src.memory.group_activity_service import (
+    GroupActivityService as GroupActivityService,
+)
+from src.memory.group_activity_service import (
+    parse_group_narrative as parse_group_narrative,
+)
+from src.modules.relation.graph import RelationGraph as RelationGraph
+from src.runtime import get_proactive_share_handler as get_proactive_share_handler
 
 logger = get_logger(__name__)
 
@@ -86,7 +97,7 @@ def _parse_chat_line(raw: str) -> str | None:
     return line.strip() if isinstance(line, str) and line.strip() else None
 
 
-class SocialMixin:
+class SocialMixin(SocialGroupMixin):
     """社交动作 Mixin。
 
     契约：不定义 __init__，依赖宿主引擎初始化的属性：
@@ -646,223 +657,3 @@ class SocialMixin:
         except Exception as e:
             logger.warning("chat_quality_assessment_failed", error=str(e))
             return None
-
-    async def _propagate_gossip(self, character_id: UUID, session_factory: Any | None = None) -> None:
-        """群体动力学·传闻传播 - 好友的显著经历以第二手记忆扩散
-
-        独立 db session：传闻写入与主 Tick 事务解耦，失败仅告警。
-        内容取自源记忆原文模板拼接（非 LLM 编造），importance 减半递减；
-        每好友每窗口最多一条，经既有检索管线回流后续决策。
-        """
-        from src.memory.gossip_service import GossipService
-
-        factory = session_factory or db.session
-        async with factory() as session:
-            mem_repo = MemoryRepository(session)
-            episode_service = EpisodeService(self.llm, mem_repo, prompts=self.prompts)
-            gossip = GossipService(session, episode_service)
-            await gossip.propagate_from_friends(character_id)
-
-    async def _handle_group_activity(
-        self,
-        character_id: UUID,
-        decision: DecisionResult,
-        context: dict[str, Any],
-        session_factory: Any | None = None,
-        *,
-        lock_lost: asyncio.Event | None = None,
-    ) -> str | None:
-        """群体动力学·群活动 - 同场景 >=3 人临时小聚
-
-        单次 LLM 调用生成集体叙事（与 chat_with 同哲学：一次往返保证连贯），
-        为每个参与者写共同经历记忆（related_characters 互指）并两两关系 +2。
-        失败或 Tick 失锁返回 None，调用方降级为 wait 或中止写库。
-
-        Returns:
-            集体叙事文本；失败或失锁 None
-        """
-        lost = lock_lost if lock_lost is not None else asyncio.Event()
-        if lost.is_set():
-            logger.warning("group_activity_aborted_lock_lost", character_id=str(character_id))
-            return None
-        nearby = context.get("nearby_characters") or []
-        if len(nearby) < 2:
-            return None
-        character = context["character"]
-        location = str(context["state"].get("location") or "未知")
-        participants = [{"id": str(character_id), "name": character.name}] + [
-            {"id": n["id"], "name": n["name"]} for n in nearby[: settings.group_activity_participant_max - 1]
-        ]
-        names_text = "、".join(p["name"] for p in participants)
-
-        narrative: str | None = None
-        try:
-            prompt = self.prompts.render("group_activity", scene=location, participants_text=names_text)
-            response = await self.llm.chat(prompt, model="chat")
-            narrative = parse_group_narrative(response)
-        except Exception as e:
-            logger.warning("group_activity_llm_failed", character_id=str(character_id), error=str(e))
-        if not narrative:
-            # LLM 不可用/解析失败时退化为模板叙事——聚会照常发生，只是没有文采
-            narrative = f"{names_text}在{location}不期而遇，闲聊近况后各自散去。"
-
-        # LLM 往返期间若 Tick 锁已过期易主，跳过全部参与者记忆与关系写入
-        if lost.is_set():
-            logger.warning("group_activity_aborted_lock_lost", character_id=str(character_id))
-            return None
-
-        factory = session_factory or db.session
-        async with factory() as session:
-            episode_service = EpisodeService(self.llm, MemoryRepository(session), prompts=self.prompts)
-            service = GroupActivityService(session, episode_service)
-            await service.persist(
-                initiator_id=character_id,
-                participants=participants,
-                location=location,
-                narrative=narrative,
-                redis=self.redis,
-                defer_redis=True,
-            )
-        # PG 事务提交后再刷新 Redis 关系缓存，杜绝回滚幽灵缓存
-        await service.flush_pending_redis(self.redis)
-
-        logger.info(
-            "group_activity_completed",
-            character_id=str(character_id),
-            participants=len(participants),
-            location=location,
-        )
-        return f"{names_text}在{location}聚会：{narrative}"
-
-    async def _handle_pending_conversations(
-        self,
-        character_id: UUID,
-        context: dict[str, Any],
-        *,
-        lock_lost: asyncio.Event | None = None,
-    ) -> int:
-        """处理其他角色发起且等待本角色回应的活跃会话，返回已回应会话数。"""
-        lost = lock_lost if lock_lost is not None else asyncio.Event()
-        replied = 0
-        try:
-            from src.memory.social_conversation import SocialConversationService
-
-            svc = SocialConversationService()
-            pending = await svc.pending_for(str(character_id))
-            if not pending:
-                return 0
-            character = context["character"]
-            world = context["world"]
-            state = context["state"]
-
-            for conv in pending:
-                if lost.is_set():
-                    logger.warning("pending_conversation_aborted_lock_lost", character_id=str(character_id))
-                    break
-                target_id_str = conv.char_b if conv.char_a == str(character_id) else conv.char_a
-                try:
-                    target_id = UUID(target_id_str)
-                except (ValueError, TypeError):
-                    continue
-
-                async with db.session() as session:
-                    target_data = await CharacterRepository(session).get_character_with_state(target_id)
-                    if target_data is None:
-                        continue
-                    target_char, _ = target_data
-                    rel = await RelationGraph(session, self.redis).get_relation(character_id, target_id)
-
-                relationship_desc = rel.relationship_type if rel else "stranger"
-                rel_strength = rel.strength if rel else 20
-                existing_transcript = "\n".join(conv.transcript)
-
-                line = await self._generate_chat_turn(
-                    speaker=character,
-                    listener=target_char,
-                    relationship_desc=relationship_desc,
-                    rel_strength=rel_strength,
-                    topic_hint=conv.topic,
-                    state=state,
-                    world=world,
-                    transcript=existing_transcript,
-                    shared_memory_block="",
-                )
-                if line is None:
-                    continue
-                if lost.is_set():
-                    logger.warning("pending_conversation_aborted_lock_lost", character_id=str(character_id))
-                    break
-
-                formatted_line = f"{character.name}: {line}"
-                soft_ended = await svc.soft_end_if_intended(conv, line)
-                ended = soft_ended
-                if soft_ended:
-                    conv.transcript.append(formatted_line)
-                    conv.last_speaker = str(character_id)
-                    await svc._save(conv)
-                else:
-                    _conv, ended = await svc.advance_turn(conv, speaker=str(character_id), line=formatted_line)
-
-                # 将异步回应沉淀到双方记忆，保证对话连续可追溯
-                try:
-                    async with db.session() as mem_session:
-                        episode_service = EpisodeService(self.llm, MemoryRepository(mem_session), prompts=self.prompts)
-                        await episode_service.create_episode(
-                            character_id=character_id,
-                            content=f"在{conv.scene}回应了{target_char.name}：{line[:_CHAT_MEMORY_MAX_CHARS]}",
-                            location=conv.scene,
-                            importance=5,
-                            character_name=character.name,
-                            reason=conv.topic,
-                            mood=state.get("mood"),
-                            related_characters=[target_id],
-                            source_type="conversation",
-                            skip_llm_scoring=True,
-                        )
-                        if target_id != character_id:
-                            await episode_service.create_episode(
-                                character_id=target_id,
-                                content=f"在{conv.scene}收到{character.name}的回应：{line[:_CHAT_MEMORY_MAX_CHARS]}",
-                                location=conv.scene,
-                                importance=5,
-                                character_name=target_char.name,
-                                reason=conv.topic,
-                                mood=None,
-                                related_characters=[character_id],
-                                source_type="conversation",
-                                skip_llm_scoring=True,
-                            )
-                except Exception as mem_exc:
-                    logger.warning("pending_conversation_memory_failed", error=str(mem_exc))
-
-                if not ended and self.redis is not None:
-                    from src.core.wakeup import trigger_immediate_wakeup
-
-                    await trigger_immediate_wakeup(self.redis, target_id)
-
-                replied += 1
-                logger.info(
-                    "pending_conversation_replied",
-                    character_id=str(character_id),
-                    target_id=target_id_str,
-                    conv_id=conv.id,
-                    turn_count=conv.turn_count,
-                )
-        except Exception as e:
-            logger.warning("pending_conversation_handle_failed", character_id=str(character_id), error=str(e))
-        return replied
-
-    async def _maybe_proactive_share(
-        self, character_id: UUID, decision: DecisionResult, context: dict[str, Any]
-    ) -> None:
-        """主动分享 - 委托装配层注册的分享处理器
-
-        core 层不直接依赖 messaging：main.py lifespan 将
-        messaging.proactive_sharing.run_tick_proactive_share 注册到 runtime，
-        本方法仅经回调触发；分享失败不影响 Tick 主流程（调用方统一捕获）。
-        """
-        handler = get_proactive_share_handler()
-        if handler is None:
-            logger.debug("proactive_share_handler_not_registered", character_id=str(character_id))
-            return
-        await handler(character_id)

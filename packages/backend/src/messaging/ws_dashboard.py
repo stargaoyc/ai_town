@@ -93,21 +93,24 @@ async def _dashboard_snapshot(redis: Any, user_id: str) -> dict[str, Any]:
     except (json.JSONDecodeError, TypeError):
         world_time = world_time_raw
 
-    scene_counts = {
-        (k.decode("utf-8") if isinstance(k, bytes) else str(k)): int(v)
-        for k, v in (visitors_raw or {}).items()
-        if str(v).lstrip("-").isdigit()
-    }
+    scene_counts: dict[str, int] = {}
+    for k, v in (visitors_raw or {}).items():
+        v_str = v.decode("utf-8") if isinstance(v, bytes | bytearray) else str(v)
+        if v_str.lstrip("-").isdigit():
+            sid = k.decode("utf-8") if isinstance(k, bytes | bytearray) else str(k)
+            scene_counts[sid] = int(v_str)
 
     unread = await count_unread_notifications(redis, user_id)
 
     temp_raw = state.get("temperature")
     temperature: int | None = None
-    if temp_raw is not None and str(temp_raw).strip() != "":
-        try:
-            temperature = int(float(str(temp_raw)))
-        except (TypeError, ValueError):
-            temperature = None
+    if temp_raw is not None:
+        temp_clean = str(temp_raw).strip().strip('"')
+        if temp_clean:
+            try:
+                temperature = int(float(temp_clean))
+            except (TypeError, ValueError):
+                temperature = None
 
     weather_str = str(state.get("weather", "sunny")).strip().strip('"') or "sunny"
     day_phase_str = str(state.get("day_phase", "")).strip().strip('"') or None

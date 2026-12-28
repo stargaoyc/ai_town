@@ -110,10 +110,34 @@ class SceneLoader:
             raise ValueError(f"world-map.yaml 存在不可达场景: {sorted(unreachable)}")
 
     async def _init_redis_state(self) -> None:
-        """初始化所有场景的 Redis 状态"""
-        for scene_id, _scene in self._scenes.items():
+        """初始化所有场景的 Redis 状态（支持 pipeline 批量探测与初始化，2N RTT -> 2 RTT）。"""
+        scene_ids = list(self._scenes.keys())
+        if not scene_ids:
+            return
+        if hasattr(self.redis, "pipeline"):
+            check_pipe = self.redis.pipeline(transaction=False)
+            for scene_id in scene_ids:
+                check_pipe.exists(self.SCENE_STATE_KEY.format(scene_id=scene_id))
+            exists_flags = await check_pipe.execute()
+            missing_ids = [sid for sid, flag in zip(scene_ids, exists_flags, strict=False) if not flag]
+            if missing_ids:
+                init_pipe = self.redis.pipeline(transaction=False)
+                for scene_id in missing_ids:
+                    state = SceneRuntimeState(scene_id=scene_id)
+                    init_pipe.hset(
+                        self.SCENE_STATE_KEY.format(scene_id=scene_id),
+                        mapping={
+                            "is_open": "1" if state.is_open else "0",
+                            "current_count": "0",
+                            "crowdedness": "0.0",
+                        },
+                    )
+                await init_pipe.execute()
+            logger.debug("Redis 场景状态已初始化", initialized=len(missing_ids))
+            return
+
+        for scene_id in scene_ids:
             key = self.SCENE_STATE_KEY.format(scene_id=scene_id)
-            # 仅在不存在时初始化（不覆盖已有状态）
             exists = await self.redis.exists(key)
             if not exists:
                 state = SceneRuntimeState(scene_id=scene_id)
@@ -181,7 +205,11 @@ class SceneLoader:
         if count_str is None:
             return 0.0
 
-        count = int(count_str)
+        raw_text = count_str.decode("utf-8") if isinstance(count_str, bytes | bytearray) else str(count_str)
+        try:
+            count = max(0, int(raw_text.strip().strip('"')))
+        except (TypeError, ValueError):
+            return 0.0
         scene = self._scenes.get(scene_id)
         if scene is None or scene.capacity == 0:
             return 0.0
@@ -213,10 +241,10 @@ class SceneLoader:
         return changed
 
     async def get_present_characters(self, scene_id: str) -> list[str]:
-        """获取场景内的所有角色 ID"""
+        """获取场景内的所有角色 ID（兼容 bytes 与 str 成员）"""
         chars_key = self.SCENE_CHARACTERS_KEY.format(scene_id=scene_id)
         members = await self.redis.smembers(chars_key)
-        return [str(m) for m in members]
+        return [m.decode("utf-8") if isinstance(m, bytes | bytearray) else str(m) for m in members]
 
     async def get_all_scenes_runtime(self) -> dict[str, tuple[float, list[str]]]:
         """批量读取全部场景的拥挤度与在场角色（单次 Redis pipeline：2N RTT → 1 RTT）。"""

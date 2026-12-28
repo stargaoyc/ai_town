@@ -72,16 +72,33 @@ class RelationGraph:
         self._pending_cache_relations: list[Relation] = []
 
     async def flush_cache(self) -> int:
-        """在调用方 PG 事务 commit 成功后按边去重并统一刷新暂存的 Redis 关系缓存，杜绝回滚脏缓存。"""
+        """在调用方 PG 事务 commit 成功后按边去重并批量 pipeline 刷新暂存的 Redis 关系缓存，杜绝回滚脏缓存。"""
         if not self._pending_cache_relations:
             return 0
         deduped: dict[tuple[UUID, UUID], Relation] = {}
         for rel in self._pending_cache_relations:
             deduped[(rel.character_id, rel.target_id)] = rel
         self._pending_cache_relations.clear()
-        for rel in deduped.values():
-            await self._cache_relation(rel)
-        return len(deduped)
+        snapshots = [self._to_snapshot(rel) for rel in deduped.values()]
+        if hasattr(self.redis, "pipeline"):
+            pipe = self.redis.pipeline(transaction=False)
+            for snap in snapshots:
+                key = self.RELATION_KEY.format(character_id=snap.character_id, target_id=snap.target_id)
+                pipe.hset(
+                    key,
+                    mapping={
+                        "relationship_type": snap.relationship_type,
+                        "strength": str(snap.strength),
+                        "notes": snap.notes or "",
+                        "last_interaction_at": snap.last_interaction_at.isoformat() if snap.last_interaction_at else "",
+                    },
+                )
+                pipe.expire(key, self.RELATION_CACHE_TTL_SECONDS)
+            await pipe.execute()
+        else:
+            for snap in snapshots:
+                await self._cache_snapshot(snap)
+        return len(snapshots)
 
     def _enqueue_or_cache(self, relation: Relation) -> bool:
         """defer_cache=True 时人工暂存；否则若会话支持 post_commit 钩子则自动延后至 PG 提交后刷新。"""
@@ -219,21 +236,32 @@ class RelationGraph:
         key = self.RELATION_KEY.format(character_id=character_id, target_id=target_id)
         cached = await self.redis.hgetall(key)
         if cached:
-            notes_raw = cached.get("notes")
-            last_raw = cached.get("last_interaction_at")
+            decoded: dict[str, str] = {
+                (k.decode("utf-8") if isinstance(k, bytes | bytearray) else str(k)): (
+                    v.decode("utf-8") if isinstance(v, bytes | bytearray) else str(v)
+                )
+                for k, v in cached.items()
+            }
+            notes_raw = decoded.get("notes")
+            last_raw = decoded.get("last_interaction_at")
             last_dt: datetime | None = None
             if last_raw:
                 try:
-                    last_dt = datetime.fromisoformat(str(last_raw))
+                    last_dt = datetime.fromisoformat(last_raw.strip().strip('"'))
                 except ValueError:
                     last_dt = None
+            try:
+                strength_val = int(decoded.get("strength", "20").strip().strip('"'))
+            except (TypeError, ValueError):
+                strength_val = 20
+            rel_type = decoded.get("relationship_type", "stranger").strip().strip('"') or "stranger"
             return RelationSnapshot(
                 character_id=character_id,
                 target_id=target_id,
-                relationship_type=str(cached.get("relationship_type", "stranger")),
-                strength=int(cached.get("strength", 20)),
+                relationship_type=rel_type,
+                strength=self._clamp(strength_val, 0, 100),
                 last_interaction_at=last_dt,
-                notes=str(notes_raw) if notes_raw else None,
+                notes=notes_raw if notes_raw else None,
             )
 
         # 纯只读回源 PG：不存在关系时返回 None，不在读路径中隐式 INSERT 幽灵关系行
@@ -259,20 +287,24 @@ class RelationGraph:
         return "stranger"
 
     async def _cache_snapshot(self, snapshot: RelationSnapshot) -> None:
-        """写入不可变关系快照至 Redis 并设置 TTL，避免提交后访问过期 ORM 属性。"""
+        """写入不可变关系快照至 Redis 并设置 TTL（单次 pipeline 合并 HSET+EXPIRE，2 RTT -> 1 RTT）。"""
         key = self.RELATION_KEY.format(
             character_id=snapshot.character_id,
             target_id=snapshot.target_id,
         )
-        await self.redis.hset(
-            key,
-            mapping={
-                "relationship_type": snapshot.relationship_type,
-                "strength": str(snapshot.strength),
-                "notes": snapshot.notes or "",
-                "last_interaction_at": snapshot.last_interaction_at.isoformat() if snapshot.last_interaction_at else "",
-            },
-        )
+        mapping = {
+            "relationship_type": snapshot.relationship_type,
+            "strength": str(snapshot.strength),
+            "notes": snapshot.notes or "",
+            "last_interaction_at": snapshot.last_interaction_at.isoformat() if snapshot.last_interaction_at else "",
+        }
+        if hasattr(self.redis, "pipeline"):
+            pipe = self.redis.pipeline(transaction=False)
+            pipe.hset(key, mapping=mapping)  # type: ignore[arg-type]
+            pipe.expire(key, self.RELATION_CACHE_TTL_SECONDS)
+            await pipe.execute()
+            return
+        await self.redis.hset(key, mapping=mapping)  # type: ignore[arg-type]
         await self.redis.expire(key, self.RELATION_CACHE_TTL_SECONDS)
 
     async def _cache_relation(self, relation: Relation) -> None:

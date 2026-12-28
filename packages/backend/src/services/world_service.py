@@ -52,7 +52,7 @@ class WorldService:
             except (TypeError, ValueError):
                 tick_id = 0
         world_time_raw = str(state.get("world_time", ""))
-        weather = str(state.get("weather", "sunny")).strip().strip('"') or "sunny".strip().strip('"') or "sunny"
+        weather = str(state.get("weather", "sunny")).strip().strip('"') or "sunny"
         temperature = state.get("temperature")
 
         active_characters = 0
@@ -63,11 +63,13 @@ class WorldService:
             logger.warning("world_state_active_characters_failed", error=str(e))
 
         parsed_temp: int | None = None
-        if temperature is not None and str(temperature).strip() != "":
-            try:
-                parsed_temp = int(float(str(temperature)))
-            except (TypeError, ValueError):
-                parsed_temp = None
+        if temperature is not None:
+            temp_clean = str(temperature).strip().strip('"')
+            if temp_clean:
+                try:
+                    parsed_temp = int(float(temp_clean))
+                except (TypeError, ValueError):
+                    parsed_temp = None
 
         return {
             "tick_id": tick_id,
