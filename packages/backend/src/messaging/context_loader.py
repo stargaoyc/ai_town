@@ -101,12 +101,15 @@ class ChatContextMixin:
         if cached_char:
             from src.core.state_codec import decode_state_value
 
-            raw_loc = cached_char.get("location")
+            char_map = {
+                (k.decode("utf-8") if isinstance(k, bytes | bytearray) else str(k)): v for k, v in cached_char.items()
+            }
+            raw_loc = char_map.get("location")
             if raw_loc is not None:
                 decoded_loc = decode_state_value("location", raw_loc)
                 if isinstance(decoded_loc, str) and decoded_loc.strip():
                     live_location = decoded_loc
-            raw_stamina = cached_char.get("stamina")
+            raw_stamina = char_map.get("stamina")
             if raw_stamina is not None:
                 stamina_text = (
                     raw_stamina.decode("utf-8") if isinstance(raw_stamina, bytes | bytearray) else str(raw_stamina)
@@ -116,12 +119,12 @@ class ChatContextMixin:
                         live_stamina = int(float(stamina_text))
                     except (ValueError, TypeError):
                         logger.warning("state_decode_numeric_failed", key="stamina", raw=stamina_text[:200])
-            raw_mood = cached_char.get("mood")
+            raw_mood = char_map.get("mood")
             if raw_mood is not None:
                 decoded_mood = decode_state_value("mood", raw_mood)
                 if isinstance(decoded_mood, str) and decoded_mood.strip():
                     live_mood = decoded_mood
-            raw_val = cached_char.get("mood_valence")
+            raw_val = char_map.get("mood_valence")
             if raw_val is not None:
                 val_text = (raw_val.decode("utf-8") if isinstance(raw_val, bytes | bytearray) else str(raw_val)).strip()
                 if val_text:
@@ -129,7 +132,7 @@ class ChatContextMixin:
                         live_valence = float(val_text)
                     except (ValueError, TypeError):
                         logger.warning("state_decode_float_failed", key="mood_valence", raw=val_text[:200])
-            raw_aro = cached_char.get("mood_arousal")
+            raw_aro = char_map.get("mood_arousal")
             if raw_aro is not None:
                 aro_text = (raw_aro.decode("utf-8") if isinstance(raw_aro, bytes | bytearray) else str(raw_aro)).strip()
                 if aro_text:

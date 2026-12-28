@@ -2861,3 +2861,131 @@ class TestTownEndpointsRegressions:
         assert await loader.get_crowdedness("cafe") == pytest.approx(0.5)
         present = await loader.get_present_characters("cafe")
         assert set(present) == {"char-1", "char-2"}
+
+    async def test_circuit_breaker_bytes_reconcile_bytes_story_stock_abort_and_world_pack_checks(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    ) -> None:
+        import asyncio
+
+        from src.actions import ActionRegistry, DecisionResult
+        from src.core.character.tick import CharacterTickEngine
+        from src.core.reconcile import collect_drift
+        from src.cost_control.circuit_breaker import CircuitBreaker, CircuitState
+        from src.db.session import DB, register_post_commit
+
+        # 1. CircuitBreaker 正确解码 Redis/Lua 返回的 bytes 状态（不误回退为 CLOSED）
+        class _BytesCBRedis:
+            async def hgetall(self, key: str) -> dict[Any, Any]:
+                del key
+                return {b"state": b"OPEN", b"failure_count": b"5", b"last_failure_time": b"123.5"}
+
+            async def eval(self, *_a: Any, **_kw: Any) -> list[Any]:
+                return [b"OPEN", 5, 1]
+
+        cb = CircuitBreaker(cast(Redis, _BytesCBRedis()), capability="chat")
+        st, cnt, last_ts = await cb.snapshot()
+        assert st == CircuitState.OPEN and cnt == 5 and last_ts == pytest.approx(123.5)
+        await cb.record_failure()
+
+        # 2. collect_drift 兼容 bytes 键的 Redis 哈希，不漏报漂移
+        pg_state = SimpleNamespace(
+            location="cafe",
+            stamina=80,
+            satiety=70,
+            mood="happy",
+            mood_valence=0.4,
+            mood_arousal=0.5,
+            money=100,
+            phone_battery=90,
+            social_energy=60,
+            inventory={},
+            current_action=None,
+        )
+        drift = collect_drift(cast(Any, pg_state), {b"location": b'"park"', b"stamina": b"80"})
+        assert drift == ["location"]
+
+        # 3. _execute_action 失锁早退时归还 ReAct 预扣的限量微事件库存，且二次调用幂等不重复归还
+        restored_calls: list[tuple[str, int]] = []
+
+        async def _fake_restore(redis: Any, event_id: str, qty: int) -> int:
+            del redis
+            restored_calls.append((event_id, qty))
+            return qty
+
+        monkeypatch.setattr("src.core.world.story_director.restore_story_stock", _fake_restore)
+        eng = object.__new__(CharacterTickEngine)
+        eng.redis = cast(Redis, object())
+        eng.registry = ActionRegistry()
+        lost = asyncio.Event()
+        lost.set()
+        ctx: dict[str, Any] = {"pending_story_stock_consumptions": [("ev_matcha", 2)]}
+        await eng._execute_action(CHAR_ID, DecisionResult(action="wait", reason="test"), ctx, lock_lost=lost)
+        assert restored_calls == [("ev_matcha", 2)]
+        assert "pending_story_stock_consumptions" not in ctx
+        assert await eng._compensate_pending_story_stock(ctx) == 0
+
+        # 4. DB.session() 的 post_commit 回调在退出 async with session_factory() 之后才执行
+        events_order: list[str] = []
+
+        class _OrderSession:
+            def __init__(self) -> None:
+                self.info: dict[str, Any] = {}
+
+            async def __aenter__(self) -> Any:
+                events_order.append("enter")
+                return self
+
+            async def __aexit__(self, *_a: Any) -> None:
+                events_order.append("exit")
+
+            async def commit(self) -> None:
+                events_order.append("commit")
+
+            async def rollback(self) -> None:
+                events_order.append("rollback")
+
+        fake_db = object.__new__(DB)
+        fake_db.session_factory = cast(Any, lambda: _OrderSession())
+        async with fake_db.session() as s:
+
+            async def _cb() -> None:
+                events_order.append("post_commit_cb")
+
+            assert register_post_commit(s, _cb) is True
+        assert events_order == ["enter", "commit", "exit", "post_commit_cb"]
+
+        # 5. validate_world_pack 校验 scene_tags 与 seed_lore.yaml 的 diaries/history_snapshots 引用
+        import scripts.validate_world_pack as vwp_mod
+
+        pack_dir = tmp_path / "bad_pack"
+        (pack_dir / "prompts").mkdir(parents=True)
+        (pack_dir / "characters").mkdir(parents=True)
+        (pack_dir / "scenes.yaml").write_text(
+            "scenes:\n  - id: home\n    name: 家\n    type: indoor\n"
+            "    capacity: 4\n    open_hours: [0, 24]\n    tags: [rest]\n",
+            encoding="utf-8",
+        )
+        (pack_dir / "world-map.yaml").write_text("adjacency:\n  home: {}\n", encoding="utf-8")
+        (pack_dir / "actions.yaml").write_text(
+            "actions:\n  - id: bad_tag_act\n    name: 测试\n    category: life\n    scene_tags: [nonexistent_tag]\n",
+            encoding="utf-8",
+        )
+        (pack_dir / "resources.yaml").write_text(
+            "goods:\n  bread:\n    base_inventory: 10\n    base_price: 5\n    consumption: 1\n    restock_to: 10\n",
+            encoding="utf-8",
+        )
+        (pack_dir / "characters" / "alice.yaml").write_text(
+            "name: 爱丽丝\nage: 20\noccupation: 店员\ninitial_state:\n  location: home\n",
+            encoding="utf-8",
+        )
+        (pack_dir / "seed_lore.yaml").write_text(
+            "diaries:\n  - character: 幽灵居民\n    title: t\n    content: c\n"
+            "history_snapshots:\n  - offset_minutes: -10\n    entries:\n"
+            "      - character: 爱丽丝\n        location: ghost_scene\n",
+            encoding="utf-8",
+        )
+        bad_report = vwp_mod.validate_world_pack(pack_dir)
+        assert bad_report.ok is False
+        assert any("nonexistent_tag" in err for err in bad_report.errors)
+        assert any("幽灵居民" in err for err in bad_report.errors)
+        assert any("ghost_scene" in err for err in bad_report.errors)

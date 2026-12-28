@@ -90,11 +90,14 @@ def fields_differ(field: str, redis_value: Any, pg_value: Any) -> bool:
 
 
 def collect_drift(pg_state: CharacterState, redis_hash: dict[Any, Any]) -> list[str]:
-    """找出 Redis 哈希与 PG 镜像之间漂移的字段名列表"""
+    """找出 Redis 哈希与 PG 镜像之间漂移的字段名列表（兼容 bytes 与 str 键）。"""
+    normalized_hash: dict[str, Any] = {
+        (k.decode("utf-8") if isinstance(k, bytes | bytearray) else str(k)): v for k, v in (redis_hash or {}).items()
+    }
     drift: list[str] = []
     for field in _RECONCILE_FIELDS:
-        raw = redis_hash.get(field)
-        if raw is None or raw == "":
+        raw = normalized_hash.get(field)
+        if raw is None or raw == "" or raw == b"":
             # Redis 未写该字段（None 被编码过滤 / 空串）：信息不足，不判漂移，
             # 交给下次 Tick 全量写入后自然对齐
             continue

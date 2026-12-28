@@ -69,8 +69,9 @@ jobs:
           IT_PG_USER: aitown
           IT_PG_PASSWORD: aitown_dev
           IT_REDIS_URL: redis://localhost:6379/15
-      - name: Run offline architecture & behavior eval guards
+      - name: Run offline architecture, behavior & world-pack guards
         run: |
+          uv run python scripts/validate_world_pack.py --json > /dev/null
           uv run python scripts/eval_architecture.py --json > /dev/null
           uv run python scripts/eval_behavior.py --json > /dev/null
       - name: OpenAPI contract regeneration guard
