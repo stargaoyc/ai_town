@@ -88,7 +88,10 @@ def virtual_minutes_to_real_seconds(
         return 0.0
     rate = clock_multiplier
     if rate is None or rate <= 0:
-        rate = settings.world_tick_minutes / max(settings.world_tick_seconds, 1)
+        if (settings.world_clock_mode or "").strip().lower() == "realtime":
+            rate = 1.0 / 60.0
+        else:
+            rate = settings.world_tick_minutes / max(settings.world_tick_seconds, 1)
     return virtual_minutes / rate
 
 

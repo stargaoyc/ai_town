@@ -302,6 +302,8 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin, ActionExecut
 
                 if has_pending_social:
                     try:
+                        await self._handle_pending_conversations(character_id, context, lock_lost=lock_lost)
+                    except TypeError:
                         await self._handle_pending_conversations(character_id, context)
                     except Exception as e:
                         logger.warning("pending_conversation_step_failed", character_id=cid, error=str(e))
@@ -375,7 +377,7 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin, ActionExecut
         lost: asyncio.Event,
     ) -> DecisionResult:
         """结构化相遇：空闲时按概率发起同场景闲聊并写入冷却键。"""
-        if not settings.social_encounter_enabled or decision.action != "wait":
+        if lost.is_set() or not settings.social_encounter_enabled or decision.action != "wait":
             return decision
         # 遵守 chat_with 前置条件：显式给出社交能量且不足 10 时不强行触发偶遇闲聊
         state = context.get("state") or {}
@@ -514,14 +516,13 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin, ActionExecut
             prompt += self.prompts.render("decision_tools", tools_text=tools_text)
 
         if tool_observations:
-            from src.security.prompt_guard import PromptGuard
+            from src.security.prompt_guard import check_injection
 
-            guard = PromptGuard()
             obs_lines = []
             for i, obs in enumerate(tool_observations, 1):
                 success_tag = "成功" if obs.get("success") else "失败"
                 result_str = str(obs.get("result") or obs.get("error") or "")[:800]
-                safe_result, _pattern = guard.check_injection(result_str)
+                safe_result, _pattern = check_injection(result_str)
                 if not safe_result:
                     result_str = "[检测到潜在注入内容，已屏蔽]"
                 obs_lines.append(
@@ -583,7 +584,7 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin, ActionExecut
     @staticmethod
     def _weather_move_multiplier(context: dict[str, Any]) -> float:
         """当前天气的移动耗时倍率，无记录时返回 1.0。"""
-        weather = str(context.get("world", {}).get("weather") or "")
+        weather = str(context.get("world", {}).get("weather") or "").strip().strip('"').lower()
         impact = WEATHER_IMPACT.get(weather)
         return impact["move_multiplier"] if impact else 1.0
 

@@ -101,9 +101,10 @@ export function CharacterAvatar({
   size = "md",
   className = "",
 }: CharacterAvatarProps) {
-  const [imgFailed, setImgFailed] = useState(false);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const sz = SIZE_CLASSES[size];
   const gradient = resolveGradient(name, themeColor);
+  const imgFailed = Boolean(avatarUrl && failedUrl === avatarUrl);
   const showImage = !imgFailed && canRenderAvatarUrl(avatarUrl);
   const badgeIcon = moodEmoji || (occupation ? occupationIcon(occupation) : null);
 
@@ -113,7 +114,7 @@ export function CharacterAvatar({
         <img
           src={avatarUrl ?? ""}
           alt={name}
-          onError={() => setImgFailed(true)}
+          onError={() => setFailedUrl(avatarUrl ?? null)}
           className={`w-full h-full object-cover shadow-md ${sz.box}`}
         />
       ) : (

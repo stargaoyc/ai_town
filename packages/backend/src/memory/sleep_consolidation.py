@@ -237,13 +237,23 @@ class SleepConsolidationService:
                         try:
                             from src.memory.fact_ledger_service import CharacterFactService
 
-                            await CharacterFactService(session).upsert_fact(
-                                character_id,
-                                subject=top_partner_name,
-                                predicate="关系印象",
-                                content=partner_note,
-                                source_character_id=top_partner_id,
-                            )
+                            if hasattr(session, "begin_nested"):
+                                async with session.begin_nested():
+                                    await CharacterFactService(session).upsert_fact(
+                                        character_id,
+                                        subject=top_partner_name,
+                                        predicate="关系印象",
+                                        content=partner_note,
+                                        source_character_id=top_partner_id,
+                                    )
+                            else:
+                                await CharacterFactService(session).upsert_fact(
+                                    character_id,
+                                    subject=top_partner_name,
+                                    predicate="关系印象",
+                                    content=partner_note,
+                                    source_character_id=top_partner_id,
+                                )
                         except Exception as fact_exc:
                             logger.debug("sleep_fact_upsert_skipped", error=str(fact_exc))
                 if habit_rule:
@@ -253,13 +263,23 @@ class SleepConsolidationService:
                             CharacterFactService,
                         )
 
-                        await CharacterFactService(session).upsert_fact(
-                            character_id,
-                            subject=f"{character_name}·{world_date}",
-                            predicate=PROCEDURAL_HABIT_PREDICATE,
-                            content=habit_rule,
-                            trust_level=TrustLevel.AGENT_OBSERVED.value,
-                        )
+                        if hasattr(session, "begin_nested"):
+                            async with session.begin_nested():
+                                await CharacterFactService(session).upsert_fact(
+                                    character_id,
+                                    subject=f"{character_name}·{world_date}",
+                                    predicate=PROCEDURAL_HABIT_PREDICATE,
+                                    content=habit_rule,
+                                    trust_level=TrustLevel.AGENT_OBSERVED.value,
+                                )
+                        else:
+                            await CharacterFactService(session).upsert_fact(
+                                character_id,
+                                subject=f"{character_name}·{world_date}",
+                                predicate=PROCEDURAL_HABIT_PREDICATE,
+                                content=habit_rule,
+                                trust_level=TrustLevel.AGENT_OBSERVED.value,
+                            )
                     except Exception as habit_exc:
                         logger.debug("sleep_habit_upsert_skipped", error=str(habit_exc))
         except Exception:

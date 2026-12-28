@@ -734,8 +734,15 @@ class SocialMixin:
         )
         return f"{names_text}在{location}聚会：{narrative}"
 
-    async def _handle_pending_conversations(self, character_id: UUID, context: dict[str, Any]) -> int:
+    async def _handle_pending_conversations(
+        self,
+        character_id: UUID,
+        context: dict[str, Any],
+        *,
+        lock_lost: asyncio.Event | None = None,
+    ) -> int:
         """处理其他角色发起且等待本角色回应的活跃会话，返回已回应会话数。"""
+        lost = lock_lost if lock_lost is not None else asyncio.Event()
         replied = 0
         try:
             from src.memory.social_conversation import SocialConversationService
@@ -749,6 +756,9 @@ class SocialMixin:
             state = context["state"]
 
             for conv in pending:
+                if lost.is_set():
+                    logger.warning("pending_conversation_aborted_lock_lost", character_id=str(character_id))
+                    break
                 target_id_str = conv.char_b if conv.char_a == str(character_id) else conv.char_a
                 try:
                     target_id = UUID(target_id_str)
@@ -779,15 +789,19 @@ class SocialMixin:
                 )
                 if line is None:
                     continue
+                if lost.is_set():
+                    logger.warning("pending_conversation_aborted_lock_lost", character_id=str(character_id))
+                    break
 
                 formatted_line = f"{character.name}: {line}"
                 soft_ended = await svc.soft_end_if_intended(conv, line)
+                ended = soft_ended
                 if soft_ended:
                     conv.transcript.append(formatted_line)
                     conv.last_speaker = str(character_id)
                     await svc._save(conv)
                 else:
-                    await svc.advance_turn(conv, speaker=str(character_id), line=formatted_line)
+                    _conv, ended = await svc.advance_turn(conv, speaker=str(character_id), line=formatted_line)
 
                 # 将异步回应沉淀到双方记忆，保证对话连续可追溯
                 try:
@@ -805,8 +819,26 @@ class SocialMixin:
                             source_type="conversation",
                             skip_llm_scoring=True,
                         )
+                        if target_id != character_id:
+                            await episode_service.create_episode(
+                                character_id=target_id,
+                                content=f"在{conv.scene}收到{character.name}的回应：{line[:_CHAT_MEMORY_MAX_CHARS]}",
+                                location=conv.scene,
+                                importance=5,
+                                character_name=target_char.name,
+                                reason=conv.topic,
+                                mood=None,
+                                related_characters=[character_id],
+                                source_type="conversation",
+                                skip_llm_scoring=True,
+                            )
                 except Exception as mem_exc:
                     logger.warning("pending_conversation_memory_failed", error=str(mem_exc))
+
+                if not ended and self.redis is not None:
+                    from src.core.wakeup import trigger_immediate_wakeup
+
+                    await trigger_immediate_wakeup(self.redis, target_id)
 
                 replied += 1
                 logger.info(

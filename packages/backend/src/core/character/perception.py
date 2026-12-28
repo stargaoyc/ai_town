@@ -101,9 +101,15 @@ class PerceptionMixin:
         state: dict[str, Any] = (
             {str(k): decode_state_value(str(k), v) for k, v in redis_state.items()} if redis_state else {}
         )
-        world: dict[str, Any] = {
-            str(k): v.decode() if isinstance(v, bytes) else v for k, v in (world_state or {}).items()
-        }
+        world: dict[str, Any] = {}
+        for raw_k, raw_v in (world_state or {}).items():
+            k_str = raw_k.decode("utf-8") if isinstance(raw_k, bytes | bytearray) else str(raw_k)
+            v_str = raw_v.decode("utf-8") if isinstance(raw_v, bytes | bytearray) else raw_v
+            if isinstance(v_str, str):
+                stripped = v_str.strip()
+                if len(stripped) >= 2 and stripped[0] == '"' and stripped[-1] == '"':
+                    v_str = stripped[1:-1]
+            world[k_str] = v_str
 
         async with db.session() as session:
             result = await CharacterRepository(session).get_character_with_state(character_id)
@@ -423,7 +429,11 @@ class PerceptionMixin:
                 except Exception:
                     pass
 
-                current_tick = int(str(world.get("tick_id", "0")) or 0)
+                raw_tick = str(world.get("tick_id", "0") or "0").strip().strip('"')
+                try:
+                    current_tick = int(raw_tick) if raw_tick else 0
+                except ValueError:
+                    current_tick = 0
                 if current_tick > 0:
                     notable = await WorldEventRepository(session).get_recent_notable(current_tick)
                     if notable:

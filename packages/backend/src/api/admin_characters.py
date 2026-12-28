@@ -37,10 +37,10 @@ async def import_character_card(
         raise HTTPException(status_code=503, detail="Redis not connected")
 
     yaml_text = payload.get("yaml")
-    if not yaml_text:
+    if not isinstance(yaml_text, str) or not yaml_text.strip():
         raise HTTPException(
             status_code=422,
-            detail="请在 JSON body 中提供 yaml 字段",
+            detail="请在 JSON body 中提供非空字符串 yaml 字段",
         )
 
     try:
@@ -79,7 +79,11 @@ async def import_character_card(
     }
 
 
-@router.post("/characters/import-batch", response_model=FlexibleOut)
+@router.post(
+    "/characters/import-batch",
+    response_model=FlexibleOut,
+    dependencies=[Depends(rate_limit("char_import_batch", 5, 60))],
+)
 async def import_characters_batch(
     payload: BodyDict,
     user: Admin,
@@ -92,10 +96,10 @@ async def import_characters_batch(
         raise HTTPException(status_code=503, detail="Redis not connected")
 
     yaml_text = payload.get("yaml")
-    if not yaml_text:
+    if not isinstance(yaml_text, str) or not yaml_text.strip():
         raise HTTPException(
             status_code=422,
-            detail="请在 JSON body 中提供 yaml 字段",
+            detail="请在 JSON body 中提供非空字符串 yaml 字段",
         )
 
     try:

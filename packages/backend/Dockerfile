@@ -81,5 +81,6 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
 # 单副本默认执行；多副本部署时附加副本设 RUN_MIGRATIONS=0，
 # 或彻底改为独立 Init Job，避免并发 alembic upgrade
 # 经 sh 调用，不依赖工作区保留的可执行位（Windows checkout 会丢 +x）
+# 默认仅信任回环与 RFC1918 内网反代代理头，防止公网直连伪造 X-Forwarded-For 绕过限流
 ENTRYPOINT ["sh", "./docker-entrypoint.sh"]
-CMD ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers", "--forwarded-allow-ips", "*"]
+CMD ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers", "--forwarded-allow-ips", "127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"]

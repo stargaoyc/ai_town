@@ -403,6 +403,13 @@ class WorldEngine:
 
     async def execute_tick(self) -> None:
         """公开入口：推进并执行一次 World Tick（管理接口与远程指令共用）。"""
+        if not self.is_leader and hasattr(self.redis, "hget"):
+            try:
+                parsed_tick = _parse_tick_id(await self.redis.hget("world:state", "tick_id"))
+                if parsed_tick is not None:
+                    self.tick_id = max(self.tick_id, parsed_tick)
+            except Exception as exc:
+                logger.debug("world_execute_tick_sync_failed", error=str(exc))
         self.tick_id += 1
         await self._execute_tick()
 
@@ -420,7 +427,8 @@ class WorldEngine:
         except Exception as e:
             logger.warning("world_fencing_check_failed_skip_tick", error=str(e))
             return False
-        return current == self._leader_token
+        current_str = current.decode("utf-8") if isinstance(current, bytes | bytearray) else current
+        return current_str == self._leader_token
 
     @trace_span("world.tick")
     async def _execute_tick(self) -> None:
@@ -604,6 +612,14 @@ class WorldEngine:
         season = state.get("season") or time_state.get("season")
         if season:
             mapping["season"] = str(season).strip('"')
+        clock_mult = state.get("clock_multiplier")
+        if clock_mult is None:
+            clock_mult = time_state.get("clock_multiplier")
+        if clock_mult is not None and str(clock_mult).strip().strip('"'):
+            mapping["clock_multiplier"] = str(clock_mult).strip().strip('"')
+        clock_mode = state.get("clock_mode") or time_state.get("clock_mode")
+        if clock_mode:
+            mapping["clock_mode"] = str(clock_mode).strip().strip('"')
 
         # CAS 原子写——纪元不匹配（本 leader 已被接管）时写入被拒绝，
         # 视同失锁，交由 _leader_loop 的续租失败路径完成状态收敛

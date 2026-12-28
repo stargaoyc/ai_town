@@ -215,7 +215,12 @@ async def seed_demo_characters(max_characters: int = 12) -> int:
             importer = CharacterImporter(session, redis)
             for path in yaml_files:
                 try:
-                    char = await importer.import_from_file(path)
+                    # 独立 SAVEPOINT 隔离单张角色卡失败，避免单次 DB 约束异常污染整批种子事务
+                    if hasattr(session, "begin_nested"):
+                        async with session.begin_nested():
+                            char = await importer.import_from_file(path)
+                    else:
+                        char = await importer.import_from_file(path)
                     imported_chars[char.name] = char
                 except Exception as exc:
                     logger.warning("demo_seed_file_failed", file=path.name, error=str(exc))

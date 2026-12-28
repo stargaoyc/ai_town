@@ -2266,3 +2266,347 @@ class TestTownEndpointsRegressions:
         assert checked_paths == readonly_paths
 
         assert DurationCalculator()._weather_multiplier('"rainy"', is_outdoor=True) == 1.2
+
+    async def test_world_quote_unwrap_clock_multiplier_realtime_daily_plan_integrity_auth_latin1_and_plan_indexes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import asyncio
+
+        from fastapi import HTTPException
+        from sqlalchemy.exc import IntegrityError
+
+        import src.api.admin as admin_mod
+        import src.api.admin_characters as admin_chars_api
+        from src.actions.base import DecisionResult
+        from src.auth.middleware import AuthMiddleware
+        from src.core.character.tick import CharacterTickEngine
+        from src.core.clock import virtual_minutes_to_real_seconds
+        from src.core.world.engine import WorldEngine
+        from src.core.world.evolutions.time_evolution import TimeEvolution, get_clock_multiplier
+        from src.db.models.plan import Plan
+        from src.memory.daily_plan_service import DailyPlanService
+
+        # 1. Tick 天气倍率剥离 JSON 引号 + 失锁时跳过偶遇冷却写入
+        assert CharacterTickEngine._weather_move_multiplier({"world": {"weather": '"rainy"'}}) == 1.5
+        lost_ev = asyncio.Event()
+        lost_ev.set()
+        eng = object.__new__(CharacterTickEngine)
+        dec = DecisionResult(action="wait", reason="idle")
+        out_dec = await eng._maybe_structured_encounter(
+            CHAR_ID,
+            dec,
+            {"state": {"social_energy": 80}, "nearby_characters": [{"id": "x", "name": "A"}]},
+            lost=lost_ev,
+        )
+        assert out_dec.action == "wait"
+
+        # 2. TimeEvolution 返回 clock_multiplier + WorldEngine 写入 world:state + realtime 换算口径
+        class _ClockRedis:
+            def __init__(self) -> None:
+                self.hashes: dict[str, dict[str, Any]] = {}
+                self.kv: dict[str, Any] = {}
+
+            async def hgetall(self, key: str) -> dict[str, Any]:
+                return dict(self.hashes.get(key, {}))
+
+            async def hset(self, key: str, mapping: dict[str, Any] | None = None, **_kw: Any) -> int:
+                if mapping:
+                    self.hashes.setdefault(key, {}).update(mapping)
+                return 1
+
+            async def get(self, key: str) -> Any:
+                return self.kv.get(key)
+
+        credis = _ClockRedis()
+        monkeypatch.setattr(settings, "world_clock_mode", "realtime", raising=False)
+        te_out = await TimeEvolution().evolve(cast(Redis, credis), 1, {})
+        assert te_out["clock_mode"] == "realtime"
+        assert te_out["clock_multiplier"] == round(1.0 / 60.0, 6)
+        assert virtual_minutes_to_real_seconds(10, clock_multiplier=None) == pytest.approx(600.0)
+        assert get_clock_multiplier({"clock_multiplier": b'"0.5"'}) == 0.5
+
+        weng = WorldEngine(cast(Redis, credis))
+        weng.tick_id = 1
+        weng.is_leader = True
+        weng._leader_token = "tok-1"
+        credis.kv[weng.LOCK_KEY] = b"tok-1"
+        assert await weng._is_still_leader() is True
+        await weng._save_world_state(te_out)
+        assert credis.hashes["world:state"]["clock_multiplier"] == str(te_out["clock_multiplier"])
+        assert credis.hashes["world:state"]["clock_mode"] == "realtime"
+
+        # 3. DailyPlanService 并发唯一索引冲突经 SAVEPOINT 隔离，不中断后续角色生成
+        c1, c2 = UUID("01964000-0000-7000-8000-000000000801"), UUID("01964000-0000-7000-8000-000000000802")
+        created_titles: list[tuple[UUID, str]] = []
+
+        class _NestedSession:
+            @asynccontextmanager
+            async def begin_nested(self) -> Any:
+                yield self
+
+        @asynccontextmanager
+        async def _dp_factory() -> Any:
+            yield _NestedSession()
+
+        class _DpCharRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def get_active_characters(self) -> list[Any]:
+                return [
+                    SimpleNamespace(id=c1, name="A", traits={}, backstory=""),
+                    SimpleNamespace(id=c2, name="B", traits={}, backstory=""),
+                ]
+
+        class _DpPlanRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def get_character_ids_with_daily_plan_on(self, _d: Any) -> set[UUID]:
+                return set()
+
+            async def create_plan(self, cid: UUID, **fields: Any) -> None:
+                if cid == c1:
+                    raise IntegrityError("INSERT", {}, Exception("duplicate key"))
+                created_titles.append((cid, fields["title"]))
+
+        class _DpLLM:
+            async def structured_output(self, *_a: Any, **_kw: Any) -> dict[str, Any]:
+                return {"plans": [{"title": "去咖啡店"}]}
+
+        class _DpPrompts:
+            def render(self, *_a: Any, **_kw: Any) -> str:
+                return "plan"
+
+        import src.memory.daily_plan_service as dp_mod
+
+        monkeypatch.setattr(dp_mod, "CharacterRepository", _DpCharRepo)
+        monkeypatch.setattr(dp_mod, "PlanRepository", _DpPlanRepo)
+        dp_svc = DailyPlanService(_dp_factory, _DpLLM(), cast(Any, _DpPrompts()))
+        dp_count = await dp_svc.generate_for_all_characters(datetime(2026, 12, 27, 8, 0, tzinfo=WORLD_TIMEZONE))
+        assert dp_count == 1 and created_titles == [(c2, "去咖啡店")]
+
+        # 4. AuthMiddleware 遇到非 UTF-8 畸形 Authorization 头返回 401 而非 500
+        sent_status: list[int] = []
+
+        async def _noop_app(scope: Any, receive: Any, send: Any) -> None:
+            del scope, receive, send
+
+        async def _cap_send(msg: dict[str, Any]) -> None:
+            if msg.get("type") == "http.response.start":
+                sent_status.append(int(msg["status"]))
+
+        async def _noop_recv() -> dict[str, Any]:
+            return {"type": "http.request"}
+
+        await AuthMiddleware(_noop_app)(
+            {
+                "type": "http",
+                "path": "/api/v1/admin/status",
+                "method": "GET",
+                "headers": [(b"authorization", b"Bearer \xff\xfe")],
+            },
+            _noop_recv,
+            cast(Any, _cap_send),
+        )
+        assert sent_status == [401]
+
+        # 5. admin_characters 拒绝非字符串 yaml 载荷（422）+ Plan ORM 元数据索引齐全
+        monkeypatch.setattr(admin_mod, "get_redis", lambda: object())
+        with pytest.raises(HTTPException) as exc_422:
+            await admin_chars_api.import_character_card({"yaml": 123}, {"user_id": "admin", "role": "admin"})
+        assert exc_422.value.status_code == 422
+
+        plan_index_names = {idx.name for idx in cast(Any, Plan.__table__).indexes}
+        assert {"idx_plans_char_status", "uq_plans_daily_char_date", "idx_plans_source_user"} <= plan_index_names
+
+    async def test_world_quote_unwrapping_diary_empty_guard_daily_plan_savepoint_and_nonleader_tick_sync(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import asyncio
+        from datetime import UTC
+
+        from sqlalchemy.exc import IntegrityError
+
+        import src.core.character.perception as perc_mod
+        import src.memory.daily_plan_service as dp_mod
+        from src.actions import DecisionResult
+        from src.core.character.tick import CharacterTickEngine
+        from src.core.world.engine import WorldEngine
+        from src.db.models.plan import Plan
+        from src.memory.diary_service import DiaryService
+
+        # 1. _perceive_light 剥离 Redis world:state JSON 引号，_weather_move_multiplier 正常命中雨天惩罚
+        class _QuotedWorldRedis:
+            async def hgetall(self, key: str) -> dict[str, str]:
+                if key == "world:state":
+                    return {
+                        "tick_id": '"42"',
+                        "weather": '"rainy"',
+                        "world_time": '"2026-12-27T10:00:00+08:00"',
+                    }
+                return {"location": '"cafe"', "stamina": "80"}
+
+        class _StubCharRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def get_character_with_state(self, cid: UUID) -> Any:
+                return (
+                    SimpleNamespace(id=cid, name="林汐", traits={}, backstory=""),
+                    SimpleNamespace(
+                        location="cafe",
+                        stamina=80,
+                        satiety=70,
+                        mood="calm",
+                        mood_valence=0.1,
+                        mood_arousal=0.3,
+                        money=100,
+                        phone_battery=90,
+                        social_energy=70,
+                        inventory={},
+                        current_action=None,
+                    ),
+                )
+
+        @asynccontextmanager
+        async def _fake_perc_session() -> Any:
+            yield object()
+
+        import src.db.session as db_session_mod
+
+        monkeypatch.setattr(db_session_mod.db, "session", _fake_perc_session)
+        monkeypatch.setattr(perc_mod, "CharacterRepository", _StubCharRepo)
+        engine_stub = object.__new__(CharacterTickEngine)
+        engine_stub.redis = cast(Redis, _QuotedWorldRedis())
+        ctx = await engine_stub._perceive_light(CHAR_ID)
+        assert ctx["world"]["weather"] == "rainy"
+        assert ctx["world"]["tick_id"] == "42"
+        assert CharacterTickEngine._weather_move_multiplier({"world": {"weather": '"rainy"'}}) > 1.0
+
+        # 2. _maybe_structured_encounter 失锁后立即短路返回，不写 Redis 冷却
+        lost_ev = asyncio.Event()
+        lost_ev.set()
+        wait_dec = DecisionResult(action="wait", reason="发呆", params={}, duration=10)
+        res_dec = await engine_stub._maybe_structured_encounter(
+            CHAR_ID,
+            wait_dec,
+            {"state": {"social_energy": 80}, "nearby_characters": [{"id": str(UUID(int=2)), "name": "春树"}]},
+            lost=lost_ev,
+        )
+        assert res_dec.action == "wait"
+
+        # 3. DailyPlanService 单角色撞唯一约束由 SAVEPOINT 隔离，不中断其余角色
+        char_a = SimpleNamespace(id=UUID(int=101), name="甲", traits={}, backstory="")
+        char_b = SimpleNamespace(id=UUID(int=102), name="乙", traits={}, backstory="")
+        saved_plans: list[UUID] = []
+
+        class _SpPlanSession:
+            @asynccontextmanager
+            async def begin_nested(self) -> Any:
+                yield self
+
+        @asynccontextmanager
+        async def _dp_factory() -> Any:
+            yield _SpPlanSession()
+
+        class _DpCharRepo:
+            def __init__(self, s: Any) -> None:
+                del s
+
+            async def get_active_characters(self) -> list[Any]:
+                return [char_a, char_b]
+
+        class _DpPlanRepo:
+            def __init__(self, s: Any) -> None:
+                del s
+
+            async def get_character_ids_with_daily_plan_on(self, day: Any) -> set[UUID]:
+                del day
+                return set()
+
+            async def create_plan(self, cid: UUID, **_kw: Any) -> None:
+                if cid == char_a.id:
+                    raise IntegrityError("dup", {}, Exception("unique violation"))
+                saved_plans.append(cid)
+
+        class _DpLLM:
+            async def structured_output(self, prompt: str, schema: Any, model: str = "utility") -> dict[str, Any]:
+                del prompt, schema, model
+                return {"plans": [{"title": "去书店逛逛", "description": "看书", "reason": "放松"}]}
+
+        class _DpPrompts:
+            def render(self, name: str, **_kw: Any) -> str:
+                return name
+
+        monkeypatch.setattr(dp_mod, "CharacterRepository", _DpCharRepo)
+        monkeypatch.setattr(dp_mod, "PlanRepository", _DpPlanRepo)
+        dp_svc = dp_mod.DailyPlanService(_dp_factory, _DpLLM(), cast(Any, _DpPrompts()))
+        created_cnt = await dp_svc.generate_for_all_characters(datetime(2026, 12, 27, 8, 0, tzinfo=UTC))
+        assert created_cnt == 1 and saved_plans == [char_b.id]
+
+        # 4. DiaryService 拒绝落库空白正文且透传 newest_first=True
+        newest_flags: list[bool] = []
+        saved_diaries: list[dict[str, Any]] = []
+
+        class _DiaryMemRepo:
+            def __init__(self, s: Any) -> None:
+                del s
+
+            async def get_by_character_and_time_range(
+                self,
+                character_id: UUID,
+                start_date: datetime,
+                end_date: datetime,
+                limit: int = 100,
+                *,
+                newest_first: bool = False,
+            ) -> list[Any]:
+                del character_id, start_date, end_date, limit
+                newest_flags.append(newest_first)
+                return [SimpleNamespace(content="上午去了咖啡店")]
+
+        class _EmptyDiaryLLM:
+            async def structured_output(self, prompt: str, schema: Any) -> dict[str, Any]:
+                del prompt, schema
+                return {"title": None, "content": "   ", "mood": None}
+
+        monkeypatch.setattr("src.db.repositories.memory_repo.MemoryRepository", _DiaryMemRepo)
+        diary_svc = DiaryService(
+            session_factory=_fake_perc_session,
+            llm_client=_EmptyDiaryLLM(),
+            prompts=_DpPrompts(),
+        )
+
+        async def _capture_save(data: dict[str, Any]) -> None:
+            saved_diaries.append(data)
+
+        monkeypatch.setattr(diary_svc, "_save_diary", _capture_save)
+        empty_diary = await diary_svc.generate_diary(
+            CHAR_ID, "林汐", "month", world_now=datetime(2026, 12, 27, 23, 0, tzinfo=UTC)
+        )
+        assert empty_diary is None
+        assert saved_diaries == []
+        assert newest_flags == [True]
+
+        # 5. WorldEngine.execute_tick 非 Leader 调用前同步 Redis 最新 tick_id，防时钟倒退
+        class _TickSyncRedis:
+            async def hget(self, key: str, field: str) -> str:
+                assert key == "world:state" and field == "tick_id"
+                return '"150"'
+
+        we = WorldEngine(cast(Redis, _TickSyncRedis()))
+        we.tick_id = 3
+        we.is_leader = False
+        executed_ticks: list[int] = []
+
+        async def _fake_exec() -> None:
+            executed_ticks.append(we.tick_id)
+
+        monkeypatch.setattr(we, "_execute_tick", _fake_exec)
+        await we.execute_tick()
+        assert executed_ticks == [151]
+
+        # 6. Plan ORM 元数据包含 0002 部分索引，防止 alembic autogenerate 误报 DROP INDEX
+        plan_index_names = {idx.name for idx in cast(Any, Plan.__table__).indexes}
+        assert {"idx_plans_char_status", "uq_plans_daily_char_date", "idx_plans_source_user"} <= plan_index_names

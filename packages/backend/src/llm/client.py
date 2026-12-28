@@ -216,6 +216,8 @@ class LLMClient(EmbeddingMixin, MediaGenerationMixin):
 
             response, source_idx = await invoke_with_fallback(pool, _run_chat)
             used_model = pool.source(source_idx).model
+            if not getattr(response, "choices", None):
+                raise ValueError("LLM returned empty choices")
             content = str(response.choices[0].message.content or "")
             elapsed = time.perf_counter() - start_perf
 
@@ -418,6 +420,8 @@ class LLMClient(EmbeddingMixin, MediaGenerationMixin):
 
             response, source_idx = await invoke_with_fallback(self._source_pool, _run_mm)
             used_model = self._source_pool.source(source_idx).model
+            if not getattr(response, "choices", None):
+                raise ValueError("LLM returned empty choices")
             resp_content = str(response.choices[0].message.content or "")
             elapsed = time.perf_counter() - start_perf
 
@@ -502,6 +506,8 @@ class LLMClient(EmbeddingMixin, MediaGenerationMixin):
                     messages=cast(Any, messages),
                     response_format=cast(Any, {"type": "json_object"}),
                 )
+                if not getattr(resp, "choices", None):
+                    raise ValueError("LLM returned empty choices")
                 raw_text = _strip_json_fences(str(resp.choices[0].message.content or ""))
                 try:
                     payload = json.loads(raw_text)
@@ -555,7 +561,10 @@ class LLMClient(EmbeddingMixin, MediaGenerationMixin):
             await self._record_cost_control_failure(capability="chat", count_breaker=False)
             raise
         except Exception as e:
-            await self._record_cost_control_failure(capability="chat")
+            await self._record_cost_control_failure(
+                capability="chat",
+                count_breaker=not isinstance(e, OutputFormatError),
+            )
             from src.observability.metrics import LLM_CALL_TOTAL
 
             failed_model = pool.source(0).model
@@ -593,6 +602,8 @@ class LLMClient(EmbeddingMixin, MediaGenerationMixin):
                     messages=cast(Any, messages),
                     response_format=cast(Any, {"type": "json_object"}),
                 )
+                if not getattr(resp, "choices", None):
+                    raise ValueError("LLM returned empty choices")
                 raw_text = _strip_json_fences(str(resp.choices[0].message.content or ""))
                 try:
                     payload = json.loads(raw_text)
@@ -631,7 +642,10 @@ class LLMClient(EmbeddingMixin, MediaGenerationMixin):
             await self._record_cost_control_failure(capability="chat", count_breaker=False)
             raise
         except Exception as e:
-            await self._record_cost_control_failure(capability="chat")
+            await self._record_cost_control_failure(
+                capability="chat",
+                count_breaker=not isinstance(e, OutputFormatError),
+            )
             from src.observability.metrics import LLM_CALL_TOTAL
 
             LLM_CALL_TOTAL.labels(model=settings.model_chat, status="failed").inc()

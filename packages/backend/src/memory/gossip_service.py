@@ -178,19 +178,30 @@ class GossipService:
             trust_level=TrustLevel.GOSSIP_HEARSAY.value,
             skip_llm_scoring=True,
         )
-        # 同步沉淀带 source_character_id 与低可信标签的传闻事实（CharacterFactService 自动拦截覆写一手观察）
+        # 同步沉淀带 source_character_id 与低可信标签的传闻事实（独立 SAVEPOINT 隔离，失败不污染外层主事务）
         if created is not None and hasattr(self.session, "execute") and hasattr(self.session, "add"):
             try:
                 from src.memory.fact_ledger_service import CharacterFactService
 
-                await CharacterFactService(self.session).upsert_fact(
-                    character_id,
-                    subject=str(friend_name),
-                    predicate="邻里传闻",
-                    content=snippet,
-                    trust_level=TrustLevel.GOSSIP_HEARSAY.value,
-                    source_character_id=source.character_id,
-                )
+                if hasattr(self.session, "begin_nested"):
+                    async with self.session.begin_nested():
+                        await CharacterFactService(self.session).upsert_fact(
+                            character_id,
+                            subject=str(friend_name),
+                            predicate="邻里传闻",
+                            content=snippet,
+                            trust_level=TrustLevel.GOSSIP_HEARSAY.value,
+                            source_character_id=source.character_id,
+                        )
+                else:
+                    await CharacterFactService(self.session).upsert_fact(
+                        character_id,
+                        subject=str(friend_name),
+                        predicate="邻里传闻",
+                        content=snippet,
+                        trust_level=TrustLevel.GOSSIP_HEARSAY.value,
+                        source_character_id=source.character_id,
+                    )
             except Exception as exc:
                 logger.debug("gossip_fact_ledger_sync_skipped", error=str(exc))
         return created

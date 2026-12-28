@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy.exc import IntegrityError
 from structlog import get_logger
 
 from src.db.repositories import CharacterRepository, PlanRepository
@@ -62,28 +63,56 @@ class DailyPlanService:
             )
             if not plans:
                 continue
-            async with self.session_factory() as session:
-                plan_repo = PlanRepository(session)
-                count_for_char = 0
-                for item in plans:
-                    await plan_repo.create_plan(
-                        char_id,
-                        title=item["title"],
-                        description=item["description"],
-                        reason=item["reason"],
-                        type="daily",
-                        priority=3,
-                        plan_date=day_key,
-                    )
-                    count_for_char += 1
-                created += count_for_char
-                if count_for_char:
-                    logger.info(
-                        "daily_plan_created",
-                        character_id=str(char_id),
-                        count=count_for_char,
-                        day=str(day_key),
-                    )
+            try:
+                async with self.session_factory() as session:
+                    plan_repo = PlanRepository(session)
+                    count_for_char = 0
+                    for item in plans:
+                        if hasattr(session, "begin_nested"):
+                            try:
+                                async with session.begin_nested():
+                                    await plan_repo.create_plan(
+                                        char_id,
+                                        title=item["title"],
+                                        description=item["description"],
+                                        reason=item["reason"],
+                                        type="daily",
+                                        priority=3,
+                                        plan_date=day_key,
+                                    )
+                                    count_for_char += 1
+                            except IntegrityError:
+                                logger.info(
+                                    "daily_plan_concurrent_duplicate_skipped",
+                                    character_id=str(char_id),
+                                    title=item["title"],
+                                    day=str(day_key),
+                                )
+                        else:
+                            await plan_repo.create_plan(
+                                char_id,
+                                title=item["title"],
+                                description=item["description"],
+                                reason=item["reason"],
+                                type="daily",
+                                priority=3,
+                                plan_date=day_key,
+                            )
+                            count_for_char += 1
+                    created += count_for_char
+                    if count_for_char:
+                        logger.info(
+                            "daily_plan_created",
+                            character_id=str(char_id),
+                            count=count_for_char,
+                            day=str(day_key),
+                        )
+            except IntegrityError:
+                logger.info(
+                    "daily_plan_concurrent_duplicate_skipped",
+                    character_id=str(char_id),
+                    day=str(day_key),
+                )
         if created:
             logger.info("daily_plans_generated", day=str(day_key), count=created)
         return created

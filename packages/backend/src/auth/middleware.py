@@ -191,10 +191,10 @@ class AuthMiddleware:
                     await self.app(scope, receive, send)
                     return
 
-        # 从 headers 中提取 Authorization
+        # 从 headers 中提取 Authorization（按 RFC 7230 用 latin-1 解码，防止非 UTF-8 畸形头触发 500）
         headers = dict(scope.get("headers", []))
-        auth_header = headers.get(b"authorization", b"").decode()
-        api_key_header = headers.get(b"x-api-key", b"").decode()
+        auth_header = headers.get(b"authorization", b"").decode("latin-1")
+        api_key_header = headers.get(b"x-api-key", b"").decode("latin-1")
 
         authenticated = False
         auth_parts = auth_header.split(" ", 1)

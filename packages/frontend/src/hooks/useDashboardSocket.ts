@@ -81,17 +81,18 @@ export function useDashboardSocket() {
     const applyFrame = (msg: DashboardMessage) => {
       const worldChanged = qcRef.current.getQueryData(queryKeys.world) !== undefined;
       if (worldChanged) {
-        qcRef.current.setQueryData(queryKeys.world, (old: unknown) =>
-          old && typeof old === "object"
-            ? {
-                ...old,
-                tick_id: msg.world.tick_id,
-                world_time: msg.world.world_time,
-                weather: msg.world.weather,
-                temperature: msg.world.temperature ?? (old as { temperature?: number }).temperature,
-              }
-            : old,
-        );
+        qcRef.current.setQueryData(queryKeys.world, (old: unknown) => {
+          if (!old || typeof old !== "object") return old;
+          const prev = old as { temperature?: number; day_phase?: string | null };
+          return {
+            ...old,
+            tick_id: msg.world.tick_id,
+            world_time: msg.world.world_time,
+            weather: msg.world.weather,
+            temperature: msg.world.temperature ?? prev.temperature,
+            day_phase: msg.world.day_phase ?? prev.day_phase,
+          };
+        });
       }
       // 同步本地健康缓存中的 world_tick，避免每 5s 收到 WS 帧就反向触发 HTTP /health 轮询
       qcRef.current.setQueryData(queryKeys.health, (old: unknown) =>

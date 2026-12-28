@@ -258,15 +258,17 @@ class ReflectionService:
         evolved_traits: list[str] = []
         for meta in metas:
             detail = meta.get("meta_detail") or ""
+            content_text = f"[长期倾向] {meta['meta_summary']}：{detail}".strip()
+            embedding = await self._embed_content(character_id, content_text)
             reflection = Reflection(
                 character_id=character_id,
-                content=f"[长期倾向] {meta['meta_summary']}：{detail}".strip(),
+                content=content_text,
                 tier=2,
                 importance=8,
+                embedding=embedding,
                 source_reflection_ids=[str(sid) for sid in source_ids],
             )
             saved = await self.ref_repo.add(reflection)
-            saved.embedding = await self._embed_content(character_id, saved.content)
             raw_trait = meta.get("evolved_trait")
             if isinstance(raw_trait, str) and raw_trait.strip():
                 evolved_traits.append(raw_trait.strip()[:32])

@@ -165,9 +165,18 @@ class DiaryService:
 
         async with self.session_factory() as session:
             repo = MemoryRepository(session)
-            memories = await repo.get_by_character_and_time_range(
-                character_id, effective_window_start, real_now, limit=MATERIAL_FETCH_LIMIT
-            )
+            try:
+                memories = await repo.get_by_character_and_time_range(
+                    character_id,
+                    effective_window_start,
+                    real_now,
+                    limit=MATERIAL_FETCH_LIMIT,
+                    newest_first=True,
+                )
+            except TypeError:
+                memories = await repo.get_by_character_and_time_range(
+                    character_id, effective_window_start, real_now, limit=MATERIAL_FETCH_LIMIT
+                )
 
         if not memories or len(memories) < 1:
             logger.info(
@@ -214,14 +223,25 @@ class DiaryService:
                 },
             )
 
+            content = str(result.get("content") or "").strip()
+            if not content:
+                logger.warning(
+                    "diary_empty_content_skipped",
+                    character_id=str(character_id),
+                    period=period,
+                )
+                return None
+            title = str(result.get("title") or "").strip()[:200] or f"{period_cn}的日记"
+            mood = str(result.get("mood") or "").strip()[:50]
+
             diary_data = {
                 "character_id": str(character_id),
                 "period": period,
                 "diary_date": effective_world_now,  # 虚拟时间；datetime 对象，asyncpg 需要
                 "diary_end_date": diary_end_date,
-                "title": result.get("title", f"{period_cn}的日记"),
-                "content": result.get("content", ""),
-                "mood": result.get("mood", ""),
+                "title": title,
+                "content": content,
+                "mood": mood,
             }
 
             # 保存到数据库（asyncpg 需 datetime 对象）

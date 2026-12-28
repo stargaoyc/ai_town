@@ -8,7 +8,7 @@ LLM 决策时可返回 planChanges，更新此表。
 from datetime import date, datetime
 from uuid import UUID
 
-from sqlalchemy import Date, ForeignKey, Index, Integer, String, Text, func
+from sqlalchemy import Date, ForeignKey, Index, Integer, String, Text, func, text
 from sqlalchemy.dialects.postgresql import TIMESTAMP
 from sqlalchemy.orm import Mapped, mapped_column
 from uuid6 import uuid7
@@ -34,9 +34,24 @@ class Plan(Base):
     """
 
     __tablename__ = "plans"
-    # 0016 迁移补建（此前 data-model.md 声称存在但从未创建）：
-    # get_active_plans 每 Tick 每角色一次，是最热的缺失索引
-    __table_args__ = (Index("idx_plans_char_status", "character_id", "status"),)
+    # 同步 0002 迁移 DDL 的全部索引，保证 Base.metadata 与物理库一致（防 autogenerate 误报 DROP）
+    __table_args__ = (
+        Index("idx_plans_char_status", "character_id", "status"),
+        Index(
+            "uq_plans_daily_char_date",
+            "character_id",
+            "plan_date",
+            "title",
+            unique=True,
+            postgresql_where=text("type = 'daily' AND plan_date IS NOT NULL"),
+        ),
+        Index(
+            "idx_plans_source_user",
+            "character_id",
+            "source_user_id",
+            postgresql_where=text("source_user_id IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid7)
     character_id: Mapped[UUID] = mapped_column(ForeignKey("characters.id", ondelete="CASCADE"), comment="所属角色")

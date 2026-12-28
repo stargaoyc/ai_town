@@ -139,13 +139,15 @@ class TimeEvolution(WorldEvolution):
             step_minutes=step_minutes,
         )
 
-        # 返回需要合并到 world:state 主哈希的摘要字段
+        # 返回需要合并到 world:state 主哈希的摘要字段（透传 clock_multiplier 供事件驱动唤醒与实时模式一致）
         return {
             "current_time": new_time.isoformat(),
             "world_time": new_time.isoformat(),
             "day_phase": day_phase,
             "season": season,
             "tick_id": tick_id,
+            "clock_multiplier": clock_multiplier,
+            "clock_mode": clock_mode,
         }
 
 
@@ -157,10 +159,16 @@ def get_clock_multiplier(state: dict[str, Any] | None) -> float:
     """
     if state:
         raw = state.get("clock_multiplier")
-        try:
-            value = float(raw)  # type: ignore[arg-type]
-            if value > 0:
-                return value
-        except (TypeError, ValueError):
-            pass
-    return settings.world_tick_minutes / settings.world_tick_seconds
+        if raw is None:
+            raw = state.get(b"clock_multiplier")  # type: ignore[call-overload]
+        if raw is not None:
+            try:
+                text = raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)
+                value = float(text.strip().strip('"'))
+                if value > 0:
+                    return value
+            except (TypeError, ValueError):
+                pass
+    if (settings.world_clock_mode or "").strip().lower() == "realtime":
+        return 1.0 / 60.0
+    return settings.world_tick_minutes / max(settings.world_tick_seconds, 1)
