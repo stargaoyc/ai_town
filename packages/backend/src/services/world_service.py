@@ -43,9 +43,15 @@ class WorldService:
         if not redis:
             return None
 
-        state = await redis.hgetall("world:state")
+        raw_state = await redis.hgetall("world:state")
+        state: dict[str, Any] = {
+            (k.decode("utf-8") if isinstance(k, bytes | bytearray) else str(k)): (
+                v.decode("utf-8") if isinstance(v, bytes | bytearray) else v
+            )
+            for k, v in (raw_state or {}).items()
+        }
         tick_id = 0
-        raw_tick_val = state.get("tick_id") if state else None
+        raw_tick_val = state.get("tick_id")
         if raw_tick_val is not None:
             try:
                 tick_id = int(str(raw_tick_val).strip().strip('"'))
@@ -113,7 +119,10 @@ class WorldService:
                     try:
                         raw_tick = await redis.hget("world:state", "tick_id")
                         if raw_tick:
-                            end_tick = int(str(raw_tick).strip().strip('"'))
+                            tick_text = (
+                                raw_tick.decode("utf-8") if isinstance(raw_tick, bytes | bytearray) else str(raw_tick)
+                            )
+                            end_tick = int(tick_text.strip().strip('"'))
                     except Exception:
                         pass
 

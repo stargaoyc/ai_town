@@ -119,6 +119,8 @@ class OpenAICompatibleTTSProvider:
             timeout=self.timeout,
         )
         resp.raise_for_status()
+        if not resp.content:
+            raise RuntimeError("TTS upstream returned empty audio payload")
         content_type = resp.headers.get("content-type") or f"audio/{'mpeg' if fmt == 'mp3' else fmt}"
         logger.info(
             "tts_synthesized",

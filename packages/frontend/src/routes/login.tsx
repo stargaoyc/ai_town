@@ -51,13 +51,14 @@ function LoginPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!username.trim() || !password.trim()) {
+    if (!username.trim() || !password) {
       setError("请输入账号和密码");
       return;
     }
     setLoading(true);
     setError("");
-    const result = await login(username.trim(), password.trim());
+    // 密码保留原始字符（禁止 trim，与后端登录校验一致，避免含首尾空格的密钥无法登录）
+    const result = await login(username.trim(), password);
     setLoading(false);
     if (result.success) {
       // 使用硬跳转确保完全重新初始化（避免界面不完整）

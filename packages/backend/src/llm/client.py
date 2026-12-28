@@ -406,6 +406,8 @@ class LLMClient(EmbeddingMixin, MediaGenerationMixin):
         content: str | list[str | dict[Any, Any]],
     ) -> str:
         """多模态对话（文本 + 图像理解）。"""
+        if settings.llm_mock_enabled:
+            return "嗯，我看清这张图啦，挺有意思的呢。"
         blocks: list[Any] = [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
         start_perf = time.perf_counter()
         await self._check_cost_control(capability="chat")

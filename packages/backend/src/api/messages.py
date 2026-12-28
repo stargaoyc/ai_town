@@ -486,7 +486,8 @@ async def get_message_stats(
 
         by_day_stmt = (
             select(
-                func.to_char(Message.created_at, "YYYY-MM-DD").label("date"),
+                # 显式按 Asia/Shanghai 切分日界，避免云托管 PG（默认 UTC）出现 8 小时统计错位
+                func.to_char(func.timezone("Asia/Shanghai", Message.created_at), "YYYY-MM-DD").label("date"),
                 func.count(Message.id).label("messages"),
                 func.coalesce(func.sum(Message.tokens), 0).label("tokens"),
                 func.coalesce(func.sum(Message.cost), 0).label("cost"),

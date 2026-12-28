@@ -48,6 +48,8 @@ function ImportPage() {
       setResult(null);
     };
     reader.readAsText(file);
+    // 重置 input.value，允许修复同名 YAML 文件后再次选择触发 onChange
+    e.target.value = "";
   };
 
   // 触发文件选择

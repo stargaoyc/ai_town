@@ -151,6 +151,14 @@ class TimeEvolution(WorldEvolution):
         }
 
 
+def current_clock_pace() -> tuple[float, str]:
+    """返回当前配置下的 (clock_multiplier, clock_mode) 规范快照，供时间重置与演化共用。"""
+    clock_mode = (settings.world_clock_mode or "accelerated").strip().lower()
+    if clock_mode == "realtime":
+        return round(1.0 / 60.0, 6), "realtime"
+    return round(settings.world_tick_minutes / max(settings.world_tick_seconds, 1), 6), "accelerated"
+
+
 def get_clock_multiplier(state: dict[str, Any] | None) -> float:
     """从时间状态哈希读取时钟倍率（虚拟分钟/真实秒）；缺省按当前配置计算
 

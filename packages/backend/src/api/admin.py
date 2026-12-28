@@ -259,31 +259,26 @@ async def reset_world_time(
     await redis.hdel("world:state", "world_time", "day_phase", "season")
     await clear_wakeup_schedule(redis)
 
-    # 如果指定了新时间，直接写入（保留单调递增的 world_engine.tick_id，避免重置为 0 引发事件唯一键冲突）
+    # 如果指定了新时间，直接写入（保留单调递增的 world_engine.tick_id 与当前时钟节奏，防重置后唤醒倍率丢失）
     if parsed_new_time is not None:
+        from src.core.world.evolutions.time_evolution import current_clock_pace
+
         parsed = parsed_new_time
         preserved_tick_id = str(world_engine.tick_id)
         new_day_phase = compute_day_phase(parsed.hour)
         new_season = compute_season(parsed.month)
-        await redis.hset(
-            TIME_KEY,
-            mapping={
-                "world_time": parsed.isoformat(),
-                "tick_id": preserved_tick_id,
-                "day_phase": new_day_phase,
-                "season": new_season,
-            },
-        )
-        # 同步到主哈希（含 day_phase 与 season，确保前端地图与仪表盘立即生效）
-        await redis.hset(
-            "world:state",
-            mapping={
-                "world_time": parsed.isoformat(),
-                "tick_id": preserved_tick_id,
-                "day_phase": new_day_phase,
-                "season": new_season,
-            },
-        )
+        clock_mult, clock_mode = current_clock_pace()
+        reset_mapping: dict[Any, Any] = {
+            "world_time": parsed.isoformat(),
+            "tick_id": preserved_tick_id,
+            "day_phase": new_day_phase,
+            "season": new_season,
+            "clock_multiplier": str(clock_mult),
+            "clock_mode": clock_mode,
+        }
+        await redis.hset(TIME_KEY, mapping=reset_mapping)
+        # 同步到主哈希（含 day_phase / season / clock_multiplier，确保地图、仪表盘与唤醒队列立即一致）
+        await redis.hset("world:state", mapping=reset_mapping)
         logger.info("world_time_reset", old_time=old_time, new_time=parsed.isoformat(), source="api_specified")
         return {
             "message": "World time reset successfully",
@@ -327,7 +322,13 @@ async def get_admin_status(user: AdminOrOperator) -> dict[str, Any]:
         try:
             time_state = await redis.hgetall("world:state:time")
             if time_state:
-                wt_raw = time_state.get("world_time", "")
+                decoded_ts = {
+                    (k.decode("utf-8") if isinstance(k, bytes | bytearray) else str(k)): (
+                        v.decode("utf-8") if isinstance(v, bytes | bytearray) else v
+                    )
+                    for k, v in time_state.items()
+                }
+                wt_raw = str(decoded_ts.get("world_time", ""))
                 try:
                     parsed = json.loads(wt_raw)
                     current_world_time = parsed if isinstance(parsed, str) else wt_raw
@@ -335,10 +336,14 @@ async def get_admin_status(user: AdminOrOperator) -> dict[str, Any]:
                     current_world_time = wt_raw
             if not cluster_world_running:
                 ws = await redis.hgetall("world:state")
-                parsed_ws_tick = _parse_tick_id(ws.get("tick_id") if ws else None)
-                if parsed_ws_tick is not None:
-                    cluster_tick_id = parsed_ws_tick
-                    cluster_world_running = True
+                if ws:
+                    decoded_ws = {
+                        (k.decode("utf-8") if isinstance(k, bytes | bytearray) else str(k)): v for k, v in ws.items()
+                    }
+                    parsed_ws_tick = _parse_tick_id(decoded_ws.get("tick_id"))
+                    if parsed_ws_tick is not None:
+                        cluster_tick_id = parsed_ws_tick
+                        cluster_world_running = True
         except Exception:
             pass
     return {

@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Delete, delete, false, or_, select, tuple_
+from sqlalchemy import ColumnElement, Delete, and_, delete, false, or_, select, tuple_
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from structlog import get_logger
@@ -156,8 +156,11 @@ async def run_cognition_retention_cycle(session_factory: Any | None = None) -> d
             factory,
             lambda: _pk_batched_delete(
                 PersonMemoryEntry,
-                or_(PersonMemoryEntry.compacted.is_(True), PersonMemoryEntry.invalidated_at.is_not(None)),
-                PersonMemoryEntry.created_at < pm_cutoff,
+                # 已压缩条目按 created_at 计龄；用户刚遗忘/纠正的条目按 invalidated_at 计龄，保留完整审计窗口
+                or_(
+                    and_(PersonMemoryEntry.compacted.is_(True), PersonMemoryEntry.created_at < pm_cutoff),
+                    and_(PersonMemoryEntry.invalidated_at.is_not(None), PersonMemoryEntry.invalidated_at < pm_cutoff),
+                ),
                 batch_size=batch_size,
             ),
             batch_size,
@@ -454,6 +457,8 @@ async def _summarize_group_items(
         if text.startswith("```"):
             text = "\n".join(ln for ln in text.split("\n") if not ln.startswith("```")).strip()
         start, end = text.find("{"), text.rfind("}") + 1
+        if start == -1 or end <= start:
+            return None
         parsed = json.loads(text[start:end])
         digest = parsed.get("digest")
         return digest.strip() if isinstance(digest, str) and digest.strip() else None

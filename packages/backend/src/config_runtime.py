@@ -201,26 +201,34 @@ async def load_runtime_config(redis: Redis) -> RuntimeConfig:
     return _instance
 
 
+async def _read_base_overrides(redis: Redis) -> dict[str, Any]:
+    """写前读取 Redis 最新覆盖快照，防止多副本并发更新运行时配置互相覆写丢失。"""
+    base = get_runtime_config().model_dump()
+    if not hasattr(redis, "get"):
+        return base
+    try:
+        raw = await redis.get(_CONFIG_OVERRIDES_KEY)
+        if raw is None:
+            return base
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            fresh = {k: None for k in RuntimeConfig.model_fields}
+            for k in RuntimeConfig.model_fields:
+                if k in data and data[k] is not None:
+                    fresh[k] = data[k]
+            return fresh
+    except Exception as exc:
+        logger.debug("runtime_config_preread_fallback_local", error=str(exc))
+    return base
+
+
 async def update_runtime_config(
     redis: Redis,
     updates: dict[str, Any],
 ) -> dict[str, Any]:
-    """更新运行时配置（通过 Pydantic 校验后写入 Redis）
-
-    Args:
-        redis: Redis 客户端
-        updates: 配置更新字典
-
-    Returns:
-        更新后的配置项 {key: value}
-
-    Raises:
-        ValueError: 校验失败时
-    """
-    config = get_runtime_config()
-
-    # 合并现有值 + 新值，整体校验
-    merged = config.model_dump()
+    """更新运行时配置（先读 Redis 最新覆盖防多副本丢写，Pydantic 校验后落盘并广播）。"""
+    # 合并 Redis 最新覆盖值 + 新值，整体校验
+    merged = await _read_base_overrides(redis)
     for key, value in updates.items():
         if key not in RuntimeConfig.model_fields:
             continue
@@ -274,8 +282,7 @@ async def reset_runtime_config(
     if key not in RuntimeConfig.model_fields:
         raise KeyError(f"Unknown config key: {key}")
 
-    config = get_runtime_config()
-    merged = config.model_dump()
+    merged = await _read_base_overrides(redis)
 
     # 从 Settings 新实例读取原始默认值（Settings 是 pydantic-settings，从 .env 读取必填字段）
     default_val = getattr(Settings(), key)  # type: ignore[call-arg]

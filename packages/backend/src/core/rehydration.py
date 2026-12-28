@@ -118,8 +118,7 @@ async def rehydrate_states(redis: Redis) -> None:
             mapping["day_phase"] = day_phase
             mapping["season"] = season
             if not await redis.exists(TIME_KEY):
-                pipe = redis.pipeline(transaction=False)
-                pipe.hset(
+                await redis.hset(
                     TIME_KEY,
                     mapping={
                         "world_time": wt_iso,
@@ -130,7 +129,6 @@ async def rehydrate_states(redis: Redis) -> None:
                         "clock_multiplier": str(clock_mult),
                     },
                 )
-                await pipe.execute()
         await redis.hset("world:state", mapping=mapping)  # type: ignore[arg-type]
         logger.info("rehydrated_world_state", tick_id=snapshot.tick_id)
 

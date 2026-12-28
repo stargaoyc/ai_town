@@ -2989,3 +2989,195 @@ class TestTownEndpointsRegressions:
         assert any("nonexistent_tag" in err for err in bad_report.errors)
         assert any("幽灵居民" in err for err in bad_report.errors)
         assert any("ghost_scene" in err for err in bad_report.errors)
+
+    async def test_standby_defer_ack_world_reset_clock_pace_stats_tz_world_bytes_modules_and_mock_mm(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.api.messages as messages_api
+        import src.api.system as sys_api
+        import src.messaging.event_subscriber as ev_mod
+        from src.llm.client import LLMClient
+        from src.messaging.event_subscriber import CHANNEL_ADMIN_COMMAND, DomainEventSubscriber
+        from src.services.world_service import WorldService
+        from src.tools.registry import invalidate_enabled_cache
+
+        # 1. HA 同分片备节点收到 world.tick 时：不 XACK 也不写入 _seen_event_ids，晋升 Leader 后可认领执行
+        acked_ids: list[str] = []
+
+        class _StandbyStreamRedis:
+            def __init__(self) -> None:
+                self.hashes: dict[str, dict[str, Any]] = {}
+
+            async def xack(self, _stream: str, _group: str, *ids: str) -> int:
+                acked_ids.extend(ids)
+                return len(ids)
+
+            async def delete(self, *_keys: str) -> int:
+                return 1
+
+            async def hdel(self, *_args: Any) -> int:
+                return 1
+
+            async def hset(self, key: str, mapping: dict[str, Any] | None = None, **_kw: Any) -> int:
+                if mapping:
+                    self.hashes.setdefault(key, {}).update(mapping)
+                return 1
+
+        standby_redis = _StandbyStreamRedis()
+        exec_ticks: list[int] = []
+
+        class _FakeWorldEngine:
+            def __init__(self, is_leader: bool) -> None:
+                self.is_leader = is_leader
+                self.tick_id = 77
+
+            async def _is_still_leader(self) -> bool:
+                return self.is_leader
+
+            async def execute_tick(self) -> None:
+                self.tick_id += 1
+                exec_ticks.append(self.tick_id)
+
+        fake_we = _FakeWorldEngine(is_leader=False)
+        monkeypatch.setattr(ev_mod, "get_world_engine", lambda: fake_we)
+        sub = DomainEventSubscriber(cast(Redis, standby_redis), handle_shares=False, handle_admin_commands=True)
+        payload = json.dumps({"id": "evt-wt-1", "payload": {"command": "world.tick", "origin": "api-1"}})
+        processed = await sub._process_stream_messages([("10-1", {"event_type": "admin.command", "data": payload})])
+        assert processed == 0
+        assert acked_ids == []
+        assert "evt-wt-1" not in sub._seen_event_ids
+
+        # 晋升为 Leader 后重新认领同一消息即可成功执行并 XACK
+        fake_we.is_leader = True
+        processed2 = await sub._process_stream_messages([("10-1", {"event_type": "admin.command", "data": payload})])
+        assert processed2 == 1
+        assert acked_ids == ["10-1"]
+        assert exec_ticks == [78]
+
+        # 2. world.reset_time 远程重置时同步写入 clock_multiplier 与 clock_mode
+        monkeypatch.setattr(settings, "world_clock_mode", "realtime", raising=False)
+        reset_payload = json.dumps(
+            {
+                "id": "evt-reset-1",
+                "payload": {
+                    "command": "world.reset_time",
+                    "new_time": "2026-12-28T09:00:00+08:00",
+                    "origin": "api-1",
+                },
+            }
+        )
+        ok_reset = await sub.handle_message(CHANNEL_ADMIN_COMMAND, reset_payload)
+        assert ok_reset is True
+        assert standby_redis.hashes["world:state"]["clock_mode"] == "realtime"
+        assert standby_redis.hashes["world:state:time"]["clock_mode"] == "realtime"
+        assert float(standby_redis.hashes["world:state"]["clock_multiplier"]) == pytest.approx(round(1.0 / 60.0, 6))
+
+        # 3. get_message_stats 的按日分组显式包含 timezone('Asia/Shanghai', ...)
+        import inspect
+
+        stats_src = inspect.getsource(messages_api.get_message_stats)
+        assert 'func.timezone("Asia/Shanghai"' in stats_src
+
+        # 4. WorldService 兼容 Redis bytes 键与值，health() 同理
+        class _BytesWorldRedis:
+            async def ping(self) -> bool:
+                return True
+
+            async def hgetall(self, key: str) -> dict[Any, Any]:
+                del key
+                return {
+                    b"tick_id": b'"99"',
+                    b"world_time": b'"2026-12-28T10:00:00+08:00"',
+                    b"weather": b'"snowy"',
+                    b"temperature": b'"-2"',
+                }
+
+            async def hget(self, key: str, field: str) -> Any:
+                del key, field
+                return b'"99"'
+
+        class _CountSession:
+            async def execute(self, stmt: Any) -> Any:
+                del stmt
+                return SimpleNamespace(scalar_one=lambda: 6, scalars=lambda: [])
+
+        monkeypatch.setattr("src.services.world_service.get_redis", lambda: _BytesWorldRedis())
+        monkeypatch.setattr("src.services.world_service.get_world_engine", lambda: None)
+        ws_out = await WorldService(cast(Any, _CountSession())).get_world_state()
+        assert ws_out is not None
+        assert ws_out["tick_id"] == 99
+        assert ws_out["weather"] == "snowy"
+        assert ws_out["temperature"] == -2
+        assert ws_out["active_characters"] == 6
+
+        # 5. /api/v1/modules 对禁用工具命名空间（如 media）如实报告 stopped
+        invalidate_enabled_cache()
+        monkeypatch.setattr(settings, "media_tools_enabled", False, raising=False)
+        monkeypatch.setattr("src.tools.registry._get_redis", lambda: None)
+        monkeypatch.setattr(sys_api, "get_redis", lambda: None)
+        mods = await sys_api.list_modules()
+        mod_status = {m["name"]: m["status"] for m in mods["data"]}
+        assert mod_status["tools.media"] == "stopped"
+        assert mod_status["tools.shop"] == "running"
+        invalidate_enabled_cache()
+
+        # 6. LLMClient.multimodal_chat 遵守 llm_mock_enabled 离线演示开关
+        monkeypatch.setattr(settings, "llm_mock_enabled", True, raising=False)
+        mm_client = object.__new__(LLMClient)
+        mm_reply = await mm_client.multimodal_chat([{"type": "text", "text": "看看这张图"}])
+        assert isinstance(mm_reply, str) and len(mm_reply) > 0
+
+        # 7. update_runtime_config / reset_runtime_config 写前读取 Redis 最新覆盖，防多副本互相覆写丢配置
+        import src.config_runtime as cfg_mod
+        from src.scheduler.retention import run_cognition_retention_cycle
+        from src.voice.tts import OpenAICompatibleTTSProvider
+
+        class _MultiReplicaCfgRedis:
+            def __init__(self) -> None:
+                # 模拟副本 A 已写入 world_tick_seconds=45，而当前副本内存 _instance 仍滞后为空
+                self.kv: dict[str, str] = {cfg_mod._CONFIG_OVERRIDES_KEY: json.dumps({"world_tick_seconds": 45})}
+
+            async def get(self, key: str) -> str | None:
+                return self.kv.get(key)
+
+            async def set(self, key: str, value: str) -> bool:
+                self.kv[key] = value
+                return True
+
+            async def publish(self, _ch: str, _payload: str) -> int:
+                return 1
+
+        orig_story = settings.story_director_enabled
+        orig_wt_sec = settings.world_tick_seconds
+        monkeypatch.setattr(cfg_mod, "_instance", cfg_mod.RuntimeConfig())
+        mr_redis = _MultiReplicaCfgRedis()
+        try:
+            await cfg_mod.update_runtime_config(cast(Redis, mr_redis), {"story_director_enabled": False})
+            stored = json.loads(mr_redis.kv[cfg_mod._CONFIG_OVERRIDES_KEY])
+            assert stored["world_tick_seconds"] == 45
+            assert stored["story_director_enabled"] is False
+        finally:
+            settings.story_director_enabled = orig_story
+            settings.world_tick_seconds = orig_wt_sec
+            monkeypatch.setattr(cfg_mod, "_instance", cfg_mod.RuntimeConfig())
+
+        # 8. run_cognition_retention_cycle 对失效 PersonMemoryEntry 按 invalidated_at 计龄（保留刚遗忘条目审计窗）
+        cognition_src = inspect.getsource(run_cognition_retention_cycle)
+        assert "PersonMemoryEntry.invalidated_at < pm_cutoff" in cognition_src
+
+        # 9. OpenAICompatibleTTSProvider 拦截上游 200 空音频字节，避免前端静默播放失败
+        class _EmptyAudioResp:
+            content = b""
+            headers: dict[str, str] = {"content-type": "audio/mpeg"}
+
+            def raise_for_status(self) -> None:
+                return None
+
+        class _EmptyAudioClient:
+            async def post(self, *_a: Any, **_kw: Any) -> _EmptyAudioResp:
+                return _EmptyAudioResp()
+
+        monkeypatch.setattr("src.voice.tts._get_shared_http_client", lambda: _EmptyAudioClient())
+        tts = OpenAICompatibleTTSProvider(base_url="https://tts.example/v1", api_key="sk-test")
+        with pytest.raises(RuntimeError, match="empty audio"):
+            await tts.synthesize("你好")

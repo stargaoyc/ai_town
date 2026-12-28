@@ -69,8 +69,14 @@ async def health() -> HealthOut:
         if redis_alive:
             try:
                 # API-only 模式下由独立 Worker 推进世界，直接从 Redis world:state 读取全局时钟
-                ws = await redis.hgetall("world:state")
-                if ws:
+                ws_raw = await redis.hgetall("world:state")
+                if ws_raw:
+                    ws = {
+                        (k.decode("utf-8") if isinstance(k, bytes | bytearray) else str(k)): (
+                            v.decode("utf-8") if isinstance(v, bytes | bytearray) else v
+                        )
+                        for k, v in ws_raw.items()
+                    }
                     if not world_tick and ws.get("tick_id"):
                         try:
                             world_tick = int(str(ws["tick_id"]).strip().strip('"'))
@@ -367,13 +373,22 @@ async def list_modules() -> dict[str, Any]:
         },
     ]
 
-    # 计算工具命名空间模块状态（原 MCP Server，已内联到后端进程）
+    # 计算工具命名空间模块真实启用状态（与 /api/v1/tools/servers 口径一致，禁用时展示 stopped）
+    from src.api.tools import _namespace_tools
+    from src.tools import get_enabled_tools
+
+    try:
+        enabled_tools = await get_enabled_tools()
+    except Exception:
+        enabled_tools = set()
     for cfg in _TOOL_NAMESPACES:
+        ns_tools = _namespace_tools(cfg["name"])
+        ns_enabled = any(t in enabled_tools for t in ns_tools) if ns_tools else False
         modules.append(
             {
                 "name": f"tools.{cfg['name']}",
                 "type": "tools",
-                "status": "running",
+                "status": "running" if ns_enabled else "stopped",
                 "description": cfg["description"],
             }
         )

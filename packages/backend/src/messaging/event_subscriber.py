@@ -150,12 +150,21 @@ class DomainEventSubscriber:
             }
             event_type = decoded_fields.get("event_type", "")
             raw_data = decoded_fields.get("data", "")
+            defer_ack = False
             if event_type and raw_data:
                 channel = f"{OUTBOX_PUBSUB_PREFIX}{event_type}"
                 try:
-                    await self.handle_message(channel, raw_data)
+                    handled = await self.handle_message(channel, raw_data)
                     self._stream_fail_counts.pop(msg_id_str, None)
-                    processed += 1
+                    if handled:
+                        processed += 1
+                    elif (
+                        event_type == "admin.command"
+                        and self.handle_admin_commands
+                        and self._is_standby_for_world_command(raw_data)
+                    ):
+                        # HA 同分片备节点不消费也不 XACK world.* 领导者指令，留给 Leader 经 XAUTOCLAIM 认领
+                        defer_ack = True
                 except Exception as exc:
                     attempts = self._stream_fail_counts.get(msg_id_str, 0) + 1
                     self._stream_fail_counts[msg_id_str] = attempts
@@ -193,7 +202,8 @@ class DomainEventSubscriber:
                         event_type=event_type,
                         attempts=attempts,
                     )
-            ack_ids.append(msg_id_str)
+            if not defer_ack:
+                ack_ids.append(msg_id_str)
 
         if ack_ids and hasattr(self.redis, "xack"):
             await self.redis.xack(OUTBOX_STREAM, self.consumer_group, *ack_ids)
@@ -329,6 +339,23 @@ class DomainEventSubscriber:
             with suppress(Exception):
                 await self._pubsub.close()
 
+    @staticmethod
+    def _is_standby_for_world_command(raw_data: str) -> bool:
+        """判断当前实例是否为 world.* 管理指令的非 Leader 备节点（仅此时应暂缓 Stream XACK）。"""
+        try:
+            envelope = json.loads(raw_data)
+        except (json.JSONDecodeError, TypeError):
+            return False
+        if not isinstance(envelope, dict):
+            return False
+        raw_payload = envelope.get("payload")
+        payload = raw_payload if isinstance(raw_payload, dict) else envelope
+        cmd = str(payload.get("command") or "")
+        if not cmd.startswith("world."):
+            return False
+        world_engine = get_world_engine()
+        return world_engine is not None and not world_engine.is_leader
+
     async def handle_message(self, channel: str, raw_data: str) -> bool:
         """解析并处理单条 Pub/Sub 事件；返回 True 表示被本实例消费执行。"""
         try:
@@ -367,13 +394,19 @@ class DomainEventSubscriber:
                 return True
 
             if channel == CHANNEL_ADMIN_COMMAND and self.handle_admin_commands:
-                return await self._handle_admin_command(payload)
+                handled = await self._handle_admin_command(payload)
+                if not handled and event_id:
+                    # 备节点未执行该指令时不留在去重集合中，防晋升 Leader 后认领被误判为重复
+                    self._seen_event_ids.pop(event_id, None)
+                return handled
         except Exception:
             # 消费抛错时回滚本地去重记录，确保 Stream XAUTOCLAIM 重试不会被误判为重复消息而静默吞掉
             if event_id:
                 self._seen_event_ids.pop(event_id, None)
             raise
 
+        if event_id:
+            self._seen_event_ids.pop(event_id, None)
         return False
 
     async def _handle_admin_command(self, payload: dict[str, Any]) -> bool:
@@ -401,8 +434,10 @@ class DomainEventSubscriber:
         if command == "world.reset_time":
             from src.core.clock import parse_world_time
             from src.core.wakeup import clear_wakeup_schedule
+            from src.core.world.evolutions.time_evolution import current_clock_pace
 
             new_time = payload.get("new_time")
+            clock_mult, clock_mode = current_clock_pace()
             await self.redis.delete(TIME_KEY)
             await self.redis.hdel("world:state", "world_time", "day_phase", "season")
             await clear_wakeup_schedule(self.redis)
@@ -414,24 +449,16 @@ class DomainEventSubscriber:
                 preserved_tick_id = str(world_engine.tick_id)
                 new_day_phase = compute_day_phase(parsed.hour)
                 new_season = compute_season(parsed.month)
-                await self.redis.hset(
-                    TIME_KEY,
-                    mapping={
-                        "world_time": parsed.isoformat(),
-                        "tick_id": preserved_tick_id,
-                        "day_phase": new_day_phase,
-                        "season": new_season,
-                    },
-                )
-                await self.redis.hset(
-                    "world:state",
-                    mapping={
-                        "world_time": parsed.isoformat(),
-                        "tick_id": preserved_tick_id,
-                        "day_phase": new_day_phase,
-                        "season": new_season,
-                    },
-                )
+                reset_mapping: dict[Any, Any] = {
+                    "world_time": parsed.isoformat(),
+                    "tick_id": preserved_tick_id,
+                    "day_phase": new_day_phase,
+                    "season": new_season,
+                    "clock_multiplier": str(clock_mult),
+                    "clock_mode": clock_mode,
+                }
+                await self.redis.hset(TIME_KEY, mapping=reset_mapping)
+                await self.redis.hset("world:state", mapping=reset_mapping)
             logger.info("remote_admin_world_time_reset", new_time=new_time)
             return True
 

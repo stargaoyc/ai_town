@@ -42,6 +42,13 @@ const DIARY_PERIOD_LABELS: Record<string, string> = {
   year: "年记",
 };
 
+function formatDateTime(raw?: string | null): string {
+  if (!raw) return "—";
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString("zh-CN");
+}
+
 export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
   const [tab, setTab] = useState<ArchiveTab>("memories");
   const isDirectorView = useEffectiveViewMode() === "director";
@@ -93,9 +100,7 @@ export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
               className="p-3 rounded-xl bg-white/40 border border-white/30 hover:bg-white/60 transition-colors"
             >
               <div className="flex items-center justify-between mb-1">
-                <span className="text-xs text-twilight-400">
-                  {new Date(mem.timestamp).toLocaleString("zh-CN")}
-                </span>
+                <span className="text-xs text-twilight-400">{formatDateTime(mem.timestamp)}</span>
                 <span className="text-xs text-sakura-500 font-semibold">⭐ {mem.importance}</span>
               </div>
               <p className="text-sm text-twilight-600">{mem.content}</p>
@@ -132,9 +137,7 @@ export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
           )}
           {reflections.data?.data?.map((r) => (
             <div key={r.id} className="p-3 rounded-xl bg-white/40 border border-white/30">
-              <div className="text-xs text-twilight-400 mb-1">
-                {new Date(r.created_at).toLocaleString("zh-CN")}
-              </div>
+              <div className="text-xs text-twilight-400 mb-1">{formatDateTime(r.created_at)}</div>
               <p className="text-sm text-twilight-600 leading-relaxed">{r.content}</p>
             </div>
           ))}
@@ -198,9 +201,7 @@ export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
               key={`${h.updated_at ?? idx}-${idx}`}
               className="p-2.5 rounded-xl bg-white/40 border border-white/30 flex items-center justify-between flex-wrap gap-2 text-xs text-twilight-600"
             >
-              <span className="text-twilight-400">
-                {h.updated_at ? new Date(h.updated_at).toLocaleString("zh-CN") : "—"}
-              </span>
+              <span className="text-twilight-400">{formatDateTime(h.updated_at)}</span>
               <span>
                 📍 {isDirectorView ? (h.location ?? "未知") : describeScene(h.location, "未知")}
               </span>
