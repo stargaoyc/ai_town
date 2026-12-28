@@ -23,16 +23,21 @@ export PGPASSWORD="${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
 
 dump_once() {
     ts=$(date +%Y%m%d_%H%M%S)
-    # 先写 .part 再原子改名，避免半成品被误当作可用备份
+    # 先写 .part 再原子改名，避免半成品被误当作可用备份；失败时立即清理残留 .part 防占满磁盘
     tmp="/backups/ai_town_${ts}.dump.part"
     final="/backups/ai_town_${ts}.dump"
-    pg_dump --format=custom > "$tmp"
+    if ! pg_dump --format=custom > "$tmp"; then
+        rm -f "$tmp"
+        echo "[backup] pg_dump failed, cleaned up $tmp" >&2
+        return 1
+    fi
     mv "$tmp" "$final"
     echo "[backup] written $final"
 }
 
 prune_old() {
     find /backups -name 'ai_town_*.dump' -mtime "+${RETENTION_DAYS}" -delete
+    find /backups -name 'ai_town_*.dump.part' -mtime +1 -delete
 }
 
 echo "[backup] scheduler started interval=${INTERVAL_HOURS}h retention=${RETENTION_DAYS}d"

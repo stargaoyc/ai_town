@@ -51,7 +51,7 @@ from src.core.character.perception import (
 from src.core.character.plan_applier import PlanChangeApplier as PlanChangeApplier
 from src.core.character.react import _TOOL_MEMORY_IMPORTANCE, ReactMixin
 from src.core.character.social import SocialMixin
-from src.core.character.system1 import DecisionPath, evaluate_fast_path
+from src.core.character.system1 import DecisionPath, _safe_stat, evaluate_fast_path
 from src.core.clock import parse_world_hour as _parse_world_hour
 from src.core.locks import release_lock, watch_locks
 from src.core.world.evolutions.weather_evolution import WEATHER_IMPACT
@@ -383,9 +383,9 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin, ActionExecut
         """结构化相遇：空闲时按概率发起同场景闲聊并写入冷却键。"""
         if lost.is_set() or not settings.social_encounter_enabled or decision.action != "wait":
             return decision
-        # 遵守 chat_with 前置条件：显式给出社交能量且不足 10 时不强行触发偶遇闲聊
+        # 遵守 chat_with 前置条件：显式给出社交能量且不足 10 时不强行触发偶遇闲聊（兼容带引号/浮点字符串）
         state = context.get("state") or {}
-        if "social_energy" in state and int(state.get("social_energy") or 0) < 10:
+        if "social_energy" in state and _safe_stat(state, "social_energy", 50) < 10:
             return decision
         nearby = context.get("nearby_characters") or []
         idle_targets = [n for n in nearby if not n.get("current_action")]
@@ -486,9 +486,12 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin, ActionExecut
         ):
             from src.core.character.emotion import describe_emotion
 
-            mood_for_prompt = (
-                f"{mood_for_prompt}（{describe_emotion(float(state['mood_valence']), float(state['mood_arousal']))}）"
-            )
+            try:
+                mv = float(str(state["mood_valence"]).strip().strip('"'))
+                ma = float(str(state["mood_arousal"]).strip().strip('"'))
+                mood_for_prompt = f"{mood_for_prompt}（{describe_emotion(mv, ma)}）"
+            except (TypeError, ValueError):
+                pass
 
         prompt = self.prompts.render(
             "decision",
@@ -561,7 +564,7 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin, ActionExecut
 
         return DecisionResult(
             action=action_id,
-            reason=result.get("reason", ""),
+            reason=str(result.get("reason") or ""),
             params=result.get("params") or {},
             duration=clamped_duration,
             plan_changes=plan_changes,

@@ -290,9 +290,13 @@ async def move_character(
     try:
         current_state = await redis.hgetall(f"char:{cid}:state")
         raw_from = current_state.get("location") if current_state else None
+        if raw_from is None and current_state:
+            raw_from = current_state.get(b"location")
         from_scene = (
-            raw_from.decode("utf-8") if isinstance(raw_from, bytes | bytearray) else str(raw_from or "")
-        ).strip()
+            (raw_from.decode("utf-8") if isinstance(raw_from, bytes | bytearray) else str(raw_from or ""))
+            .strip()
+            .strip('"')
+        )
         if not from_scene:
             async with db.session() as read_session:
                 pair = await CharacterRepository(read_session).get_character_with_state(cid)
@@ -378,6 +382,8 @@ async def get_character_schedule(character_id: str, hour: int | None = None) -> 
         redis = get_redis()
         world_state = await redis.hgetall("world:state") if redis else {}
         hour = _world_hour_from_state(world_state)
+    elif not (0 <= hour <= 23):
+        raise HTTPException(status_code=400, detail="hour must be between 0 and 23")
 
     level = schedule_system.get_activity_level(schedule_type, hour)
     is_sleeping = schedule_system.is_sleeping(schedule_type, hour)
@@ -468,9 +474,11 @@ async def get_character_nearby(character_id: str) -> dict[str, Any]:
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid UUID format") from None
 
-    # 读取当前位置（Redis 优先；兼容带引号的 JSON 字符串编码）
+    # 读取当前位置（Redis 优先；兼容 bytes 键与带引号的 JSON 字符串编码）
     redis_state = await redis.hgetall(f"char:{cid}:state")
-    raw_location = redis_state.get("location")
+    raw_location = redis_state.get("location") if redis_state else None
+    if raw_location is None and redis_state:
+        raw_location = redis_state.get(b"location")
     location: str | None = None
     if raw_location is not None:
         from src.core.state_codec import decode_state_value

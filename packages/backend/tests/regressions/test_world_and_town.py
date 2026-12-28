@@ -4715,3 +4715,162 @@ class TestTownEndpointsRegressions:
             async with main_mod.lifespan(main_mod.app):
                 pass
         assert len(shutdown_called) == 1 and shutdown_called[0]["redis"] == "partial-redis"
+
+    async def test_group_activity_atomic_upsert_tick_null_reason_tool_defaults_admin_leader_and_characters_bytes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi import HTTPException
+        from sqlalchemy.dialects import postgresql
+
+        import src.api.admin as admin_mod
+        import src.api.characters as chars_mod
+        from src.actions import Action, ActionCategory, ActionRegistry, DecisionResult
+        from src.core.character.tick import CharacterTickEngine
+        from src.memory.group_activity_service import GroupActivityService
+        from src.tools.registry import ToolRegistry
+
+        # 1. GroupActivityService 去重重复参与者（无自环）+ ON CONFLICT 原子累加防降级
+        compiled_sqls: list[str] = []
+
+        class _GaSession:
+            async def execute(self, stmt: Any) -> Any:
+                pg_dialect = cast(Any, postgresql).dialect()
+                sql = str(stmt.compile(dialect=pg_dialect))
+                compiled_sqls.append(sql)
+                return SimpleNamespace(all=lambda: [])
+
+        class _GaEpSvc:
+            def __init__(self) -> None:
+                self.calls: list[UUID] = []
+
+            async def create_episode(self, cid: UUID, *_a: Any, **_kw: Any) -> Any:
+                self.calls.append(cid)
+                return SimpleNamespace(id=UUID(int=1))
+
+        cid_a = CHAR_ID
+        cid_b = UUID("01964000-0000-7000-8000-0000000000bb")
+        ep_svc = _GaEpSvc()
+        ga_svc = GroupActivityService(cast(Any, _GaSession()), cast(Any, ep_svc))
+        written = await ga_svc.persist(
+            initiator_id=cid_a,
+            participants=[
+                {"id": str(cid_a), "name": "林汐"},
+                {"id": str(cid_a), "name": "林汐"},
+                {"id": str(cid_b), "name": "小春"},
+            ],
+            location="cafe",
+            narrative="一起聊了新书",
+        )
+        assert written == 2 and ep_svc.calls == [cid_a, cid_b]
+        upsert_sqls = [s for s in compiled_sqls if "ON CONFLICT" in s]
+        assert len(upsert_sqls) == 2
+        assert all("least(" in s.lower() and "relations.strength +" in s.lower() for s in upsert_sqls)
+
+        # 2. CharacterTickEngine: quoted social_energy 不崩、quoted mood_valence/null reason 容错
+        class _NullReasonLLM:
+            async def structured_output(self, *_a: Any, **_kw: Any) -> dict[str, Any]:
+                return {"action": "wait", "reason": None, "params": None}
+
+        class _StubPrompts:
+            def has_system(self, _name: str) -> bool:
+                return False
+
+            def render(self, _name: str, **_kw: Any) -> str:
+                return "prompt"
+
+        reg = ActionRegistry()
+        reg.register(Action(id="wait", name="等待", category=ActionCategory.SOCIAL))
+        engine = CharacterTickEngine(
+            redis=cast(Redis, SimpleNamespace(get=lambda _k: async_val(None))),
+            registry=reg,
+            llm=cast(Any, _NullReasonLLM()),
+            prompts=cast(Any, _StubPrompts()),
+        )
+        import asyncio
+
+        enc_dec = await engine._maybe_structured_encounter(
+            CHAR_ID,
+            DecisionResult(action="wait", reason="先看看"),
+            {"state": {"social_energy": '"5"'}, "nearby_characters": [{"id": str(cid_b), "name": "小春"}]},
+            lost=asyncio.Event(),
+        )
+        assert enc_dec.action == "wait"
+
+        monkeypatch.setattr("src.tools.registry.ToolRegistry.format_tools_for_prompt", lambda _s: async_val(None))
+        decided = await engine._decide(
+            CHAR_ID,
+            {
+                "character": SimpleNamespace(id=CHAR_ID, name="林汐", traits={}, backstory=""),
+                "state": {
+                    "location": "cafe",
+                    "mood": "calm",
+                    "mood_valence": '"0.2"',
+                    "mood_arousal": '"0.4"',
+                },
+                "world": {"world_time": "2026-12-28T10:00:00+08:00", "weather": "sunny"},
+            },
+            [Action(id="wait", name="等待", category=ActionCategory.SOCIAL)],
+        )
+        assert decided.action == "wait" and decided.reason == ""
+
+        # 3. ToolRegistry 缺失 money/inventory 时安全注入默认值，避免 shop.buy_item 抛 TypeError
+        monkeypatch.setattr("src.tools.registry.is_tool_enabled", lambda _name: async_val(True))
+        tr = ToolRegistry()
+        buy_res = await tr.call_tool_with_context(
+            "shop.buy_item",
+            {"item_id": "bread", "quantity": 1, "hallucinated_extra": "ignored"},
+            {"character_id": str(CHAR_ID), "state": {}, "relations": {}},
+        )
+        assert buy_res["success"] is True and buy_res["result"]["success"] is False
+        assert "Insufficient money: have 0" in str(buy_res["result"].get("error", ""))
+
+        # 4. admin.force_world_tick 失锁时同步翻 is_leader=False；reset_world_time 兼容 bytes old_time
+        stale_we = SimpleNamespace(is_leader=True, _is_still_leader=lambda: async_val(False), tick_id=5)
+        monkeypatch.setattr(admin_mod, "get_world_engine", lambda: stale_we)
+        with pytest.raises(HTTPException) as wt_exc:
+            await admin_mod.force_world_tick({"user_id": "admin", "role": "admin"})
+        assert wt_exc.value.status_code == 409 and stale_we.is_leader is False
+
+        ok_we = SimpleNamespace(is_leader=True, _is_still_leader=lambda: async_val(True), tick_id=5)
+        monkeypatch.setattr(admin_mod, "get_world_engine", lambda: ok_we)
+
+        class _BytesResetRedis:
+            async def hgetall(self, _k: str) -> dict[bytes, bytes]:
+                return {b"world_time": b'"2026-12-27T08:00:00+08:00"'}
+
+            async def delete(self, *_k: str) -> int:
+                return 1
+
+            async def hdel(self, *_a: Any) -> int:
+                return 1
+
+            async def hset(self, *_a: Any, **_kw: Any) -> int:
+                return 1
+
+        monkeypatch.setattr(admin_mod, "get_redis", lambda: _BytesResetRedis())
+        reset_out = await admin_mod.reset_world_time({"user_id": "admin", "role": "admin"}, new_time=None)
+        assert reset_out["old_time"] == "2026-12-27T08:00:00+08:00"
+
+        # 5. characters.get_character_schedule 拒绝越界 hour（400）
+        monkeypatch.setattr(
+            chars_mod, "get_schedule_system", lambda: SimpleNamespace(get_schedule_from_traits=lambda _t: "normal")
+        )
+
+        class _SchedCharRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def get_by_id(self, _cid: UUID) -> Any:
+                return SimpleNamespace(id=CHAR_ID, traits={})
+
+        @asynccontextmanager
+        async def _sched_sess() -> Any:
+            yield object()
+
+        import src.db.session as db_sess_mod
+
+        monkeypatch.setattr(db_sess_mod.db, "session", _sched_sess)
+        monkeypatch.setattr(chars_mod, "CharacterRepository", _SchedCharRepo)
+        with pytest.raises(HTTPException) as sched_exc:
+            await chars_mod.get_character_schedule(str(CHAR_ID), hour=25)
+        assert sched_exc.value.status_code == 400

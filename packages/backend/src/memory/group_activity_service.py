@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select, tuple_, update
+from sqlalchemy import case, func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from structlog import get_logger
@@ -64,6 +64,16 @@ class GroupActivityService:
         """
         self._pending_redis_updates = []
         self._pending_budget_keys = []
+        # 按角色 ID 去重，防止重复参与者导致重复记忆或 (a, a) 自环关系写入
+        deduped_participants: list[dict[str, Any]] = []
+        seen_pids: set[str] = set()
+        for participant in participants:
+            pid_str = str(participant.get("id") or "").strip()
+            if not pid_str or pid_str in seen_pids:
+                continue
+            seen_pids.add(pid_str)
+            deduped_participants.append(participant)
+        participants = deduped_participants
         written = 0
         for participant in participants:
             pid = UUID(participant["id"])
@@ -147,6 +157,8 @@ class GroupActivityService:
         for i in range(len(ids)):
             for j in range(i + 1, len(ids)):
                 a, b = UUID(ids[i]), UUID(ids[j])
+                if a == b:
+                    continue
                 directed_pairs.append((a, b))
                 directed_pairs.append((b, a))
         if not directed_pairs:
@@ -204,6 +216,15 @@ class GroupActivityService:
             if existing_pair is None:
                 new_strength = min(100, 20 + _RELATION_BOOST)
                 new_type = self._tier_for_strength(new_strength)
+                # 并发冲突时在数据库侧原子累加而非硬覆写为 22，防止并发已升级的高关系被降级回退
+                conflict_strength = func.least(100, Relation.strength + _RELATION_BOOST)
+                conflict_type = case(
+                    (conflict_strength >= 90, "best_friend"),
+                    (conflict_strength >= 70, "close_friend"),
+                    (conflict_strength >= 40, "friend"),
+                    (conflict_strength >= 20, "acquaintance"),
+                    else_="stranger",
+                )
                 upsert = (
                     pg_insert(Relation)
                     .values(
@@ -216,8 +237,8 @@ class GroupActivityService:
                     .on_conflict_do_update(
                         index_elements=[Relation.character_id, Relation.target_id],
                         set_={
-                            "strength": new_strength,
-                            "relationship_type": new_type,
+                            "strength": conflict_strength,
+                            "relationship_type": conflict_type,
                             "last_interaction_at": now,
                         },
                     )

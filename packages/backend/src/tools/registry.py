@@ -393,10 +393,10 @@ class ToolRegistry:
         if invalid:
             return {"success": False, "error": f"参数校验失败: {'; '.join(invalid)}", "result": None}
 
-        # 合并 LLM 参数与注入参数：传入 context 时剥离 LLM 伪造的受控注入字段防提示注入提权
-        injected_keys = set(meta.get("injected_params", {}).keys())
+        # 合并 LLM 参数与注入参数：传入 context 时仅放行声明的 llm_params（防幻觉多余字段与伪造受控注入字段）
+        allowed_llm_keys = set(meta.get("llm_params", {}).keys())
         if context is not None:
-            final_args = {k: v for k, v in args.items() if k not in injected_keys}
+            final_args = {k: v for k, v in args.items() if k in allowed_llm_keys}
         else:
             final_args = dict(args)
         injected = self._resolve_injected_params(meta["injected_params"], context)
@@ -438,6 +438,12 @@ class ToolRegistry:
                 value = state.get(source)
                 if value is not None:
                     resolved[param_name] = value
+                elif source == "inventory":
+                    resolved[param_name] = {}
+                elif source == "money":
+                    resolved[param_name] = 0
+                elif source == "mood":
+                    resolved[param_name] = "calm"
         return resolved
 
     async def _call_tool(
@@ -531,6 +537,10 @@ class ToolRegistry:
                     final_args[param_name] = value
                 elif source == "inventory":
                     final_args[param_name] = {}
+                elif source == "money":
+                    final_args[param_name] = 0
+                elif source == "mood":
+                    final_args[param_name] = "calm"
 
         return await self._call_tool(full_name, meta, final_args)
 

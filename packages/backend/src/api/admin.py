@@ -202,6 +202,7 @@ async def force_world_tick(user: AdminOrOperator) -> dict[str, Any]:
         )
 
     if not await world_engine._is_still_leader():
+        world_engine.is_leader = False
         raise HTTPException(status_code=409, detail="leader 已易主")
 
     try:
@@ -245,11 +246,22 @@ async def reset_world_time(
             return {"message": "World time reset command dispatched to worker leader", "dispatched": True}
         raise HTTPException(status_code=503, detail="World engine not initialized")
     if not await world_engine._is_still_leader():
+        world_engine.is_leader = False
         raise HTTPException(status_code=409, detail="leader 已易主")
 
-    # 读取旧时间用于日志
+    # 读取旧时间用于日志（兼容 bytes 键值，避免 JSON 响应序列化报错）
     old_state = await redis.hgetall("world:state:time")
-    old_time = old_state.get("world_time", "unknown") if old_state else "none"
+    old_time = "none"
+    if old_state:
+        raw_old = old_state.get("world_time")
+        if raw_old is None:
+            raw_old = old_state.get(b"world_time")
+        if raw_old is not None:
+            old_time = (
+                raw_old.decode("utf-8") if isinstance(raw_old, bytes | bytearray) else str(raw_old)
+            ).strip().strip('"') or "unknown"
+        else:
+            old_time = "unknown"
 
     # 清除时间状态与事件驱动唤醒队列（时钟跳跃后让所有在途角色立即按新时钟重新计算唤醒）
     from src.core.wakeup import clear_wakeup_schedule

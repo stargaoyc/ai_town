@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { queryKeys } from "./queries-keys";
 
@@ -37,7 +37,7 @@ export function useActions() {
 }
 export function useMemories(characterId: string, limit = 20, enabled = true) {
   return useQuery({
-    queryKey: queryKeys.memories(characterId),
+    queryKey: [...queryKeys.memories(characterId), limit] as const,
     queryFn: () => api.getMemories(characterId, limit),
     enabled: !!characterId && enabled,
   });
@@ -48,7 +48,9 @@ export function useMessages(characterId: string, limit = 20) {
     queryKey: [...queryKeys.messages(characterId), limit] as const,
     queryFn: () => api.getHistory(characterId, limit),
     enabled: !!characterId,
-    placeholderData: keepPreviousData,
+    // 仅在同一角色加载更早历史（limit 增大）时保留旧帧，切换不同角色时立即清空避免串屏闪现上个角色的聊天记录
+    placeholderData: (prev, prevQuery) =>
+      prevQuery?.queryKey[1] === characterId ? prev : undefined,
   });
 }
 export function useScenes() {
@@ -84,7 +86,8 @@ export function useRecommendedCharacters(limit = 4, enabled = true) {
 }
 export function useConversations(limit = 100) {
   return useQuery({
-    queryKey: queryKeys.conversations,
+    // 将 limit 纳入缓存键避免首页(20条)与居民列表(100条)互相覆盖；前缀 queryKeys.conversations 仍命中全量失效
+    queryKey: [...queryKeys.conversations, limit] as const,
     queryFn: () => api.getConversations(limit),
   });
 }
