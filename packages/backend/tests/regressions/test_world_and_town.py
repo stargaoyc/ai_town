@@ -4874,3 +4874,163 @@ class TestTownEndpointsRegressions:
         with pytest.raises(HTTPException) as sched_exc:
             await chars_mod.get_character_schedule(str(CHAR_ID), hour=25)
         assert sched_exc.value.status_code == 400
+
+    async def test_residential_capacity_exempt_react_inner_failure_piano_market_stock_restore_and_quoted_story_stock(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import yaml
+
+        import src.core.character.tick as tick_mod
+        import src.tools.shop as shop_mod
+        from src.actions import ActionRegistry, DecisionResult
+        from src.core.character.action_runner import ActionExecutionMixin
+        from src.core.character.react import ReactMixin
+        from src.core.character.scene_gravity import rank_scenes_by_gravity
+        from src.core.world.story_director import (
+            get_story_event_stock,
+            restore_story_stock,
+            try_consume_story_stock,
+        )
+        from src.modules.movement.system import MovementSystem
+        from src.modules.town.loader import SceneLoader
+        from src.modules.town.schema import Scene, SceneType, WorldMap
+        from src.paths import find_project_root
+
+        # 1. configs/scenes.yaml home 容量放宽且 residential 场景不因满员锁死回家或被场景引力剔除
+        scenes_yaml_path = find_project_root() / "configs" / "scenes.yaml"
+        scenes_doc = yaml.safe_load(scenes_yaml_path.read_text(encoding="utf-8"))
+        home_cfg = next(s for s in scenes_doc["scenes"] if s["id"] == "home")
+        assert int(home_cfg["capacity"]) >= 50
+
+        class _FullSceneRedis:
+            async def hget(self, _k: str, _f: str) -> str:
+                return "50"
+
+        loader = SceneLoader(cast(Redis, _FullSceneRedis()))
+        home_scene = Scene(
+            id="home", name="家", type=SceneType.INDOOR, open_hours=[0, 24], capacity=5, tags=["residential", "indoor"]
+        )
+        cafe_scene = Scene(
+            id="cafe", name="咖啡店", type=SceneType.INDOOR, open_hours=[7, 22], capacity=5, tags=["dining", "indoor"]
+        )
+        loader._scenes = {"home": home_scene, "cafe": cafe_scene}
+        loader._world_map = WorldMap(adjacency={"home": {"cafe": 5}, "cafe": {"home": 5}})
+        mv = MovementSystem(loader)
+        go_home = await mv.calculate_move("cafe", "home", hour=23)
+        go_cafe = await mv.calculate_move("home", "cafe", hour=10)
+        assert go_home.success is True
+        assert go_cafe.success is False and "已满" in (go_cafe.reason or "")
+
+        ranked = rank_scenes_by_gravity(
+            current_location="cafe",
+            scenes={"home": home_scene, "cafe": cafe_scene},
+            scene_runtime={"home": (1.0, ()), "cafe": (0.2, ())},
+            state={"stamina": 20, "satiety": 60, "social_energy": 50, "money": 100},
+            hour=23,
+            top_k=3,
+        )
+        assert [item.scene_id for item in ranked] == ["home"]
+
+        # 2. ReactMixin 正确识别内层业务失败触发 PIANO action_discrepancies，且不误调 _apply_tool_deltas
+        delta_calls = 0
+
+        class _FakeReact(ReactMixin):
+            def __init__(self) -> None:
+                self.redis = cast(Redis, SimpleNamespace())
+                self.llm = cast(Any, None)
+                self.prompts = cast(Any, None)
+                self.seen_obs: list[dict[str, Any]] = []
+
+            async def _decide(
+                self,
+                _cid: UUID,
+                _ctx: dict[str, Any],
+                _candidates: list[Any],
+                tool_observations: list[dict[str, Any]] | None = None,
+            ) -> DecisionResult:
+                self.seen_obs = list(tool_observations or [])
+                return DecisionResult(action="wait", reason="先算了")
+
+            async def _apply_tool_deltas(self, _cid: UUID, _res: dict[str, Any], _ctx: dict[str, Any]) -> None:
+                nonlocal delta_calls
+                delta_calls += 1
+
+        class _FakeToolReg:
+            async def call_tool_with_context(self, *_a: Any) -> dict[str, Any]:
+                return {
+                    "success": True,
+                    "state_mutating": True,
+                    "error": None,
+                    "result": {"success": False, "error": "Insufficient money: have 0, need 16"},
+                }
+
+        monkeypatch.setattr(tick_mod, "ToolRegistry", _FakeToolReg)
+        react_host = _FakeReact()
+        r_ctx: dict[str, Any] = {
+            "character": SimpleNamespace(id=CHAR_ID, name="林汐"),
+            "state": {"location": "cafe", "mood": "calm", "money": 0},
+        }
+        await react_host._run_react_loop(
+            CHAR_ID,
+            r_ctx,
+            [],
+            DecisionResult(
+                action="use_tool",
+                reason="买面包",
+                params={"tool_name": "shop.buy_item", "tool_args": {"item_id": "bread"}},
+            ),
+        )
+        assert delta_calls == 0
+        assert len(react_host.seen_obs) == 1
+        assert react_host.seen_obs[0]["success"] is False
+        assert "Insufficient money" in str(react_host.seen_obs[0]["error"])
+        discrepancies = r_ctx.get("action_discrepancies") or []
+        assert len(discrepancies) == 1 and discrepancies[0]["severity"] == pytest.approx(0.55)
+
+        # 3. 常规商品扣减库存后在中止时可经 _compensate_pending_story_stock 原子归还
+        market_store: dict[str, str] = {
+            "food": json.dumps({"inventory": 10, "price": 15, "base_price": 15}),
+        }
+
+        class _MarketStockRedis:
+            async def hgetall(self, _k: str) -> dict[str, str]:
+                return dict(market_store)
+
+            async def hget(self, _k: str, field: str) -> str | None:
+                return market_store.get(field)
+
+            async def hset(self, _k: str, field: str, value: str) -> int:
+                market_store[field] = value
+                return 1
+
+        monkeypatch.setattr(shop_mod, "get_redis", lambda: _MarketStockRedis())
+        bought = await shop_mod.buy_item("bread", quantity=2, current_money=100)
+        assert bought["success"] is True and bought["market_resource_key"] == "food"
+        assert json.loads(market_store["food"])["inventory"] == 8
+
+        class _CompRunner(ActionExecutionMixin):
+            def __init__(self) -> None:
+                self.redis = cast(Redis, _MarketStockRedis())
+                self.registry = ActionRegistry()
+
+        comp_ctx: dict[str, Any] = {"pending_market_stock_consumptions": [("food", 2)]}
+        restored_cnt = await _CompRunner()._compensate_pending_story_stock(comp_ctx)
+        assert restored_cnt == 1
+        assert json.loads(market_store["food"])["inventory"] == 10
+
+        # 4. story_director 库存读写兼容带引号的 bytes 字符串
+        kv_stock: dict[str, Any] = {"world:story:stock:ev-q": b'"3"'}
+
+        class _QuotedStockRedis:
+            async def get(self, k: str) -> Any:
+                return kv_stock.get(k)
+
+            async def set(self, k: str, v: str) -> bool:
+                kv_stock[k] = v
+                return True
+
+        q_redis = _QuotedStockRedis()
+        assert await get_story_event_stock(q_redis, "ev-q") == 3
+        ok_consume, left_after = await try_consume_story_stock(q_redis, "ev-q", 1)
+        assert ok_consume is True and left_after == 2
+        assert await restore_story_stock(q_redis, "ev-q", 1) == 3

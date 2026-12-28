@@ -58,14 +58,19 @@ class ReactMixin:
             if lost.is_set():
                 logger.warning("react_loop_aborted_lock_lost", character_id=str(character_id))
                 break
+            effective_success = False
             if tool_result:
+                inner = tool_result.get("result", tool_result)
+                inner_failed = isinstance(inner, dict) and inner.get("success") is False
+                effective_success = bool(tool_result.get("success", False)) and not inner_failed
+                effective_error = inner.get("error") if inner_failed else tool_result.get("error")
                 tool_observations.append(
                     {
                         "tool_name": decision.params.get("tool_name", ""),
                         "tool_args": decision.params.get("tool_args", {}),
-                        "result": tool_result.get("result", tool_result),
-                        "success": tool_result.get("success", False),
-                        "error": tool_result.get("error"),
+                        "result": inner,
+                        "success": effective_success,
+                        "error": effective_error,
                     }
                 )
             else:
@@ -78,7 +83,7 @@ class ReactMixin:
                     }
                 )
 
-            if tool_result and tool_result.get("state_mutating"):
+            if tool_result and effective_success and tool_result.get("state_mutating"):
                 await self._apply_tool_deltas(character_id, tool_result.get("result", {}), context)
 
             decision = await self._decide(character_id, context, candidates, tool_observations)
@@ -130,15 +135,18 @@ class ReactMixin:
 
         registry = tick_mod.ToolRegistry()
         result = await registry.call_tool_with_context(tool_name, tool_args, tool_context)
+        inner_result = result.get("result", {})
+        inner_failed = isinstance(inner_result, dict) and inner_result.get("success") is False
+        effective_ok = bool(result.get("success")) and not inner_failed
         set_agent_handoff_span_attributes(
             agent_id=str(character_id),
             agent_name=getattr(character, "name", None),
             tool_name=tool_name,
-            outcome="success" if result.get("success") else "failed",
+            outcome="success" if effective_ok else "failed",
         )
 
-        if result.get("success"):
-            tool_result = result.get("result", {})
+        if effective_ok:
+            tool_result = inner_result
             logger.info(
                 "tool_call_success",
                 character_id=str(character_id),
@@ -161,18 +169,19 @@ class ReactMixin:
                     }
                 )
         else:
-            error_text = str(result.get("error") or "执行失败")
+            error_text = str((inner_result.get("error") if inner_failed else result.get("error")) or "执行失败")
             logger.warning(
                 "tool_call_failed",
                 character_id=str(character_id),
                 tool_name=tool_name,
                 error=error_text,
             )
-            # PIANO Action Awareness：捕捉工具扑空/受阻（如限量售罄、余额不足、送礼被拒）反馈至情绪与记忆
+            # PIANO Action Awareness：捕捉工具扑空/受阻（含限量售罄、库存不足、余额不足、送礼被拒）反馈至情绪与记忆
             from src.config import settings as _cfg
 
             if _cfg.action_awareness_enabled and not lost.is_set():
-                is_scarcity_miss = any(k in error_text for k in ("售罄", "库存不足", "不足"))
+                err_lower = error_text.lower()
+                is_scarcity_miss = any(k in err_lower for k in ("售罄", "库存不足", "不足", "insufficient", "sold out"))
                 context.setdefault("action_discrepancies", []).append(
                     {
                         "kind": "tool_failed",
@@ -222,15 +231,13 @@ class ReactMixin:
             )
 
         story_event_id = tool_result.get("story_event_id")
+        market_resource_key = tool_result.get("market_resource_key")
         bought_qty = tool_result.get("quantity")
-        if (
-            isinstance(story_event_id, str)
-            and story_event_id
-            and isinstance(bought_qty, int)
-            and not isinstance(bought_qty, bool)
-            and bought_qty > 0
-        ):
+        valid_qty = isinstance(bought_qty, int) and not isinstance(bought_qty, bool) and bought_qty > 0
+        if isinstance(story_event_id, str) and story_event_id and valid_qty:
             context.setdefault("pending_story_stock_consumptions", []).append((story_event_id, bought_qty))
+        if isinstance(market_resource_key, str) and market_resource_key and valid_qty:
+            context.setdefault("pending_market_stock_consumptions", []).append((market_resource_key, bought_qty))
 
         mood_delta = tool_result.get("mood_delta")
         if mood_delta and isinstance(mood_delta, str):
@@ -241,8 +248,10 @@ class ReactMixin:
         relation_delta = tool_result.get("relation_strength_delta")
         target_id = tool_result.get("target_id")
         if relation_delta and target_id:
+            delta_int = int(relation_delta)
             pending = context.setdefault("pending_relation_deltas", [])
-            pending.append({"target_id": str(target_id), "delta": int(relation_delta)})
+            pending.append({"target_id": str(target_id), "delta": delta_int})
+            context["last_relation_delta"] = int(context.get("last_relation_delta", 0) or 0) + delta_int
             logger.info(
                 "tool_delta_relation_pending",
                 character_id=str(character_id),
@@ -277,7 +286,10 @@ class ReactMixin:
         except TypeError:
             graph = tick_mod.RelationGraph(session, self.redis)
         for item in context.get("pending_relation_deltas") or []:
-            rel_target = UUID(str(item["target_id"]))
+            try:
+                rel_target = UUID(str(item["target_id"]))
+            except (ValueError, TypeError):
+                continue
             delta = int(item["delta"])
             snap_ab, _snap_ba = await graph.update_on_interaction(character_id, rel_target, strength_delta=delta)
             context.setdefault("relations", {})[str(rel_target)] = snap_ab.strength

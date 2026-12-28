@@ -141,7 +141,8 @@ def rank_scenes_by_gravity(
             continue
 
         crowdedness, present_ids = runtime_map.get(sid, (0.0, ()))
-        if crowdedness >= 0.98:
+        is_residential = "residential" in scene.tags
+        if not is_residential and crowdedness >= 0.98:
             continue
 
         activities = set(scene.activities)
@@ -239,7 +240,7 @@ def rank_scenes_by_gravity(
         # 4. 天气惩罚、拥挤度去扎堆抑制与真实步行耗时距离阻抗
         if weather_norm in _BAD_WEATHERS and scene.type == SceneType.OUTDOOR and scene.weather_affected:
             raw_score *= 0.45
-        if crowdedness > 0.45:
+        if not is_residential and crowdedness > 0.45:
             crowd_factor = max(0.35, 1.0 - (crowdedness - 0.45) * 1.1)
             raw_score *= crowd_factor
             if crowdedness >= 0.7:

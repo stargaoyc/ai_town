@@ -3,7 +3,7 @@ scenes:
     name: 家
     type: indoor
     open_hours: [0, 24]
-    capacity: 5
+    capacity: 50
     activities: [sleep, eat, relax, study]
     weather_affected: false
     tags: [residential, indoor]

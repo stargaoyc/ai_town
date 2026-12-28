@@ -100,9 +100,9 @@ class MovementSystem:
                     reason=f"场景 {to_scene} 当前未开放",
                 )
 
-        # 容量准入：满员场景拒绝进入，拥挤度不再只是 Prompt 提示
+        # 容量准入：满员公共场景拒绝进入；住宅区（residential）代表各自居所，禁止因其他居民回家睡觉而锁死回家路径
         scene = self.scene_loader.get_scene(to_scene)
-        if scene is not None and scene.capacity > 0:
+        if scene is not None and scene.capacity > 0 and "residential" not in (scene.tags or ()):
             state_key = SceneLoader.SCENE_STATE_KEY.format(scene_id=to_scene)
             count_raw = await self.scene_loader.redis.hget(state_key, "current_count")
             if count_raw is not None:

@@ -441,8 +441,9 @@ class ActionExecutionMixin:
 
                 await self._apply_pending_artifacts(session, character_id, context)
 
-            # 主 PG 事务已提交，清除待补偿的限量库存记录（后续失败不再回滚已入账的购买）
+            # 主 PG 事务已提交，清除待补偿的限量/常规商品库存记录（后续失败不再回滚已入账的购买）
             context.pop("pending_story_stock_consumptions", None)
+            context.pop("pending_market_stock_consumptions", None)
 
             if lost.is_set():
                 logger.warning("character_tick_aborted_lock_lost", character_id=str(character_id))
@@ -524,20 +525,36 @@ class ActionExecutionMixin:
             raise
 
     async def _compensate_pending_story_stock(self, context: dict[str, Any]) -> int:
-        """PG 主事务回滚或失锁中止时，归还 ReAct 期已预扣的限量微事件库存。"""
-        pending = context.pop("pending_story_stock_consumptions", None) or []
-        if not pending or self.redis is None:
+        """PG 主事务回滚或失锁中止时，归还 ReAct 期已预扣的限量微事件与常规市场商品库存。"""
+        pending_story = context.pop("pending_story_stock_consumptions", None) or []
+        pending_market = context.pop("pending_market_stock_consumptions", None) or []
+        if not pending_story and not pending_market:
             return 0
-        from src.core.world.story_director import restore_story_stock
 
         restored = 0
-        for event_id, qty in pending:
-            try:
-                if await restore_story_stock(self.redis, str(event_id), int(qty)) is not None:
-                    restored += 1
-                    logger.info("story_stock_compensated_on_abort", event_id=str(event_id), quantity=int(qty))
-            except Exception as exc:
-                logger.warning("story_stock_compensation_failed", event_id=str(event_id), error=str(exc))
+        if pending_story and self.redis is not None:
+            from src.core.world.story_director import restore_story_stock
+
+            for event_id, qty in pending_story:
+                try:
+                    if await restore_story_stock(self.redis, str(event_id), int(qty)) is not None:
+                        restored += 1
+                        logger.info("story_stock_compensated_on_abort", event_id=str(event_id), quantity=int(qty))
+                except Exception as exc:
+                    logger.warning("story_stock_compensation_failed", event_id=str(event_id), error=str(exc))
+
+        if pending_market:
+            from src.tools.shop import restore_market_resource_inventory
+
+            for resource_key, qty in pending_market:
+                try:
+                    if await restore_market_resource_inventory(str(resource_key), int(qty)) is not None:
+                        restored += 1
+                        logger.info(
+                            "market_stock_compensated_on_abort", resource_key=str(resource_key), quantity=int(qty)
+                        )
+                except Exception as exc:
+                    logger.warning("market_stock_compensation_failed", resource_key=str(resource_key), error=str(exc))
         return restored
 
     @staticmethod

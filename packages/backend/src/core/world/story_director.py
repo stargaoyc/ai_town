@@ -266,7 +266,7 @@ async def get_story_event_stock(redis: Any | None, event_id: str, fallback: int 
         raw = await redis.get(story_stock_key(event_id))
         if raw is None:
             return fallback
-        text = raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)
+        text = (raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)).strip().strip('"')
         return max(0, int(text))
     except Exception:
         return fallback
@@ -296,7 +296,8 @@ async def try_consume_story_stock(redis: Any | None, event_id: str, quantity: in
         raw = await redis.get(key)
         if raw is None:
             return False, 0
-        cur = max(0, int(raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)))
+        raw_text = (raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)).strip().strip('"')
+        cur = max(0, int(raw_text))
         if cur < quantity:
             return False, cur
         left = cur - quantity
@@ -333,7 +334,8 @@ async def restore_story_stock(redis: Any | None, event_id: str, quantity: int = 
         raw = await redis.get(key)
         if raw is None:
             return None
-        cur = max(0, int(raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)))
+        raw_text = (raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)).strip().strip('"')
+        cur = max(0, int(raw_text))
         restored = cur + int(quantity)
         await redis.set(key, str(restored))
         return restored

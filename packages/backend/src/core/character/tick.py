@@ -365,8 +365,14 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin, ActionExecut
             CHARACTER_TICK_TOTAL.labels(character_id=cid).inc()
             logger.info("character_tick_end", character_id=cid, action=decision.action)
         finally:
-            # 兜底补偿：若 ReAct 阶段预扣了限量活动库存，但随后因失锁/异常/早退未能完成 PG 主事务提交，则归还库存
-            if "context" in locals() and isinstance(context, dict) and context.get("pending_story_stock_consumptions"):
+            # 兜底补偿：若 ReAct 阶段预扣了限量/常规商品库存，但随后因失锁/异常/早退未能完成 PG 主事务提交，则归还库存
+            if (
+                "context" in locals()
+                and isinstance(context, dict)
+                and (
+                    context.get("pending_story_stock_consumptions") or context.get("pending_market_stock_consumptions")
+                )
+            ):
                 with suppress(Exception):
                     await self._compensate_pending_story_stock(context)
             tick_ms = int((time.perf_counter() - start_perf) * 1000)

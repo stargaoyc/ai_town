@@ -209,6 +209,57 @@ return {left, 1}
 """
 
 
+# 原子归还常规世界资源库存（PG 事务回滚或 Tick 失锁中止时补偿）
+_LUA_RESTORE_MARKET_STOCK = """
+local raw = redis.call('HGET', KEYS[1], ARGV[1])
+if not raw then
+  return -1
+end
+local ok, data = pcall(cjson.decode, raw)
+if not ok or type(data) ~= 'table' or data['inventory'] == nil then
+  return -1
+end
+local cur = math.max(0, math.floor(tonumber(data['inventory']) or 0))
+local qty = math.max(0, math.floor(tonumber(ARGV[2]) or 0))
+local restored = cur + qty
+data['inventory'] = restored
+redis.call('HSET', KEYS[1], ARGV[1], cjson.encode(data))
+return restored
+"""
+
+
+async def restore_market_resource_inventory(resource_key: str, quantity: int) -> int | None:
+    """原子归还 `world:state:resources` 预扣库存（事务回滚/失锁补偿用）。"""
+    if quantity <= 0 or not resource_key:
+        return None
+    redis = get_redis()
+    if redis is None:
+        return None
+    if hasattr(redis, "eval"):
+        try:
+            res = await redis.eval(_LUA_RESTORE_MARKET_STOCK, 1, RESOURCES_KEY, resource_key, int(quantity))
+            val = int(res)
+            return val if val >= 0 else None
+        except Exception as exc:
+            logger.debug("market_stock_restore_lua_fallback", resource_key=resource_key, error=str(exc))
+    if not hasattr(redis, "hget") or not hasattr(redis, "hset"):
+        return None
+    try:
+        raw = await redis.hget(RESOURCES_KEY, resource_key)
+        if not raw:
+            return None
+        text = raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)
+        data = json.loads(text)
+        if not isinstance(data, dict) or data.get("inventory") is None:
+            return None
+        restored = max(0, int(data["inventory"])) + int(quantity)
+        data["inventory"] = restored
+        await redis.hset(RESOURCES_KEY, resource_key, json.dumps(data, ensure_ascii=False))
+        return restored
+    except Exception:
+        return None
+
+
 async def _try_deduct_market_resource_inventory(resource_key: str, quantity: int) -> tuple[bool, int | None]:
     """原子校验并扣减 `world:state:resources` 对应库存。
 
@@ -534,6 +585,7 @@ async def buy_item(
 
     # 稀缺性校验与扣减：限量活动商品走 Redis Lua 原子计数；常规商品在世界资源追踪库存时校验并扣减
     remaining_stock: int | None = None
+    deducted_market_resource_key: str | None = None
     if limited_entry is not None:
         event_id = limited_entry[0]
         ok, left = await try_consume_story_stock(get_redis(), event_id, quantity)
@@ -557,11 +609,11 @@ async def buy_item(
                     f"商店「{item.name}」库存不足（当前仅剩 {avail} 件，请等待补货）",
                     unit_price=unit_price,
                 )
-            remaining_stock = (
-                market_left
-                if market_left is not None
-                else max(0, int(market_resources[res_key]["inventory"]) - quantity)
-            )
+            if market_left is not None:
+                deducted_market_resource_key = res_key
+                remaining_stock = market_left
+            else:
+                remaining_stock = max(0, int(market_resources[res_key]["inventory"]) - quantity)
 
     # 计算 deltas
     money_delta = -total_price
@@ -594,6 +646,8 @@ async def buy_item(
         out["remaining_stock"] = remaining_stock
     if limited_entry is not None:
         out["story_event_id"] = limited_entry[0]
+    if deducted_market_resource_key is not None:
+        out["market_resource_key"] = deducted_market_resource_key
     return out
 
 
