@@ -329,12 +329,11 @@ class CharacterImporter:
         characters: list[Character] = []
         yaml_files = sorted(path.glob("*.yaml")) + sorted(path.glob("*.yml"))
 
+        from src.db.session import savepoint
+
         for yaml_file in yaml_files:
             try:
-                if hasattr(self.session, "begin_nested"):
-                    async with self.session.begin_nested():
-                        character = await self.import_from_file(yaml_file)
-                else:
+                async with savepoint(self.session):
                     character = await self.import_from_file(yaml_file)
                 characters.append(character)
             except Exception as e:

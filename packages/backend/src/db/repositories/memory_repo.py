@@ -49,10 +49,13 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         return obj
 
     async def recent(self, character_id: UUID, limit: int = 50) -> list[MemoryEpisode]:
-        """获取角色最近记忆（ORM，按时间倒序）"""
+        """获取角色最近非重复记忆（ORM，按时间倒序）"""
         stmt = (
             select(MemoryEpisode)
-            .where(MemoryEpisode.character_id == character_id)
+            .where(
+                MemoryEpisode.character_id == character_id,
+                MemoryEpisode.is_duplicate.is_(False),
+            )
             .order_by(MemoryEpisode.timestamp.desc())
             .limit(limit)
         )

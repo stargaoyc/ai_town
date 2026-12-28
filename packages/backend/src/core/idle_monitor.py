@@ -68,7 +68,7 @@ async def is_town_idle(redis: Any | None, ws_manager: Any | None = None) -> bool
         return True
 
     try:
-        text = raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)
+        text = (raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)).strip().strip('"')
         last_ts = float(text)
     except (TypeError, ValueError):
         return False

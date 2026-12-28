@@ -29,6 +29,26 @@ def register_post_commit(session: Any, callback: PostCommitCallback) -> bool:
     return True
 
 
+@asynccontextmanager
+async def savepoint(session: Any) -> AsyncIterator[None]:
+    """带提交后回调回滚保护的 SAVEPOINT 上下文：嵌套块回滚时同步丢弃块内登记的 post_commit 回调。"""
+    info = getattr(session, "info", None)
+    cb_list = info.get(_POST_COMMIT_KEY) if isinstance(info, dict) else None
+    cb_snapshot_len = len(cb_list) if isinstance(cb_list, list) else 0
+    try:
+        if hasattr(session, "begin_nested"):
+            async with session.begin_nested():
+                yield
+        else:
+            yield
+    except Exception:
+        if isinstance(info, dict):
+            current_cbs = info.get(_POST_COMMIT_KEY)
+            if isinstance(current_cbs, list) and len(current_cbs) > cb_snapshot_len:
+                del current_cbs[cb_snapshot_len:]
+        raise
+
+
 class DB:
     def __init__(self) -> None:
         self.engine = create_async_engine(

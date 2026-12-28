@@ -5034,3 +5034,186 @@ class TestTownEndpointsRegressions:
         ok_consume, left_after = await try_consume_story_stock(q_redis, "ev-q", 1)
         assert ok_consume is True and left_after == 2
         assert await restore_story_stock(q_redis, "ev-q", 1) == 3
+
+    async def test_embedding_worker_infra_defer_compaction_upsert_savepoint_cb_rollback_recent_dedup_and_map_temp(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from datetime import UTC
+
+        import src.api.town as town_mod
+        import src.memory.embedding_worker as ew_mod
+        import src.runtime as rt_mod
+        import src.scheduler.loops as loops_mod
+        import src.tools.shop as shop_mod
+        import src.tools.shop_catalog as shop_cat_mod
+        from src.core.idle_monitor import is_town_idle
+        from src.cost_control import BudgetExceeded, CircuitOpen
+        from src.db.models import PersonMemory
+        from src.db.repositories.memory_repo import MemoryRepository
+        from src.db.session import register_post_commit, savepoint
+        from src.modules.town.loader import SceneLoader
+        from src.modules.town.schema import Scene, SceneType, WorldMap
+
+        # 1. EmbeddingWorker 遇到 CircuitOpen / BudgetExceeded 不消耗单行 fail_count 且置位无进展标记防紧循环
+        failed_marks: list[str] = []
+
+        class _InfraRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def claim_unmaterialized(self, limit: int = 20) -> list[Any]:
+                del limit
+                return [
+                    SimpleNamespace(
+                        id=UUID(int=101),
+                        character_id=CHAR_ID,
+                        content="今天去咖啡店喝了手冲",
+                        timestamp=datetime(2026, 12, 28, 10, 0, tzinfo=UTC),
+                        fail_count=0,
+                    )
+                ]
+
+            async def mark_embedding_failed(self, episode_id: UUID, *_a: Any, **_kw: Any) -> None:
+                failed_marks.append(str(episode_id))
+
+        class _InfraSession:
+            async def commit(self) -> None:
+                return None
+
+        @asynccontextmanager
+        async def _infra_sf() -> Any:
+            yield _InfraSession()
+
+        class _RaisingEmbedLLM:
+            def __init__(self, exc: Exception) -> None:
+                self._exc = exc
+
+            async def embed_batch(self, _texts: list[str]) -> list[list[float]]:
+                raise self._exc
+
+        monkeypatch.setattr(ew_mod, "MemoryRepository", _InfraRepo)
+        for exc_obj in (CircuitOpen(capability="embed"), BudgetExceeded(10.0, 10.0, 0.0)):
+            worker = ew_mod.EmbeddingWorker(
+                session_factory=_infra_sf, llm_client=cast(Any, _RaisingEmbedLLM(exc_obj)), batch_size=5
+            )
+            processed = await worker._process_batch()
+            assert processed == 0
+            assert worker._last_batch_had_no_progress is True
+        assert failed_marks == []
+
+        # 2. run_person_memory_compaction 在 PersonMemory 主档不存在（UPDATE 0 行）时自动补建主档防丢失摘要
+        added_objs: list[Any] = []
+        entry_id = UUID(int=202)
+        exec_step = 0
+
+        class _CompactionSession:
+            def add(self, obj: Any) -> None:
+                added_objs.append(obj)
+
+            async def scalar(self, _stmt: Any) -> Any:
+                nonlocal exec_step
+                exec_step += 1
+                # 第 1 次为 profile 查询（None），第 2 次为并发失效检查（0）
+                return None if exec_step == 1 else 0
+
+            async def execute(self, stmt: Any) -> Any:
+                sql = str(stmt)
+                if "GROUP BY" in sql:
+                    return SimpleNamespace(all=lambda: [(CHAR_ID, "resident", 10)])
+                if "FROM person_memory_entries" in sql:
+                    return SimpleNamespace(scalars=lambda: [SimpleNamespace(id=entry_id, content="喜欢乌龙茶")])
+                if "UPDATE person_memories" in sql:
+                    return SimpleNamespace(rowcount=0)
+                return SimpleNamespace(rowcount=1)
+
+        @asynccontextmanager
+        async def _comp_sf() -> Any:
+            yield _CompactionSession()
+
+        monkeypatch.setattr(rt_mod, "get_llm", lambda: object())
+        monkeypatch.setattr(rt_mod, "get_prompts", lambda: object())
+        monkeypatch.setattr(loops_mod, "_merge_profile", lambda *_a, **_kw: async_val("喜欢乌龙茶和散步"))
+        compacted = await loops_mod.run_person_memory_compaction(session_factory=_comp_sf)
+        assert compacted == 1
+        assert len(added_objs) == 1 and isinstance(added_objs[0], PersonMemory)
+        assert added_objs[0].content == "喜欢乌龙茶和散步"
+
+        # 3. savepoint(session) 回滚时同步撤销嵌套块内登记的 post_commit 回调，保留外层既有回调
+        class _SpSession:
+            def __init__(self) -> None:
+                self.info: dict[str, Any] = {}
+
+            @asynccontextmanager
+            async def begin_nested(self) -> Any:
+                yield self
+
+        sp_sess = _SpSession()
+        outer_cb_ran = False
+        inner_cb_ran = False
+
+        async def _outer_cb() -> None:
+            nonlocal outer_cb_ran
+            outer_cb_ran = True
+
+        async def _inner_cb() -> None:
+            nonlocal inner_cb_ran
+            inner_cb_ran = True
+
+        register_post_commit(sp_sess, _outer_cb)
+        with pytest.raises(RuntimeError, match="nested_boom"):
+            async with savepoint(sp_sess):
+                register_post_commit(sp_sess, _inner_cb)
+                raise RuntimeError("nested_boom")
+        for cb in sp_sess.info.get("_post_commit_callbacks", []):
+            await cb()
+        assert outer_cb_ran is True and inner_cb_ran is False
+
+        # 4. MemoryRepository.recent 过滤 is_duplicate=FALSE；idle_monitor 兼容带引号时间戳；town map 兼容带引号温度
+        recent_sqls: list[str] = []
+
+        class _RecentSess:
+            async def execute(self, stmt: Any) -> Any:
+                recent_sqls.append(str(stmt))
+                return SimpleNamespace(scalars=lambda: [])
+
+        await MemoryRepository(cast(Any, _RecentSess())).recent(CHAR_ID, limit=10)
+        assert recent_sqls and "is_duplicate IS false" in recent_sqls[0]
+
+        monkeypatch.setattr(settings, "idle_autopause_minutes", 5)
+
+        class _QuotedIdleRedis:
+            async def get(self, _k: str) -> bytes:
+                return b'"1000.0"'
+
+        assert await is_town_idle(_QuotedIdleRedis()) is True
+
+        class _QuotedMapRedis:
+            async def hgetall(self, _k: str) -> dict[bytes, bytes]:
+                return {
+                    b"world_time": b'"2026-12-28T10:00:00+08:00"',
+                    b"weather": b'"sunny"',
+                    b"temperature": b'"19"',
+                    b"day_phase": b'"morning"',
+                }
+
+        class _EmptyMapSess:
+            async def execute(self, _stmt: Any) -> Any:
+                return SimpleNamespace(all=lambda: [], scalars=lambda: [])
+
+        @asynccontextmanager
+        async def _empty_map_sf() -> Any:
+            yield _EmptyMapSess()
+
+        m_loader = SceneLoader(cast(Redis, _QuotedMapRedis()))
+        m_loader._scenes = {"home": Scene(id="home", name="家", type=SceneType.INDOOR, open_hours=[0, 24], capacity=50)}
+        m_loader._world_map = WorldMap(adjacency={"home": {}})
+        monkeypatch.setattr(town_mod, "get_scene_loader", lambda: m_loader)
+        monkeypatch.setattr(town_mod, "get_redis", lambda: _QuotedMapRedis())
+        monkeypatch.setattr(town_mod, "record_human_activity", lambda _r: async_val(None))
+        monkeypatch.setattr(town_mod.db, "session", _empty_map_sf)
+        map_out = await town_mod.get_town_map()
+        assert map_out["world"]["temperature"] == 19
+
+        # 5. shop.py 抽离 shop_catalog.py 后保持 100% 导出兼容
+        assert shop_mod.DEFAULT_CATALOG is shop_cat_mod.DEFAULT_CATALOG
+        assert shop_mod.ShopItem is shop_cat_mod.ShopItem

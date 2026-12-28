@@ -401,8 +401,8 @@ async def get_town_digest(hours: int = 24) -> dict[str, Any]:
         if world_raw:
             try:
                 world_map: dict[str, Any] = {
-                    (k.decode("utf-8") if isinstance(k, bytes) else str(k)): (
-                        v.decode("utf-8") if isinstance(v, bytes) else v
+                    (k.decode("utf-8") if isinstance(k, bytes | bytearray) else str(k)): (
+                        v.decode("utf-8") if isinstance(v, bytes | bytearray) else v
                     )
                     for k, v in (world_raw or {}).items()
                 }
@@ -416,7 +416,7 @@ async def get_town_digest(hours: int = 24) -> dict[str, Any]:
                         pass
                 world_time = raw_wt
                 weather = str(world_map.get("weather") or "sunny").strip().strip('"') or "sunny"
-                day_phase = str(world_map.get("day_phase") or "").strip('"') or compute_day_phase(
+                day_phase = str(world_map.get("day_phase") or "").strip().strip('"') or compute_day_phase(
                     world_hour(world_map, fallback=10)
                 )
             except Exception:

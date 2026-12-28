@@ -14,6 +14,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from structlog import get_logger
 
 from src.auth.rbac import require_role
+from src.db.session import savepoint
 from src.schemas.api_out import FlexibleOut
 from src.security.rate_limit_dep import rate_limit
 
@@ -117,7 +118,7 @@ async def import_characters_batch(
         updated_count = 0
         for i, data in enumerate(docs):
             try:
-                async with session.begin_nested():
+                async with savepoint(session):
                     name = data.get("name") if isinstance(data, dict) else None
                     existing = await repo.get_by_name(name) if name else None
                     if existing:

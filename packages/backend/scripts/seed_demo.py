@@ -20,7 +20,7 @@ from src.actions.world_pack import resolve_world_pack_paths
 from src.config import settings
 from src.core.clock import WORLD_TIMEZONE
 from src.db.models import Character, CharacterDiary, CharacterStateHistory, MemoryEpisode, Relation
-from src.db.session import db
+from src.db.session import db, savepoint
 from src.memory.admission import TrustLevel
 from src.modules.character.importer import CharacterImporter
 
@@ -223,11 +223,8 @@ async def seed_demo_characters(max_characters: int = 12) -> int:
             importer = CharacterImporter(session, redis)
             for path in yaml_files:
                 try:
-                    # 独立 SAVEPOINT 隔离单张角色卡失败，避免单次 DB 约束异常污染整批种子事务
-                    if hasattr(session, "begin_nested"):
-                        async with session.begin_nested():
-                            char = await importer.import_from_file(path)
-                    else:
+                    # 独立 SAVEPOINT 隔离单张角色卡失败，并同步回滚该条目登记的 post_commit 缓存回调
+                    async with savepoint(session):
                         char = await importer.import_from_file(path)
                     imported_chars[char.name] = char
                 except Exception as exc:

@@ -594,14 +594,28 @@ async def run_person_memory_compaction(session_factory: Any | None = None) -> in
                     invalidated_count=invalidated_during_llm,
                 )
                 continue
-            await session.execute(
-                update(PersonMemory)
-                .where(
-                    PersonMemory.character_id == character_id,
-                    PersonMemory.user_id == user_id,
-                )
-                .values(content=merged, updated_at=func.now())
+            upd_res = cast(
+                "CursorResult[Any]",
+                await session.execute(
+                    update(PersonMemory)
+                    .where(
+                        PersonMemory.character_id == character_id,
+                        PersonMemory.user_id == user_id,
+                    )
+                    .values(content=merged, updated_at=func.now())
+                ),
             )
+            if int(upd_res.rowcount or 0) == 0:
+                # 兜底补建主档行：防止仅有 PersonMemoryEntry（如爽约遗憾条目）而无主档时把条目归档并丢失摘要
+                session.add(
+                    PersonMemory(
+                        character_id=character_id,
+                        user_id=user_id,
+                        platform="qq" if user_id.startswith("qq_") else "web",
+                        content=merged,
+                        heat=1,
+                    )
+                )
             await session.execute(
                 update(PersonMemoryEntry)
                 .where(

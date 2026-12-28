@@ -131,7 +131,9 @@ async def get_town_map() -> dict[str, Any]:
     await record_human_activity(redis)
     world_raw = await redis.hgetall("world:state") if redis is not None else {}
     world_map: dict[str, Any] = {
-        (k.decode("utf-8") if isinstance(k, bytes) else str(k)): (v.decode("utf-8") if isinstance(v, bytes) else v)
+        (k.decode("utf-8") if isinstance(k, bytes | bytearray) else str(k)): (
+            v.decode("utf-8") if isinstance(v, bytes | bytearray) else v
+        )
         for k, v in (world_raw or {}).items()
     }
 
@@ -151,11 +153,13 @@ async def get_town_map() -> dict[str, Any]:
 
     temp_raw = world_map.get("temperature")
     temperature: int | None = None
-    if temp_raw is not None and str(temp_raw).strip() != "":
-        try:
-            temperature = int(float(str(temp_raw)))
-        except (TypeError, ValueError):
-            temperature = None
+    if temp_raw is not None:
+        temp_clean = str(temp_raw).strip().strip('"')
+        if temp_clean:
+            try:
+                temperature = int(float(temp_clean))
+            except (TypeError, ValueError):
+                temperature = None
 
     # 单次 JOIN 加载全部活跃角色与状态 + 近 2 小时场景热闻气泡，避免按场景 N+1 查询
     scene_stories: dict[str, str] = {}

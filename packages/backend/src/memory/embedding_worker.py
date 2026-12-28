@@ -63,6 +63,7 @@ class EmbeddingWorker:
         self.batch_size = batch_size
         self.poll_interval = poll_interval
         self._running = False
+        self._last_batch_had_no_progress = False
 
     async def run(self) -> None:
         """启动 worker 主循环"""
@@ -76,8 +77,8 @@ class EmbeddingWorker:
         while self._running:
             try:
                 processed = await self._process_batch()
-                if processed == 0:
-                    # 无待处理记忆，等待
+                if processed == 0 or self._last_batch_had_no_progress:
+                    # 无待处理记忆，或整批因上游故障/熔断无进展时休眠，防止零延迟空转打爆下游与耗尽重试额度
                     await asyncio.sleep(self.poll_interval)
             except Exception as e:
                 logger.error("embedding_worker_error", error=str(e), exc_info=True)
@@ -121,6 +122,8 @@ class EmbeddingWorker:
 
         logger.info("embedding_batch_start", count=len(snapshots))
 
+        self._last_batch_had_no_progress = False
+
         # 阶段二（事务外）：单次数组往返调用 Embedding API，零数据库连接与行锁占用
         texts = [content for _eid, _cid, content, _ts, _fc in snapshots]
         batch_embeddings: list[list[float]] | None
@@ -128,6 +131,18 @@ class EmbeddingWorker:
         try:
             batch_embeddings = await self.llm_client.embed_batch(texts)
         except Exception as e:
+            from src.cost_control import BudgetExceeded, CircuitOpen
+
+            if isinstance(e, BudgetExceeded | CircuitOpen):
+                # 预算耗尽或上游熔断属于基础设施暂缓，而非单条毒丸记忆：不消耗 fail_count（已有 120s 租约退避）
+                self._last_batch_had_no_progress = True
+                logger.warning(
+                    "embedding_batch_deferred_infra",
+                    count=len(snapshots),
+                    reason=type(e).__name__,
+                    error=str(e),
+                )
+                return 0
             batch_embeddings = None
             batch_error = str(e)
 
@@ -236,6 +251,7 @@ class EmbeddingWorker:
             for cid in updated_char_ids:
                 invalidate_retrieval_cache(cid)
 
+        self._last_batch_had_no_progress = success_count == 0 and dedup_count == 0 and failed_count > 0
         EMBEDDING_EPISODES_TOTAL.labels(status="success").inc(success_count)
         EMBEDDING_EPISODES_TOTAL.labels(status="failed").inc(failed_count)
         EMBEDDING_EPISODES_TOTAL.labels(status="deduped").inc(dedup_count)
