@@ -3161,7 +3161,7 @@ class TestTownEndpointsRegressions:
             settings.world_tick_seconds = orig_wt_sec
             monkeypatch.setattr(cfg_mod, "_instance", cfg_mod.RuntimeConfig())
 
-        # 8. run_cognition_retention_cycle 对失效 PersonMemoryEntry 按 invalidated_at 计龄（保留刚遗忘条目审计窗）
+        # 8. run_cognition_retention_cycle 对失效条目按 invalidated_at 计龄（保留审计窗）
         cognition_src = inspect.getsource(run_cognition_retention_cycle)
         assert "PersonMemoryEntry.invalidated_at < pm_cutoff" in cognition_src
 
