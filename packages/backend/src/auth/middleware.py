@@ -64,12 +64,13 @@ async def auth_dependency(request: Request) -> dict[str, Any]:
             if token:
                 try:
                     payload = decode_token(token)
-                    user_id = payload.get("sub") or ""
-                    return {
-                        "user_id": str(user_id),
-                        "auth_method": "jwt",
-                        "role": str(payload.get("role", ROLE_VIEWER)),
-                    }
+                    user_id = str(payload.get("sub") or "").strip()
+                    if user_id:
+                        return {
+                            "user_id": user_id,
+                            "auth_method": "jwt",
+                            "role": str(payload.get("role", ROLE_VIEWER)),
+                        }
                 except HTTPException:
                     # JWT 无效，降级尝试 API Key
                     pass
@@ -179,10 +180,10 @@ class AuthMiddleware:
             await self.app(scope, receive, send)
             return
 
-        # 豁免：GET 只读公开端点（Dashboard 无需登录可查看）
+        # 豁免：GET 只读公开端点（严格按路径边界匹配，避免 /api/v1/world-admin 等误放行）
         if method == "GET":
             for prefix in self.PUBLIC_GET_PREFIXES:
-                if path.startswith(prefix):
+                if path == prefix or path.startswith(f"{prefix}/"):
                     # 公开端点免鉴权不免滥用——按客户端 IP 限流，
                     # 抑制对 world/tick 时序等公开读的高频爬取
                     if not await self._public_rate_limit_ok(scope):
@@ -202,8 +203,8 @@ class AuthMiddleware:
             token = auth_parts[1].strip()
             if token:
                 try:
-                    decode_token(token)
-                    authenticated = True
+                    payload = decode_token(token)
+                    authenticated = bool(str(payload.get("sub") or "").strip())
                 except Exception:
                     pass
         if not authenticated and api_key_header and await _validate_api_key_async(api_key_header):

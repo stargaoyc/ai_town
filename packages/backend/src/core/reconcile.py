@@ -139,8 +139,9 @@ async def _reconcile_scene_visitors(redis: Redis, rows: list[tuple[Character, Ch
     actual: dict[str, int] = {}
     for scene_id, count_raw in raw.items():
         scene_str = scene_id.decode("utf-8") if isinstance(scene_id, bytes | bytearray) else str(scene_id)
+        count_text = count_raw.decode("utf-8") if isinstance(count_raw, bytes | bytearray) else str(count_raw)
         try:
-            actual[scene_str] = int(count_raw)
+            actual[scene_str] = int(count_text.strip().strip('"'))
         except (TypeError, ValueError):
             actual[scene_str] = -1
 

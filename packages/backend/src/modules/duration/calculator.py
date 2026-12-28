@@ -141,7 +141,7 @@ class DurationCalculator:
             try:
                 weather = Weather(normalized)
             except ValueError:
-                logger.warning("未知天气: %s，使用默认倍率", weather)
+                logger.warning("unknown_weather_fallback", weather=weather)
                 return 1.0
 
         return WEATHER_DURATION_MULTIPLIER.get(weather, 1.0)
@@ -176,10 +176,11 @@ class DurationCalculator:
 
         负面情绪降低效率（增加耗时），积极情绪无影响。
         """
+        norm_mood = (mood or "").strip().strip('"').lower()
         # 降低效率的情绪
-        if mood in ("tired", "sad", "anxious", "angry"):
+        if norm_mood in ("tired", "sad", "anxious", "angry"):
             return 1.1  # +10%
-        if mood in ("sick", "exhausted"):
+        if norm_mood in ("sick", "exhausted"):
             return 1.25  # +25%
         # happy / calm / excited 等正常
         return 1.0

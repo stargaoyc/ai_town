@@ -37,11 +37,14 @@ def _sample_material(memories: list[Any]) -> list[Any]:
 def _world_real_window_seconds(period: str) -> float:
     """周期（世界天数）换算为真实秒数
 
-    世界时钟每 world_tick_seconds 真实秒推进 world_tick_minutes 虚拟分钟，
-    故 1 个世界日耗时 1440 × world_tick_seconds / world_tick_minutes 真实秒
-    （默认配置下 = 72 真实分钟）。记忆按真实时间戳存储，查询窗口必须用真实秒。
+    - realtime 模式：1 世界日 = 86400 真实秒（24 真实小时）；
+    - accelerated 模式：世界时钟每 world_tick_seconds 真实秒推进 world_tick_minutes 虚拟分钟，
+      故 1 个世界日耗时 1440 × world_tick_seconds / world_tick_minutes 真实秒（默认 = 72 真实分钟）。
+    记忆按真实时间戳存储，查询窗口必须用真实秒。
     """
     world_days = DiaryService.PERIOD_DAYS[period]
+    if (settings.world_clock_mode or "accelerated").strip().lower() == "realtime":
+        return float(world_days * 86400)
     return world_days * 1440 * settings.world_tick_seconds / settings.world_tick_minutes
 
 

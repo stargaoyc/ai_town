@@ -98,9 +98,13 @@ class PerceptionMixin:
         else:
             redis_state = await self.redis.hgetall(f"char:{character_id}:state")
             world_state = await self.redis.hgetall("world:state")
-        state: dict[str, Any] = (
-            {str(k): decode_state_value(str(k), v) for k, v in redis_state.items()} if redis_state else {}
-        )
+        state: dict[str, Any] = {}
+        for raw_k, raw_v in (redis_state or {}).items():
+            k_str = raw_k.decode("utf-8") if isinstance(raw_k, bytes | bytearray) else str(raw_k)
+            val = decode_state_value(k_str, raw_v)
+            if k_str in ("location", "mood") and isinstance(val, str):
+                val = val.strip().strip('"')
+            state[k_str] = val
         world: dict[str, Any] = {}
         for raw_k, raw_v in (world_state or {}).items():
             k_str = raw_k.decode("utf-8") if isinstance(raw_k, bytes | bytearray) else str(raw_k)

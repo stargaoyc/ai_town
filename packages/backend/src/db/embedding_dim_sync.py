@@ -19,6 +19,8 @@ _VECTOR_TABLES: tuple[tuple[str, str, str, bool], ...] = (
 )
 
 _INDEX_PARAMS = "WITH (m = 16, ef_construction = 128)"
+# 固定事务级咨询锁 ID：串行化多副本并发启动时的向量列 DDL，防 DuplicateColumn / 死锁
+_DDL_ADVISORY_LOCK_ID = 718_293_104
 
 
 async def sync_embedding_dim(session_factory: Any) -> list[str]:
@@ -30,16 +32,30 @@ async def sync_embedding_dim(session_factory: Any) -> list[str]:
     """
     target = settings.embedding_dim
     changes: list[str] = []
+    lock_acquired = False
 
     async with session_factory() as session:
         for table, column, index_name, reset_materialized in _VECTOR_TABLES:
             current = await _physical_dim(session, table, column)
+            if current == target:
+                logger.info("embedding_dim_sync_skip", table=table, column=column, dim=target)
+                continue
+
+            # 仅在确实需要 DDL 时获取事务级咨询锁并二次复查物理维度，快路径零额外 SQL
+            if not lock_acquired:
+                await session.execute(
+                    text("SELECT pg_advisory_xact_lock(:lock_id)"),
+                    {"lock_id": _DDL_ADVISORY_LOCK_ID},
+                )
+                lock_acquired = True
+                current = await _physical_dim(session, table, column)
+                if current == target:
+                    logger.info("embedding_dim_sync_skip_after_lock", table=table, column=column, dim=target)
+                    continue
+
             if current is None:
                 await _create_column_and_index(session, table, column, index_name, target)
                 changes.append(f"{table}.{column}: created halfvec({target})")
-                continue
-            if current == target:
-                logger.info("embedding_dim_sync_skip", table=table, column=column, dim=target)
                 continue
 
             await _rebuild_column(
@@ -59,9 +75,12 @@ async def sync_embedding_dim(session_factory: Any) -> list[str]:
 
 
 async def _create_column_and_index(session: Any, table: str, column: str, index_name: str, target: int) -> None:
-    await session.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} halfvec({target})"))
+    await session.execute(text(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} halfvec({target})"))
     await session.execute(
-        text(f"CREATE INDEX {index_name} ON {table} USING hnsw ({column} halfvec_cosine_ops) {_INDEX_PARAMS}")
+        text(
+            f"CREATE INDEX IF NOT EXISTS {index_name} ON {table} "
+            f"USING hnsw ({column} halfvec_cosine_ops) {_INDEX_PARAMS}"
+        )
     )
 
 
@@ -93,7 +112,10 @@ async def _rebuild_column(
         )
     )
     await session.execute(
-        text(f"CREATE INDEX {index_name} ON {table} USING hnsw ({column} halfvec_cosine_ops) {_INDEX_PARAMS}")
+        text(
+            f"CREATE INDEX IF NOT EXISTS {index_name} ON {table} "
+            f"USING hnsw ({column} halfvec_cosine_ops) {_INDEX_PARAMS}"
+        )
     )
     logger.info("embedding_dim_synced", table=table, column=column, from_dim=current, to_dim=target)
 

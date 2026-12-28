@@ -102,7 +102,12 @@ class SceneEvolution(WorldEvolution):
         """根据小时、工作日标志与在场人数重算并写回所有场景状态。"""
         scenes_state: dict[str, dict[str, Any]] = {}
         for scene_id, cfg in self.scenes.items():
-            visitors = max(0, int(visitors_map.get(scene_id, 0) or 0))
+            raw_vis = visitors_map.get(scene_id, 0)
+            try:
+                vis_text = (raw_vis.decode("utf-8") if isinstance(raw_vis, bytes | bytearray) else str(raw_vis)).strip()
+                visitors = max(0, int(float(vis_text.strip('"'))) if vis_text else 0)
+            except (TypeError, ValueError, UnicodeDecodeError):
+                visitors = 0
             capacity = max(1, cfg["capacity"])
             crowdedness = min(100, round(visitors / capacity * 100))
             workday_ok = True if not cfg.get("workday_only") else is_workday

@@ -4102,3 +4102,209 @@ class TestTownEndpointsRegressions:
         # 7. actions/social.py 内置回退动作补齐与 configs/actions.yaml 一致的 description
         social_actions = {a.id: a for a in build_social_actions()}
         assert all(bool((a.description or "").strip()) for a in social_actions.values())
+
+    async def test_realtime_diary_window_auth_prefix_boundary_reconcile_event_queue_evolutions_and_perception_bytes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.auth.jwt_handler import _resolve_role, create_token
+        from src.auth.middleware import AuthMiddleware
+        from src.core.character.perception import PerceptionMixin
+        from src.core.reconcile import _reconcile_scene_visitors
+        from src.core.world.evolutions.scene_evolution import SceneEvolution
+        from src.core.world.evolutions.time_evolution import TimeEvolution
+        from src.core.world.evolutions.weather_evolution import WeatherEvolution
+        from src.memory.diary_service import _world_real_window_seconds
+        from src.messaging.event_queue import EventQueue
+        from src.modules.duration.calculator import DurationCalculator
+
+        # 1. DiaryService._world_real_window_seconds 适配 WORLD_CLOCK_MODE=realtime（1 世界日 = 86400 真实秒）
+        monkeypatch.setattr(settings, "world_clock_mode", "realtime", raising=False)
+        assert _world_real_window_seconds("day") == pytest.approx(86400.0)
+        assert _world_real_window_seconds("week") == pytest.approx(7 * 86400.0)
+        monkeypatch.setattr(settings, "world_clock_mode", "accelerated", raising=False)
+        monkeypatch.setattr(settings, "world_tick_seconds", 30, raising=False)
+        monkeypatch.setattr(settings, "world_tick_minutes", 10.0, raising=False)
+        assert _world_real_window_seconds("day") == pytest.approx(72 * 60.0)
+
+        # 2. AuthMiddleware 严格路径边界匹配（/api/v1/world-admin 不可绕过鉴权）+ 空 sub JWT 拒绝 + 角色大小写归一化
+        called_paths: list[str] = []
+        sent_statuses: list[int] = []
+
+        async def _downstream(scope: Any, _receive: Any, _send: Any) -> None:
+            called_paths.append(str(scope.get("path")))
+
+        async def _dummy_receive() -> dict[str, Any]:
+            return {"type": "http.request", "body": b""}
+
+        async def _capture_send(msg: Any) -> None:
+            if msg.get("type") == "http.response.start":
+                sent_statuses.append(int(msg["status"]))
+
+        mw = AuthMiddleware(_downstream)
+        monkeypatch.setattr(mw, "_public_rate_limit_ok", lambda _s: async_val(True))
+        await mw(
+            {"type": "http", "method": "GET", "path": "/api/v1/world", "headers": []}, _dummy_receive, _capture_send
+        )
+        await mw(
+            {"type": "http", "method": "GET", "path": "/api/v1/world-admin", "headers": []},
+            _dummy_receive,
+            _capture_send,
+        )
+        empty_sub_tok = create_token("   ")
+        await mw(
+            {
+                "type": "http",
+                "method": "GET",
+                "path": "/api/v1/characters",
+                "headers": [(b"authorization", f"Bearer {empty_sub_tok}".encode())],
+            },
+            _dummy_receive,
+            _capture_send,
+        )
+        assert called_paths == ["/api/v1/world"]
+        assert sent_statuses == [401, 401]
+
+        monkeypatch.setattr(settings, "rbac_roles", "alice:ADMIN,bob:superuser", raising=False)
+        assert _resolve_role("alice") == "admin"
+        assert _resolve_role("bob") == "viewer"
+
+        # 3. _reconcile_scene_visitors 正确解码带引号的 bytes visitors 计数，避免误判漂移
+        class _CleanSceneRedis:
+            async def hgetall(self, _key: str) -> dict[bytes, bytes]:
+                return {b"cafe": b'"1"'}
+
+            async def smembers(self, key: str) -> set[bytes]:
+                return {str(CHAR_ID).encode()} if "cafe" in key else set()
+
+        monkeypatch.setattr("src.runtime.get_scene_loader", lambda: None)
+        repaired_scenes = await _reconcile_scene_visitors(
+            cast(Redis, _CleanSceneRedis()),
+            [(cast(Any, SimpleNamespace(id=CHAR_ID, is_active=True)), cast(Any, SimpleNamespace(location="cafe")))],
+        )
+        assert repaired_scenes == 0
+
+        # 4. EventQueue 兼容 decode_responses=False 的 bytes entry_id/fields，不把合法事件误丢 DLQ
+        handled_events: list[dict[str, Any]] = []
+        removed_ids: list[str] = []
+
+        class _BytesQueueRedis:
+            async def xpending_range(self, *_a: Any, **_kw: Any) -> list[dict[str, Any]]:
+                return [{"times_delivered": 1}]
+
+            async def xack(self, _stream: str, _group: str, entry_id: str) -> int:
+                removed_ids.append(entry_id)
+                return 1
+
+            async def xdel(self, _stream: str, entry_id: str) -> int:
+                del entry_id
+                return 1
+
+        eq = EventQueue(cast(Redis, _BytesQueueRedis()))
+
+        async def _on_evt(ev: dict[str, Any]) -> None:
+            handled_events.append(ev)
+
+        await eq._handle_entry(
+            cast(Any, b"1700000000-0"),
+            {b"event": b'{"type":"message","text":"hi"}'},
+            _on_evt,
+        )
+        assert handled_events == [{"type": "message", "text": "hi"}]
+        assert removed_ids == ["1700000000-0"]
+
+        # 5. TimeEvolution.setup 写入 clock_mode/clock_multiplier；WeatherEvolution/SceneEvolution 容错脏数据
+        time_written: dict[str, Any] = {}
+
+        class _TimeSetupRedis:
+            async def hgetall(self, _key: str) -> dict[str, str]:
+                return {}
+
+            async def hset(self, _key: str, mapping: dict[str, str]) -> int:
+                time_written.update({k: json.loads(v) for k, v in mapping.items()})
+                return len(mapping)
+
+        monkeypatch.setattr(settings, "world_clock_mode", "realtime", raising=False)
+        await TimeEvolution().setup(cast(Redis, _TimeSetupRedis()))
+        assert time_written["clock_mode"] == "realtime"
+        assert float(time_written["clock_multiplier"]) == pytest.approx(round(1.0 / 60.0, 6))
+
+        class _BadTempWeatherRedis:
+            async def hgetall(self, _key: str) -> dict[str, str]:
+                return {
+                    "weather": '"rainy"',
+                    "season": '"autumn"',
+                    "temperature": '"not-a-number"',
+                    "last_updated_tick": "10",
+                }
+
+        w_out = await WeatherEvolution().evolve(cast(Redis, _BadTempWeatherRedis()), tick_id=11, world_state={})
+        assert w_out["weather"] == "rainy" and isinstance(w_out["temperature"], int)
+
+        class _QuotedVisitorsSceneRedis:
+            async def hgetall(self, key: str) -> dict[Any, Any]:
+                if "visitors" in key:
+                    return {b"cafe": b'"2"'}
+                return {}
+
+            async def hset(self, *_a: Any, **_kw: Any) -> int:
+                return 1
+
+        s_evo = SceneEvolution(scenes={"cafe": {"open_hours": (7, 22), "capacity": 10, "workday_only": False}})
+        s_out = await s_evo.evolve(
+            cast(Redis, _QuotedVisitorsSceneRedis()),
+            tick_id=1,
+            world_state={"world_time": "2026-12-28T10:00:00+08:00"},
+        )
+        assert s_out["locations"]["cafe"]["visitors"] == 2
+
+        # 6. DurationCalculator._mood_multiplier 归一化大小写与引号
+        calc = DurationCalculator()
+        assert calc._mood_multiplier(' "TIRED" ') == pytest.approx(1.1)
+
+        # 7. PerceptionMixin._perceive_light 正确解码 Redis bytes 键与带引号的 location/mood
+        class _BytesPercRedis:
+            async def hgetall(self, key: str) -> dict[bytes, bytes]:
+                if "world:state" in key:
+                    return {b"world_time": b'"2026-12-28T10:00:00+08:00"', b"weather": b'"sunny"'}
+                return {b"location": b'"cafe"', b"mood": b'"happy"', b"stamina": b"85"}
+
+        class _PercDummy(PerceptionMixin):
+            def __init__(self) -> None:
+                self.redis = cast(Redis, _BytesPercRedis())
+                self.llm = cast(Any, None)
+
+        char_stub = SimpleNamespace(id=CHAR_ID, name="林汐", traits={})
+        state_stub = SimpleNamespace(
+            location="home",
+            stamina=50,
+            satiety=60,
+            mood="calm",
+            mood_valence=0.1,
+            mood_arousal=0.3,
+            money=100,
+            phone_battery=80,
+            social_energy=70,
+            inventory={},
+            current_action=None,
+        )
+
+        class _PercCharRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def get_character_with_state(self, _cid: UUID) -> tuple[Any, Any]:
+                return char_stub, state_stub
+
+        @asynccontextmanager
+        async def _perc_db_session() -> Any:
+            yield object()
+
+        import src.core.character.perception as perc_mod
+        import src.db.session as db_session_mod
+
+        monkeypatch.setattr(db_session_mod.db, "session", _perc_db_session)
+        monkeypatch.setattr(perc_mod, "CharacterRepository", _PercCharRepo)
+        light_ctx = await _PercDummy()._perceive_light(CHAR_ID)
+        assert light_ctx["state"]["location"] == "cafe"
+        assert light_ctx["state"]["mood"] == "happy"
+        assert light_ctx["state"]["stamina"] == 85

@@ -183,13 +183,13 @@ def _get_gift_catalog_dict() -> dict[str, GiftItem]:
 
 
 def _get_relation_tier(relation_strength: int) -> tuple[str, float, int | None]:
-    """根据关系强度返回 (等级名, 好感度乘数, 礼物价值上限)
+    """根据关系强度返回 (等级名, 好感度乘数, 礼物价值上限)，阈值与 RelationGraph.UPGRADE_THRESHOLDS 严格对齐：
 
-    - stranger (0-20): ×0.5, 价值 < 30
-    - acquaintance (21-40): ×1.0, 价值 < 80
-    - friend (41-60): ×1.2, 无限制
-    - close_friend (61-80): ×1.5, 无限制
-    - best_friend (81-100): ×2.0, 无限制
+    - stranger (0-19): ×0.5, 价值 <= 30
+    - acquaintance (20-39): ×1.0, 价值 <= 80
+    - friend (40-69): ×1.2, 无限制
+    - close_friend (70-89): ×1.5, 无限制
+    - best_friend (90-100): ×2.0, 无限制
     """
     for tier_name, low, high, multiplier, max_value in RELATION_TIERS:
         if low <= relation_strength <= high:
@@ -227,12 +227,12 @@ async def give_gift(
     校验：物品在库存中、关系强度允许该价值礼物（stranger 不能送贵重礼物）
     根据物品价值和关系强度计算好感度增量，返回 deltas 由 caller 应用。
 
-    关系强度规则：
-    - stranger (0-20): 只能送小礼物（价值<30），好感度增量 ×0.5
-    - acquaintance (21-40): 可送中等礼物（价值<80），好感度增量 ×1.0
-    - friend (41-60): 可送任意礼物，好感度增量 ×1.2
-    - close_friend (61-80): 好感度增量 ×1.5
-    - best_friend (81-100): 好感度增量 ×2.0
+    关系强度规则（与 RelationGraph.UPGRADE_THRESHOLDS 严格对齐）：
+    - stranger (0-19): 只能送小礼物（价值 <= 30），好感度增量 ×0.5
+    - acquaintance (20-39): 可送中等礼物（价值 <= 80），好感度增量 ×1.0
+    - friend (40-69): 可送任意礼物，好感度增量 ×1.2
+    - close_friend (70-89): 好感度增量 ×1.5
+    - best_friend (90-100): 好感度增量 ×2.0
 
     好感度计算：base_increase = item_value * 0.3 * relation_multiplier
 

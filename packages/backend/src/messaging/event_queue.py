@@ -42,6 +42,16 @@ ReadPage = list[tuple[str, list[StreamEntry]]]
 EventHandler = Callable[[dict[str, Any]], Awaitable[None]]
 
 
+def _decode_text(value: Any) -> str:
+    if isinstance(value, bytes | bytearray):
+        return value.decode("utf-8", errors="replace")
+    return str(value)
+
+
+def _decode_fields(fields: dict[Any, Any]) -> dict[str, str]:
+    return {_decode_text(k): _decode_text(v) for k, v in (fields or {}).items()}
+
+
 class EventQueue:
     """基于 Redis Streams Consumer Group 的事件兜底队列"""
 
@@ -83,23 +93,25 @@ class EventQueue:
         await self.redis.xack(STREAM, GROUP, entry_id)
         await self.redis.xdel(STREAM, entry_id)
 
-    async def dead_letter(self, entry_id: str, fields: dict[str, str], reason: str) -> None:
+    async def dead_letter(self, entry_id: str, fields: dict[Any, Any], reason: str) -> None:
         """毒消息转死信流并从源流移除，避免无限重放阻塞队列"""
         from src.config import settings
 
+        eid = _decode_text(entry_id)
+        decoded_fields = _decode_fields(fields)
         await self.redis.xadd(
             DLQ_STREAM,
             {
-                "event": fields.get("event", ""),
-                "source_id": entry_id,
+                "event": decoded_fields.get("event", ""),
+                "source_id": eid,
                 "reason": reason[:500],
             },
             maxlen=settings.onebot_stream_maxlen,
             approximate=True,
         )
         # 拷贝完成后同样要从源流移除：只 XACK 不 XDEL 会留下永久重投的残骸
-        await self.remove(entry_id)
-        logger.warning("event_queue_dead_letter", source_id=entry_id, reason=reason)
+        await self.remove(eid)
+        logger.warning("event_queue_dead_letter", source_id=eid, reason=reason)
 
     async def recover_drain(
         self,
@@ -128,7 +140,7 @@ class EventQueue:
             page = cast(ReadPage, await self.redis.xreadgroup(GROUP, CONSUMER, {STREAM: pending_cursor}, count=50))
             if not page or not page[0][1]:
                 break
-            batch_entries = page[0][1]
+            batch_entries = [(_decode_text(eid), _decode_fields(f)) for eid, f in page[0][1]]
             unseen = [(eid, fields) for eid, fields in batch_entries if eid not in seen_pending_ids]
             if not unseen:
                 break
@@ -147,32 +159,34 @@ class EventQueue:
             page = cast(ReadPage, await self.redis.xreadgroup(GROUP, CONSUMER, {STREAM: ">"}, count=50))
             if not page or not page[0][1]:
                 break
-            for entry_id, fields in page[0][1]:
+            for raw_entry_id, raw_fields in page[0][1]:
                 if processed >= max_entries:
                     return processed
-                await self._handle_entry(entry_id, fields, handler)
+                await self._handle_entry(_decode_text(raw_entry_id), _decode_fields(raw_fields), handler)
                 processed += 1
         return processed
 
     async def _handle_entry(
         self,
         entry_id: str,
-        fields: dict[str, str],
+        fields: dict[Any, Any],
         handler: EventHandler,
     ) -> None:
-        """处理单条：毒消息判定 -> 重放 -> 确认"""
+        """处理单条：毒消息判定 -> 重放 -> 确认（兼容 bytes 键值，防 decode_responses=False 误判毒丸）。"""
+        eid = _decode_text(entry_id)
+        decoded_fields = _decode_fields(fields)
         # 投递次数检查（仅对已投递过的条目有意义；首次读取时无 pending 记录）
-        pending = await self.redis.xpending_range(STREAM, GROUP, min=entry_id, max=entry_id, count=1)
+        pending = await self.redis.xpending_range(STREAM, GROUP, min=eid, max=eid, count=1)
         deliveries = int(pending[0]["times_delivered"]) if pending else 0
         if deliveries > MAX_DELIVERIES:
-            await self.dead_letter(entry_id, fields, f"exceeded {MAX_DELIVERIES} deliveries")
+            await self.dead_letter(eid, decoded_fields, f"exceeded {MAX_DELIVERIES} deliveries")
             return
 
-        raw = fields.get("event", "")
+        raw = decoded_fields.get("event", "")
         try:
             event = json.loads(raw)
         except (json.JSONDecodeError, TypeError) as e:
-            await self.dead_letter(entry_id, fields, f"invalid json: {e}")
+            await self.dead_letter(eid, decoded_fields, f"invalid json: {e}")
             return
 
         try:
@@ -181,10 +195,10 @@ class EventQueue:
             # 不确认：留在 pending，下轮 recover_drain 重放
             logger.warning(
                 "event_queue_replay_failed",
-                entry_id=entry_id,
+                entry_id=eid,
                 deliveries=deliveries,
                 error=str(e),
             )
             return
         # 成功即确认并从流中移除：只 XACK 的话条目会被 ">" 再次投递
-        await self.remove(entry_id)
+        await self.remove(eid)

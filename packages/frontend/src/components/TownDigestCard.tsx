@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { BookOpen, Gift, Megaphone, MessageSquareHeart, Newspaper, Sparkles } from "lucide-react";
 import { GlassCard } from "@/components/ui";
+import { describeScene } from "@/lib/companionStatus";
 import { useTownDigest } from "@/lib/queries";
 import { DEFAULT_WEATHER_META, WEATHER_LABELS } from "@/components/map/mapConstants";
 
@@ -82,7 +83,9 @@ export function TownDigestCard() {
                     {meta.badge}
                   </span>
                   {item.scene && (
-                    <span className="text-[10px] text-twilight-400 truncate">📍 {item.scene}</span>
+                    <span className="text-[10px] text-twilight-400 truncate">
+                      📍 {describeScene(item.scene, item.scene)}
+                    </span>
                   )}
                 </div>
                 <div className="text-xs font-semibold text-twilight-700 line-clamp-1">

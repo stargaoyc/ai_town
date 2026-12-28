@@ -72,11 +72,11 @@ DEFAULT_KB: list[KBEntry] = [
         category="world_rules",
         title="时间系统",
         content=(
-            "虚拟时钟每 Tick 推进 10 分钟，一天共 144 Ticks。"
-            "世界引擎按 Tick 节拍推进所有角色状态、行动结算与事件触发。"
-            "1 Tick = 10 分钟现实等价时间，便于换算行动耗时。"
+            "虚拟时钟支持加速模式（默认每 Tick 推进 10 分钟、一天共 144 Ticks）"
+            "与真实同步模式（realtime，1:1 跟随现实时间）。"
+            "世界引擎按节拍推进所有角色状态、行动结算与事件触发，便于换算行动耗时。"
         ),
-        keywords=["时间", "tick", "时钟", "10分钟", "144", "虚拟时钟"],
+        keywords=["时间", "tick", "时钟", "10分钟", "144", "虚拟时钟", "realtime"],
     ),
     KBEntry(
         id="world_weather_system",
@@ -296,8 +296,9 @@ DEFAULT_KB: list[KBEntry] = [
         category="memory_system",
         title="记忆检索方式",
         content=(
-            "记忆检索使用 pgvector HNSW 向量相似度检索：将记忆文本 embedding 后存入向量列，"
-            "查询时对 query embedding 做最近邻搜索，返回 Top-K 相关记忆。"
+            "记忆检索采用 PostgreSQL 18 + pgvector halfvec HNSW 混合召回"
+            "（语义相似度 + 重要性 + 时间衰减 + RRF 词汇重排 + 同场轻图跳边），"
+            "兼顾长期语义相关性与近期事件时效性。"
         ),
         keywords=["检索", "retrieval", "pgvector", "hnsw", "向量", "相似度", "embedding", "最近邻"],
     ),

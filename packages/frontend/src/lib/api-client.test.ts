@@ -75,4 +75,22 @@ describe("api-client", () => {
     expect(useAuthStore.getState().isAuthenticated).toBe(false);
     expect(localStorage.getItem("api_key")).toBeNull();
   });
+
+  it("收到 FastAPI 422 校验错误数组时格式化为可读消息而非 [object Object]", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            detail: [{ loc: ["body", "content"], msg: "String should have at least 1 character" }],
+          }),
+          { status: 422, headers: { "Content-Type": "application/json" } },
+        ),
+      ),
+    );
+
+    await expect(request("/messages/send", { method: "POST" })).rejects.toThrow(
+      "content: String should have at least 1 character",
+    );
+  });
 });

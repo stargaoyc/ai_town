@@ -86,11 +86,14 @@ class WeatherEvolution(WorldEvolution):
         current_season = str(state.get("season", "spring")).strip().strip('"') if state else "spring"
         default_impact = WEATHER_IMPACT.get(current_weather, WEATHER_IMPACT["sunny"])
         current_impact = state.get("impact", default_impact) if state else default_impact
-        current_temp = (
-            int(state["temperature"])
-            if state and state.get("temperature") is not None
-            else self._temperature(current_season, current_weather)
-        )
+        raw_temp = state.get("temperature") if state else None
+        if raw_temp is not None:
+            try:
+                current_temp = int(float(str(raw_temp).strip().strip('"')))
+            except (TypeError, ValueError):
+                current_temp = self._temperature(current_season, current_weather)
+        else:
+            current_temp = self._temperature(current_season, current_weather)
 
         # 是否到达更新时机（首次、tick 回退/重置或间隔满足）
         should_update = (not state) or tick_id < last_updated or (tick_id - last_updated) >= interval
@@ -154,6 +157,6 @@ class WeatherEvolution(WorldEvolution):
         """从 world_state 或时间哈希读取当前季节"""
         season = world_state.get("season")
         if season:
-            return str(season)
+            return str(season).strip().strip('"') or "spring"
         time_state = await self.hgetall_json(redis, TIME_KEY)
-        return str(time_state.get("season", "spring"))
+        return str(time_state.get("season", "spring")).strip().strip('"') or "spring"

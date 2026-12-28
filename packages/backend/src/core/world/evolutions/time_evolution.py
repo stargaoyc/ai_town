@@ -82,7 +82,12 @@ class TimeEvolution(WorldEvolution):
         """
         existing = await redis.hgetall(TIME_KEY)
         if not existing:
-            initial = _get_initial_world_time()
+            clock_mult, clock_mode = current_clock_pace()
+            initial = (
+                datetime.now(WORLD_TIMEZONE).replace(microsecond=0)
+                if clock_mode == "realtime"
+                else _get_initial_world_time()
+            )
             await self.hset_json(
                 redis,
                 TIME_KEY,
@@ -91,9 +96,11 @@ class TimeEvolution(WorldEvolution):
                     "tick_id": 0,
                     "day_phase": compute_day_phase(initial.hour),
                     "season": compute_season(initial.month),
+                    "clock_multiplier": clock_mult,
+                    "clock_mode": clock_mode,
                 },
             )
-            logger.info("time_evolution_initialized", world_time=initial.isoformat())
+            logger.info("time_evolution_initialized", world_time=initial.isoformat(), clock_mode=clock_mode)
 
     async def evolve(self, redis: Redis, tick_id: int, world_state: dict[str, Any]) -> dict[str, Any]:
         """推进虚拟时钟一个 Tick（支持 accelerated 加速推演与 realtime 1:1 现实陪伴同步）。"""
@@ -113,7 +120,7 @@ class TimeEvolution(WorldEvolution):
             # 推进 N 分钟（从配置读取，默认 10）
             step_minutes = settings.world_tick_minutes
             new_time = current + timedelta(minutes=step_minutes)
-            clock_multiplier = round(step_minutes / settings.world_tick_seconds, 6)
+            clock_multiplier = round(step_minutes / max(settings.world_tick_seconds, 1), 6)
 
         day_phase = compute_day_phase(new_time.hour)
         season = compute_season(new_time.month)
