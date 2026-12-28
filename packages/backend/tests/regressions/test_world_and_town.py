@@ -4550,3 +4550,168 @@ class TestTownEndpointsRegressions:
         await mrepo.search_shared_with(CHAR_ID, UUID(int=2))
         assert len(captured_sqls) == 2
         assert all("is_duplicate IS false" in sql for sql in captured_sqls)
+
+    async def test_proactive_share_recipient_gate_standby_defer_ack_loader_bytes_config_guard_and_lifespan_cleanup(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.config_runtime as cfg_rt_mod
+        import src.main as main_mod
+        import src.messaging.event_subscriber as sub_mod
+        import src.runtime as rt_mod
+        from src.messaging.event_subscriber import DomainEventSubscriber
+        from src.messaging.proactive_sharing import ProactiveSharingService
+        from src.modules.town.loader import SceneLoader
+        from src.modules.town.schema import Scene, SceneType
+
+        # 1. ProactiveSharingService 前置收件人门控：无会话或全部被静音时跳过 LLM 生成，不白烧 Token
+        llm_called = 0
+
+        class _NeverCallLLM:
+            async def chat(self, *_a: Any, **_kw: Any) -> str:
+                nonlocal llm_called
+                llm_called += 1
+                return "不应被调用"
+
+        class _MutedRedis:
+            async def get(self, key: str) -> str | None:
+                if key.startswith("user:share_prefs:"):
+                    return json.dumps({"muted_characters": [str(CHAR_ID)]})
+                return None
+
+        svc = ProactiveSharingService(
+            session=cast(Any, SimpleNamespace()),
+            llm=cast(Any, _NeverCallLLM()),
+            prompts=cast(Any, SimpleNamespace(render=lambda *_a, **_kw: "")),
+            ws_manager=None,
+            redis=cast(Redis, _MutedRedis()),
+        )
+        char_stub = SimpleNamespace(id=CHAR_ID, name="林汐", is_active=True, traits={})
+        state_stub = SimpleNamespace(mood="happy")
+        svc.character_repo = cast(
+            Any,
+            SimpleNamespace(get_character_with_state=lambda _cid: async_val((char_stub, state_stub))),
+        )
+        monkeypatch.setattr(svc, "_evaluate_intent", lambda *_a: (True, "mood_happy"))
+        monkeypatch.setattr(svc, "_check_cooldown", lambda _cid: async_val(True))
+        monkeypatch.setattr(svc, "_get_today_share_count", lambda _cid: async_val(0))
+
+        # 1a: 零活跃会话
+        svc.conversation_repo = cast(Any, SimpleNamespace(list_by_character=lambda **_kw: async_val([])))
+        res_empty = await svc.evaluate_and_share(CHAR_ID)
+        assert res_empty["shared"] is False and res_empty["reason"] == "no_eligible_recipients"
+        # 1b: 有会话但全部用户已静音该角色
+        svc.conversation_repo = cast(
+            Any,
+            SimpleNamespace(
+                list_by_character=lambda **_kw: async_val([SimpleNamespace(id=UUID(int=1), user_id="resident")])
+            ),
+        )
+        res_muted = await svc.evaluate_and_share(CHAR_ID)
+        assert res_muted["shared"] is False and res_muted["reason"] == "no_eligible_recipients"
+        assert llm_called == 0
+
+        # 2. DomainEventSubscriber 遇到失锁旧 Leader 时立即翻 is_leader=False 并暂缓 Stream XACK
+        acked_ids: list[str] = []
+
+        class _StandbyStreamRedis:
+            async def xack(self, _stream: str, _group: str, *ids: str) -> int:
+                acked_ids.extend(ids)
+                return len(ids)
+
+        stale_we = SimpleNamespace(is_leader=True, _is_still_leader=lambda: async_val(False))
+        monkeypatch.setattr(sub_mod, "get_world_engine", lambda: stale_we)
+        sub = DomainEventSubscriber(
+            cast(Redis, _StandbyStreamRedis()),
+            handle_shares=False,
+            handle_admin_commands=True,
+        )
+        raw_cmd = json.dumps({"id": "ev-world-1", "payload": {"command": "world.tick", "origin": "remote-api"}})
+        processed = await sub._process_stream_messages(
+            [(b"1700000001-0", {b"event_type": b"admin.command", b"data": raw_cmd.encode()})]
+        )
+        assert processed == 0
+        assert stale_we.is_leader is False
+        assert acked_ids == []
+
+        # 3. SceneLoader.get_all_scenes_runtime 兼容 bytes 成员与带引号的 current_count
+        class _BytesScenePipe:
+            def hget(self, _k: str, _f: str) -> None:
+                return None
+
+            def smembers(self, _k: str) -> None:
+                return None
+
+            async def execute(self) -> list[Any]:
+                return [b'"3"', {b"char-1", b"char-2"}]
+
+        class _BytesSceneRedis:
+            def pipeline(self, transaction: bool = False) -> _BytesScenePipe:
+                del transaction
+                return _BytesScenePipe()
+
+        loader = SceneLoader(cast(Redis, _BytesSceneRedis()))
+        loader._scenes = {
+            "cafe": Scene(
+                id="cafe",
+                name="咖啡店",
+                type=SceneType.INDOOR,
+                open_hours=[7, 22],
+                capacity=10,
+            )
+        }
+        rt_map = await loader.get_all_scenes_runtime()
+        assert rt_map["cafe"][0] == pytest.approx(0.3)
+        assert set(rt_map["cafe"][1]) == {"char-1", "char-2"}
+
+        # 4. load_runtime_config 遇到非字典 JSON 载荷（如 "[]"）安全降级不抛未捕获异常
+        class _BadListCfgRedis:
+            async def get(self, _k: str) -> str:
+                return "[]"
+
+        orig_cfg_inst = cfg_rt_mod._instance
+        try:
+            loaded_cfg = await cfg_rt_mod.load_runtime_config(cast(Redis, _BadListCfgRedis()))
+            assert loaded_cfg.to_overrides_dict() == {}
+        finally:
+            cfg_rt_mod._instance = orig_cfg_inst
+
+        # 5. count_unread_notifications 非 pipeline 降级路径先 delete(unread_key) 再回填
+        deleted_unread: list[str] = []
+
+        class _SimpleNotifRedis:
+            async def zrevrange(self, *_a: Any) -> list[str]:
+                return []
+
+            async def lrange(self, *_a: Any) -> list[str]:
+                return [json.dumps({"id": "n-9", "read": False})]
+
+            async def delete(self, key: str) -> int:
+                deleted_unread.append(key)
+                return 1
+
+            async def sadd(self, *_a: Any) -> int:
+                return 1
+
+            async def set(self, *_a: Any) -> bool:
+                return True
+
+        unread_cnt = await rt_mod.count_unread_notifications(_SimpleNotifRedis(), "resident")
+        assert unread_cnt == 1
+        assert deleted_unread == [rt_mod.notification_unread_key("resident")]
+
+        # 6. main.lifespan 在启动半途抛错时仍经 finally 执行 _shutdown_runtime 清理已建句柄
+        shutdown_called: list[dict[str, Any]] = []
+
+        async def _boom_bootstrap(handles: dict[str, Any]) -> None:
+            handles["redis"] = "partial-redis"
+            raise RuntimeError("startup_boom")
+
+        async def _spy_shutdown(handles: dict[str, Any]) -> None:
+            shutdown_called.append(dict(handles))
+
+        monkeypatch.setattr(main_mod, "_bootstrap_runtime", _boom_bootstrap)
+        monkeypatch.setattr(main_mod, "_shutdown_runtime", _spy_shutdown)
+        with pytest.raises(RuntimeError, match="startup_boom"):
+            async with main_mod.lifespan(main_mod.app):
+                pass
+        assert len(shutdown_called) == 1 and shutdown_called[0]["redis"] == "partial-redis"

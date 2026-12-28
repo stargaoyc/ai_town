@@ -420,6 +420,8 @@ class DomainEventSubscriber:
         if world_engine is None or not world_engine.is_leader:
             return False
         if not await world_engine._is_still_leader():
+            # 失锁瞬间同步刷新本地 is_leader=False，确保外层 Stream 消费者暂缓 XACK 留给新 Leader 认领
+            world_engine.is_leader = False
             return False
 
         if command == "world.tick":

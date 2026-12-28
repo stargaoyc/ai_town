@@ -103,13 +103,40 @@ class ProactiveSharingService:
         self.message_repo = MessageRepository(session)
         self._last_delivered_qq_numbers: list[str] = []
 
+    async def _has_eligible_recipients(self, character_id: UUID) -> bool:
+        """前置检查是否存在至少一名未被免打扰/静音/退避压制的活跃会话接收方，避免无收件人时白烧 LLM Token。"""
+        if not hasattr(self.conversation_repo, "list_by_character"):
+            return True
+        conversations = await self.conversation_repo.list_by_character(
+            character_id=character_id,
+            limit=100,
+        )
+        if not conversations:
+            return False
+        if self.redis is None:
+            return True
+
+        from src.messaging.share_preferences import should_suppress_share
+
+        char_id_str = str(character_id)
+        checked_users: set[str] = set()
+        for conv in conversations:
+            uid = conv.user_id
+            if uid in checked_users:
+                continue
+            checked_users.add(uid)
+            suppressed, _reason = await should_suppress_share(self.redis, uid, char_id_str)
+            if not suppressed:
+                return True
+        return False
+
     async def prepare_share_candidate(
         self,
         character_id: UUID,
         action: ActionRecord | None = None,
         state: CharacterState | None = None,
     ) -> tuple[Character | None, CharacterState | None, str]:
-        """阶段一（短会话）：完成角色检查、分享意图判定与冷却/日限额门控，不执行 LLM 调用。"""
+        """阶段一（短会话）：完成角色检查、分享意图判定、冷却/日限额与有效收件人门控，不执行 LLM 调用。"""
         character_data = await self.character_repo.get_character_with_state(character_id)
         if character_data is None:
             return None, None, "character_not_found"
@@ -129,6 +156,9 @@ class ProactiveSharingService:
 
         if await self._get_today_share_count(character_id) >= settings.share_daily_limit:
             return None, None, "daily_limit_reached"
+
+        if not await self._has_eligible_recipients(character_id):
+            return None, None, "no_eligible_recipients"
 
         return character, state, "ok"
 
@@ -165,80 +195,26 @@ class ProactiveSharingService:
         action: ActionRecord | None = None,
         state: CharacterState | None = None,
     ) -> dict[str, Any]:
-        """评估并执行主动分享
+        """评估并执行主动分享（复用三段式门控与投递逻辑，避免重复分支与无收件人空耗 LLM）。"""
+        character, resolved_state, reason = await self.prepare_share_candidate(
+            character_id=character_id,
+            action=action,
+            state=state,
+        )
+        if character is None or resolved_state is None:
+            return {"shared": False, "reason": reason, "content": None, "recipients": 0}
 
-        流程：
-        1. 加载角色与状态
-        2. 检查分享频率限制（冷却 + 日限额）
-        3. 评估分享意图（基于 action 类型与情绪）
-        4. 若决定分享，生成文案
-        5. 推送给所有与该角色有活跃会话的用户
-
-        Args:
-            character_id: 角色 ID
-            action: 触发分享的 Action（可选）
-            state: 角色当前状态（可选，未提供则从 DB 加载）
-
-        Returns:
-            {
-                "shared": bool,
-                "reason": str,           # 未分享的原因
-                "content": str | None,   # 分享文案（shared=True 时）
-                "recipients": int,       # 推送用户数
-            }
-        """
-        # 1. 加载角色与状态
-        character_data = await self.character_repo.get_character_with_state(character_id)
-        if character_data is None:
-            return {"shared": False, "reason": "character_not_found", "content": None, "recipients": 0}
-
-        character, current_state = character_data
-        if state is None:
-            state = current_state
-
-        # 不活跃角色不分享
-        if not character.is_active:
-            return {"shared": False, "reason": "character_inactive", "content": None, "recipients": 0}
-
-        # 2. 评估分享意图
-        should_share, intent_reason = self._evaluate_intent(action, state)
-        if not should_share:
-            return {"shared": False, "reason": intent_reason, "content": None, "recipients": 0}
-
-        # 3. 检查频率限制
-        cooldown_ok = await self._check_cooldown(character_id)
-        if not cooldown_ok:
-            return {"shared": False, "reason": "cooldown_active", "content": None, "recipients": 0}
-
-        daily_count = await self._get_today_share_count(character_id)
-        if daily_count >= settings.share_daily_limit:
-            return {"shared": False, "reason": "daily_limit_reached", "content": None, "recipients": 0}
-
-        # 4. 生成分享文案
-        content = await self._generate_share_content(character, action, state)
+        content = await self._generate_share_content(character, action, resolved_state)
         if not content:
             return {"shared": False, "reason": "content_generation_failed", "content": None, "recipients": 0}
 
-        # 5. 推送给所有活跃会话用户
-        recipients = await self._deliver_share(character_id, character, content)
-
-        logger.info(
-            "proactive_share_sent",
-            character_id=str(character_id),
-            character_name=character.name,
-            content_length=len(content),
-            recipients=recipients,
-            trigger_action=action.action_id if action else None,
-            mood=state.mood,
+        return await self.deliver_prepared_share(
+            character_id=character_id,
+            character=character,
+            state=resolved_state,
+            content=content,
+            action=action,
         )
-
-        return {
-            "shared": True,
-            "reason": "ok",
-            "content": content,
-            "recipients": recipients,
-            "qq_numbers": list(self._last_delivered_qq_numbers),
-        }
 
     def _evaluate_intent(
         self,

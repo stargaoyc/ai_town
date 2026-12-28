@@ -55,7 +55,8 @@ function CharacterDetailPage() {
   const { data: messagesData } = useMessages(characterId, 5);
   const { data: nearbyData } = useNearbyCharacters(characterId);
 
-  const recentMessages = (messagesData?.data ?? []).slice(-3);
+  // 过滤无痕对话轮次，确保私密倾诉不意外暴露在角色档案总览预览卡中
+  const recentMessages = (messagesData?.data ?? []).filter((m) => !m.incognito).slice(-3);
 
   if (isLoading) return <LoadingSpinner />;
   if (error) return <ErrorDisplay error={error} />;

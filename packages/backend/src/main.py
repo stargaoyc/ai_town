@@ -20,6 +20,7 @@ API 路由：
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -98,18 +99,8 @@ ws_manager = WebSocketManager()
 onebot_adapter = OneBotAdapter()
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """应用生命周期管理
-
-    初始化顺序：
-    1. Redis 连接
-    2. LLM 客户端
-    2.5 场景加载器（Phase 2 模块，供 Action scene_tags 注册期解析）
-    3. Action Registry
-    4. World Engine
-    5. Character Tick Engine（如果可用）
-    """
+async def _bootstrap_runtime(handles: dict[str, Any]) -> None:
+    """初始化后端全部运行期依赖，句柄实时写入 `handles` 供中断/停机统一回收。"""
     # === 模块降级策略 ===
     # 必须模块（失败则中断启动）:
     #   - Redis（热缓存、事件总线、分布式锁与原子控流）
@@ -141,6 +132,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # 1. 初始化 Redis
     try:
         redis = Redis.from_url(settings.redis_url, decode_responses=True)
+        handles["redis"] = redis
         runtime.set_redis(redis)
         # 测试连接
         await redis.ping()
@@ -292,6 +284,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if settings.run_background_workers:
         # 启动 Transactional Outbox 中继器
         outbox_relay = OutboxRelay(session_factory=db.session, redis=redis, batch_size=50, poll_interval=1.0)
+        handles["outbox_relay"] = outbox_relay
         spawn_background(outbox_relay.run(), name="outbox_relay")
 
         # 启动 Embedding Worker
@@ -302,12 +295,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 batch_size=20,
                 poll_interval=5.0,
             )
+            handles["embedding_worker"] = embedding_worker
             spawn_background(embedding_worker.run(), name="embedding_worker")
             runtime.set_embedding_worker(embedding_worker)
             logger.info("embedding_worker_started", batch_size=20, poll_interval=5.0)
         except Exception as e:
             logger.error("embedding_worker_start_failed", error=str(e), exc_info=True)
             embedding_worker = None
+            handles["embedding_worker"] = None
             runtime.set_embedding_worker(embedding_worker)
 
         # 启动月度分区预创建与回收调度器（按需扩展开关控制，默认关闭）
@@ -315,17 +310,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             try:
                 partition_scheduler = PartitionScheduler()
                 await partition_scheduler.start()
+                handles["partition_scheduler"] = partition_scheduler
                 runtime.set_partition_scheduler(partition_scheduler)
                 logger.info("partition_scheduler_started")
             except Exception as e:
                 logger.error("partition_scheduler_start_failed", error=str(e), exc_info=True)
                 partition_scheduler = None
+                handles["partition_scheduler"] = None
         else:
             logger.info("partition_scheduler_disabled_by_config")
 
         # 启动 World Engine
         try:
             world_engine = WorldEngine(redis)
+            handles["world_engine"] = world_engine
             await world_engine.start()
             runtime.set_world_engine(world_engine)
             logger.info("world_engine_started")
@@ -389,18 +387,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         handle_shares=True,
         handle_admin_commands=settings.run_background_workers,
     )
+    handles["event_subscriber"] = event_subscriber
     spawn_background(event_subscriber.run(), name="domain_event_subscriber")
 
     # 8. 启动 OneBot 适配器（QQ 机器人反向 WebSocket）
     try:
         await onebot_adapter.start()
+        handles["onebot_started"] = True
         logger.info("onebot_adapter_started", endpoint="/ws/onebot/v12")
     except Exception as e:
         logger.error("onebot_adapter_start_failed", error=str(e), exc_info=True)
 
-    yield
 
-    # === Shutdown ===
+async def _shutdown_runtime(handles: dict[str, Any]) -> None:
+    """优雅停机与启动半途失败兜底回收（先停生产侧，再停消费侧，最后释放外部连接池）。"""
     logger.info("ai_town_backend_shutting_down")
 
     # 刷新 Langfuse 缓冲区，确保追踪数据已发送
@@ -408,9 +408,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     flush_langfuse()
 
-    # 优雅停机顺序：先停生产侧（WorldEngine / OneBot / 分区调度器），再排空并停止消费侧（Outbox / 订阅器 / 后台循环），
-    # 避免停机窗口内新生成的世界事件或回复失去中继消费者
     from src.core.background import shutdown_background_tasks
+
+    world_engine: WorldEngine | None = handles.get("world_engine")
+    partition_scheduler: PartitionScheduler | None = handles.get("partition_scheduler")
+    outbox_relay: OutboxRelay | None = handles.get("outbox_relay")
+    embedding_worker: EmbeddingWorker | None = handles.get("embedding_worker")
+    event_subscriber: DomainEventSubscriber | None = handles.get("event_subscriber")
+    redis: Redis | None = handles.get("redis")
 
     if world_engine:
         await world_engine.stop()
@@ -420,11 +425,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await partition_scheduler.stop()
         logger.info("partition_scheduler_stopped")
 
-    try:
-        await onebot_adapter.stop()
-        logger.info("onebot_adapter_stopped")
-    except Exception as e:
-        logger.error("onebot_adapter_stop_failed", error=str(e))
+    if handles.get("onebot_started"):
+        try:
+            await onebot_adapter.stop()
+            logger.info("onebot_adapter_stopped")
+        except Exception as e:
+            logger.error("onebot_adapter_stop_failed", error=str(e))
 
     if outbox_relay:
         await outbox_relay.stop()
@@ -433,13 +439,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await embedding_worker.stop()
         logger.info("embedding_worker_stopped")
 
-    await event_subscriber.stop()
+    if event_subscriber:
+        await event_subscriber.stop()
     await shutdown_background_tasks()
 
     # 关闭 LLM 与 TTS 共享 HTTP 客户端
     llm_client = runtime.get_llm()
     if llm_client is not None:
         await llm_client.close()
+        runtime.set_llm(None)
         logger.info("llm_client_closed")
 
     from src.voice import close_tts_client
@@ -453,7 +461,28 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # 关闭 Redis 连接
     if redis:
         await redis.close()
+        runtime.set_redis(None)
         logger.info("redis_connection_closed")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """应用生命周期管理（try/finally 保障启动半途失败与正常停机均零连接泄漏）。"""
+    del app
+    handles: dict[str, Any] = {
+        "redis": None,
+        "embedding_worker": None,
+        "outbox_relay": None,
+        "partition_scheduler": None,
+        "world_engine": None,
+        "event_subscriber": None,
+        "onebot_started": False,
+    }
+    try:
+        await _bootstrap_runtime(handles)
+        yield
+    finally:
+        await _shutdown_runtime(handles)
 
 
 # === FastAPI 应用实例 ===

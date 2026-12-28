@@ -262,9 +262,17 @@ class SceneLoader:
             for idx, s in enumerate(scenes):
                 count_str = raw_results[idx * 2]
                 members = raw_results[idx * 2 + 1] or ()
-                count = int(count_str) if count_str is not None else 0
+                if count_str is None:
+                    count = 0
+                else:
+                    raw_text = count_str.decode("utf-8") if isinstance(count_str, bytes | bytearray) else str(count_str)
+                    try:
+                        count = max(0, int(raw_text.strip().strip('"')))
+                    except (TypeError, ValueError):
+                        count = 0
                 crowdedness = min(count / s.capacity, 1.0) if s.capacity > 0 else 0.0
-                out[s.id] = (crowdedness, [str(m) for m in members])
+                decoded_members = [m.decode("utf-8") if isinstance(m, bytes | bytearray) else str(m) for m in members]
+                out[s.id] = (crowdedness, decoded_members)
             return out
 
         # 兼容无 pipeline 的轻量测试替身

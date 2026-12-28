@@ -149,6 +149,8 @@ async def load_runtime_config(redis: Redis) -> RuntimeConfig:
         if raw is not None:
             has_stored_config = True
             data = json.loads(raw)
+            if not isinstance(data, dict):
+                raise ValueError("stored runtime config overrides must be a JSON object")
             # 仅取已知字段
             for key in RuntimeConfig.model_fields:
                 if key in data and data[key] is not None:

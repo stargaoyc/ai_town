@@ -220,11 +220,23 @@ class RelationGraph:
         if not self._enqueue_or_cache(rel_ba):
             await self._cache_relation(rel_ba)
 
-        # 记录关系类型变化
+        # 记录关系类型变化（保留「关系升级」前缀兼容既有告警/单测，同时附带结构化字段便于 Loki 检索）
         if new_type_ab != old_type_ab:
-            logger.info(f"关系升级: {char_a} -> {char_b}: {old_type_ab} -> {new_type_ab}")
+            logger.info(
+                f"关系升级: {char_a} -> {char_b}: {old_type_ab} -> {new_type_ab}",
+                character_id=str(char_a),
+                target_id=str(char_b),
+                old_type=old_type_ab,
+                new_type=new_type_ab,
+            )
         if new_type_ba != old_type_ba:
-            logger.info(f"关系升级: {char_b} -> {char_a}: {old_type_ba} -> {new_type_ba}")
+            logger.info(
+                f"关系升级: {char_b} -> {char_a}: {old_type_ba} -> {new_type_ba}",
+                character_id=str(char_b),
+                target_id=str(char_a),
+                old_type=old_type_ba,
+                new_type=new_type_ba,
+            )
 
         return (
             self._to_snapshot(rel_ab),

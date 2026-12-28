@@ -4,6 +4,7 @@ import { motion } from "framer-motion";
 import { Upload, FileText, Download, CheckCircle2, XCircle } from "lucide-react";
 import { GlassCard, PageHeader, AnimeButton, EmptyState } from "@/components/ui";
 import { useImportCharacter, useImportCharacterBatch } from "@/lib/queries";
+import { useAuthStore } from "@/stores/auth";
 
 export const Route = createFileRoute("/import")({
   component: ImportPage,
@@ -27,6 +28,7 @@ backstory: |
 `;
 
 function ImportPage() {
+  const isAdmin = useAuthStore((s) => s.role === "admin");
   const [yamlText, setYamlText] = useState("");
   const [result, setResult] = useState<{
     type: "success" | "error";
@@ -139,6 +141,11 @@ function ImportPage() {
       />
 
       {/* 操作按钮区 */}
+      {!isAdmin && (
+        <div className="px-4 py-2.5 rounded-2xl bg-amber-50/85 border border-amber-200/70 text-xs text-amber-700">
+          当前为运维只读视角（operator）：可预览与下载角色卡模板，执行导入或覆盖写入需管理员（admin）权限。
+        </div>
+      )}
       <GlassCard>
         <div className="flex flex-wrap items-center gap-3">
           <AnimeButton onClick={handleSelectFile} variant="secondary">
@@ -203,12 +210,19 @@ function ImportPage() {
       {/* 导入按钮区 */}
       <GlassCard>
         <div className="flex flex-wrap items-center gap-3">
-          <AnimeButton onClick={handleImportSingle} disabled={isPending || !yamlText.trim()}>
-            {importSingle.isPending ? "⏳ 导入中..." : "✨ 导入单个角色"}
+          <AnimeButton
+            onClick={handleImportSingle}
+            disabled={!isAdmin || isPending || !yamlText.trim()}
+          >
+            {!isAdmin
+              ? "🔒 仅管理员可导入"
+              : importSingle.isPending
+                ? "⏳ 导入中..."
+                : "✨ 导入单个角色"}
           </AnimeButton>
           <AnimeButton
             onClick={handleImportBatch}
-            disabled={isPending || !yamlText.trim()}
+            disabled={!isAdmin || isPending || !yamlText.trim()}
             variant="secondary"
           >
             {importBatch.isPending ? "⏳ 批量导入中..." : "📚 批量导入"}

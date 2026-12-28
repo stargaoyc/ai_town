@@ -402,6 +402,8 @@ async def count_unread_notifications(redis: Any, user_id: str) -> int:
                 pipe.set(ready_key, "1")
                 await pipe.execute()
             else:
+                if hasattr(redis, "delete"):
+                    await redis.delete(unread_key)
                 if unread_ids:
                     await redis.sadd(unread_key, *unread_ids)
                 await redis.set(ready_key, "1")
