@@ -4308,3 +4308,116 @@ class TestTownEndpointsRegressions:
         assert light_ctx["state"]["location"] == "cafe"
         assert light_ctx["state"]["mood"] == "happy"
         assert light_ctx["state"]["stamina"] == 85
+
+    async def test_ws_dashboard_bytes_empty_sub_emergence_quoted_503_guards_and_onebot_outbound_cap(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi import HTTPException
+
+        import src.adapters.onebot as ob_mod
+        import src.api.admin_config as admin_cfg_mod
+        import src.api.admin_metrics as admin_metrics_mod
+        import src.api.notifications as notif_mod
+        from src.adapters.onebot import OneBotAdapter
+        from src.adapters.onebot_protocol import sanitize_outbound_qq_text
+        from src.auth.jwt_handler import create_token
+        from src.messaging.ws_dashboard import _dashboard_snapshot, ws_dashboard_endpoint
+
+        # 1. _dashboard_snapshot 正确解码 world:state bytes 键值与引号包裹的 visitors 计数
+        class _BytesDashRedis:
+            async def hgetall(self, key: str) -> dict[bytes, bytes]:
+                if key == "world:state":
+                    return {
+                        b"tick_id": b'"42"',
+                        b"world_time": b'"2026-12-28T11:30:00+08:00"',
+                        b"weather": b'"rainy"',
+                        b"temperature": b'"16"',
+                        b"day_phase": b'"morning"',
+                    }
+                return {b"cafe": b'"3"', b"plaza": b'"1"'}
+
+            async def exists(self, _k: str) -> int:
+                return 1
+
+            async def scard(self, _k: str) -> int:
+                return 2
+
+        snap = await _dashboard_snapshot(_BytesDashRedis(), "resident")
+        assert snap["world"]["tick_id"] == 42
+        assert snap["world"]["world_time"] == "2026-12-28T11:30:00+08:00"
+        assert snap["world"]["weather"] == "rainy"
+        assert snap["world"]["temperature"] == 16
+        assert snap["world"]["day_phase"] == "morning"
+        assert snap["scene_counts"] == {"cafe": 3, "plaza": 1}
+        assert snap["notifications_unread"] == 2
+
+        # 2. ws_dashboard_endpoint 拒绝空 sub JWT（1008）
+        closed_codes: list[int] = []
+
+        class _FakeWS:
+            headers: dict[str, str] = {}
+
+            async def accept(self, subprotocol: str | None = None) -> None:
+                del subprotocol
+
+            async def send_json(self, _data: dict[str, Any]) -> None:
+                return None
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                del reason
+                closed_codes.append(code)
+
+        await ws_dashboard_endpoint(cast(Any, _FakeWS()), token=create_token("   "))
+        assert closed_codes == [1008]
+
+        # 3. collect_emergence_snapshot 正确解析带引号的 visitors 计数，避免场景基尼误算为 0
+        class _QuotedEmergenceRedis:
+            async def hgetall(self, _key: str) -> dict[bytes, bytes]:
+                return {b"cafe": b'"4"'}
+
+        class _EmergenceSess:
+            async def execute(self, _stmt: Any) -> Any:
+                return SimpleNamespace(all=lambda: [])
+
+        @asynccontextmanager
+        async def _em_factory() -> Any:
+            yield _EmergenceSess()
+
+        import src.db.session as db_session_mod
+
+        fake_loader = SimpleNamespace(get_all_scenes=lambda: {"cafe": object(), "plaza": object(), "park": object()})
+        monkeypatch.setattr("src.runtime.get_scene_loader", lambda: fake_loader)
+        monkeypatch.setattr(db_session_mod.db, "session", _em_factory)
+        em_snap = await admin_metrics_mod.collect_emergence_snapshot(
+            {"move": {"success": 3, "failed": 0}, "eat": {"success": 2, "failed": 0}},
+            _QuotedEmergenceRedis(),
+        )
+        assert em_snap["scene_crowd_gini"] > 0.5
+
+        # 4. notifications.create_notification 与 admin_config 缺失 Redis 时统一返回 503
+        monkeypatch.setattr("src.runtime.get_redis", lambda: None)
+        with pytest.raises(HTTPException) as n_exc:
+            await notif_mod.create_notification({"title": "测试"}, {"user_id": "resident"})
+        assert n_exc.value.status_code == 503
+
+        monkeypatch.setattr(admin_cfg_mod, "get_redis", lambda: None)
+        with pytest.raises(HTTPException) as cfg_exc:
+            await admin_cfg_mod.update_runtime_config({"log_level": "info"}, {"user_id": "admin", "role": "admin"})
+        assert cfg_exc.value.status_code == 503
+        with pytest.raises(HTTPException) as reset_exc:
+            await admin_cfg_mod.reset_config_item("log_level", {"user_id": "admin", "role": "admin"})
+        assert reset_exc.value.status_code == 503
+
+        # 5. OneBot 出站节拍缓存严格有界（1 小时内突发超限按最旧淘汰一半）+ CQ 逗号注入拦截与去重
+        adapter = OneBotAdapter()
+        monkeypatch.setattr(ob_mod, "_OUTBOUND_TS_MAX_ENTRIES", 4)
+        monkeypatch.setattr(ob_mod, "_get_send_min_interval_ms", lambda: 1)
+        for idx in range(10):
+            await adapter._pace_outbound(f"u:{idx}")
+        assert len(adapter._last_outbound_at) <= 4
+
+        sanitized = sanitize_outbound_qq_text(
+            "看图 https://cdn.example.com/x.png,type=flash 再看 https://cdn.example.com/x.png"
+        )
+        assert "type=flash]" not in sanitized
+        assert sanitized.count("[CQ:image,file=https://cdn.example.com/x.png]") == 1

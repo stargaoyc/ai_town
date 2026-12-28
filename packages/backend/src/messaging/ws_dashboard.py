@@ -79,11 +79,16 @@ async def _dashboard_snapshot(redis: Any, user_id: str) -> dict[str, Any]:
         pipe = redis.pipeline(transaction=False)
         pipe.hgetall("world:state")
         pipe.hgetall(SceneLoader.VISITORS_KEY)
-        state, visitors_raw = await pipe.execute()
+        raw_state, visitors_raw = await pipe.execute()
     else:
-        state = await redis.hgetall("world:state")
+        raw_state = await redis.hgetall("world:state")
         visitors_raw = await redis.hgetall(SceneLoader.VISITORS_KEY)
-    state = state or {}
+    state: dict[str, Any] = {
+        (k.decode("utf-8") if isinstance(k, bytes | bytearray) else str(k)): (
+            v.decode("utf-8") if isinstance(v, bytes | bytearray) else v
+        )
+        for k, v in (raw_state or {}).items()
+    }
     tick_id = _safe_tick_id(state.get("tick_id"))
     world_time_raw = str(state.get("world_time", ""))
     try:
@@ -95,7 +100,7 @@ async def _dashboard_snapshot(redis: Any, user_id: str) -> dict[str, Any]:
 
     scene_counts: dict[str, int] = {}
     for k, v in (visitors_raw or {}).items():
-        v_str = v.decode("utf-8") if isinstance(v, bytes | bytearray) else str(v)
+        v_str = (v.decode("utf-8") if isinstance(v, bytes | bytearray) else str(v)).strip().strip('"')
         if v_str.lstrip("-").isdigit():
             sid = k.decode("utf-8") if isinstance(k, bytes | bytearray) else str(k)
             scene_counts[sid] = int(v_str)
@@ -156,7 +161,12 @@ async def ws_dashboard_endpoint(
         await websocket.close(code=1008, reason="invalid token")
         return
 
-    user_id = str(payload.get("sub", ""))
+    user_id = str(payload.get("sub") or "").strip()
+    if not user_id:
+        await websocket.accept(subprotocol=chosen_subprotocol)
+        await websocket.send_json(_safe_error("invalid token subject"))
+        await websocket.close(code=1008, reason="invalid token subject")
+        return
 
     from src.runtime import get_redis
 

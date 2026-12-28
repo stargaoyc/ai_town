@@ -89,14 +89,17 @@ async def create_notification(
     character_id = str(payload["character_id"]).strip()[:64] if payload.get("character_id") else None
     character_name = str(payload["character_name"]).strip()[:64] if payload.get("character_name") else None
 
-    notif = await create_notification_record(
-        user_id=user_id,
-        notif_type=notif_type,
-        title=title,
-        content=content,
-        character_id=character_id,
-        character_name=character_name,
-    )
+    try:
+        notif = await create_notification_record(
+            user_id=user_id,
+            notif_type=notif_type,
+            title=title,
+            content=content,
+            character_id=character_id,
+            character_name=character_name,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(503, "Redis not available") from exc
     return {"data": notif}
 
 

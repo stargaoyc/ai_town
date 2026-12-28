@@ -197,6 +197,11 @@ class OneBotOutboundMixin:
         slot = now if last is None else max(now, last + interval_ms / 1000.0)
         if len(self._last_outbound_at) >= ob_mod._OUTBOUND_TS_MAX_ENTRIES:
             self._last_outbound_at = {k: v for k, v in self._last_outbound_at.items() if v > now - 3600.0}
+            if len(self._last_outbound_at) >= ob_mod._OUTBOUND_TS_MAX_ENTRIES:
+                # 1 小时内高基数突发仍超上限时按最旧时间戳淘汰一半，严格保证内存有界
+                keep_count = max(1, ob_mod._OUTBOUND_TS_MAX_ENTRIES // 2)
+                newest_items = sorted(self._last_outbound_at.items(), key=lambda kv: kv[1], reverse=True)[:keep_count]
+                self._last_outbound_at = dict(newest_items)
         self._last_outbound_at[chat_key] = slot
         wait = slot - now
         if wait > 0:

@@ -105,7 +105,7 @@ async def update_runtime_config(
     """更新运行时配置（写入 Redis 覆盖值，无需重启）。"""
     redis = get_redis()
     if not redis:
-        raise HTTPException(500, "Redis not available for config override")
+        raise HTTPException(503, "Redis not available for config override")
 
     try:
         updated = await _update_runtime_config_items(redis, updates)
@@ -125,7 +125,7 @@ async def reset_config_item(key: str, user: Admin) -> dict[str, Any]:
     """重置单个配置项为默认值（删除 Redis 覆盖）。"""
     redis = get_redis()
     if not redis:
-        raise HTTPException(500, "Redis not available")
+        raise HTTPException(503, "Redis not available")
 
     if key not in RuntimeConfig.model_fields:
         raise HTTPException(400, f"Unknown config key: {key}")

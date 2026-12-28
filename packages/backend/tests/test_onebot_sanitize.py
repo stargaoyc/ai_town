@@ -37,3 +37,9 @@ class TestSanitizeOutboundQQText:
         url = "https://cdn.example.com/img.png?sign=abc&expires=123"
         out = sanitize_outbound_qq_text(f"生成完成 {url}")
         assert f"[CQ:image,file={url}]" in out
+
+    def test_comma_cq_param_injection_blocked_and_duplicates_deduped(self) -> None:
+        text = "看图 https://cdn.example.com/a.png,type=flash 再看一遍 https://cdn.example.com/a.png"
+        out = sanitize_outbound_qq_text(text)
+        assert "type=flash]" not in out
+        assert out.count("[CQ:image,file=https://cdn.example.com/a.png]") == 1

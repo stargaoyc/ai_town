@@ -8,8 +8,23 @@ interface RuntimeConfigCardProps {
   isAdmin: boolean;
 }
 
+const ENUM_CONFIG_OPTIONS: Readonly<
+  Record<string, ReadonlyArray<{ value: string; label: string }>>
+> = {
+  world_clock_mode: [
+    { value: "accelerated", label: "accelerated（加速推演）" },
+    { value: "realtime", label: "realtime（1:1 现实同步）" },
+  ],
+  log_level: [
+    { value: "debug", label: "debug" },
+    { value: "info", label: "info" },
+    { value: "warning", label: "warning" },
+    { value: "error", label: "error" },
+  ],
+};
+
 export function RuntimeConfigCard({ isAdmin }: RuntimeConfigCardProps) {
-  const { data: configData } = useConfig();
+  const { data: configData, isLoading: configLoading, error: configError } = useConfig();
   const updateConfig = useUpdateConfig();
   const resetConfig = useResetConfig();
 
@@ -185,6 +200,23 @@ export function RuntimeConfigCard({ isAdmin }: RuntimeConfigCardProps) {
                         }}
                         className="flex-1 px-3 py-1.5 rounded-lg bg-white/60 border border-sakura-200/40 text-twilight-600 text-sm focus:outline-none focus:ring-2 focus:ring-sakura-400/30 disabled:opacity-60 disabled:cursor-not-allowed"
                       />
+                    ) : ENUM_CONFIG_OPTIONS[cfg.key] ? (
+                      <select
+                        disabled={!isAdmin}
+                        value={String(editValues[cfg.key] ?? "")}
+                        onChange={(e) => {
+                          if (!isAdmin) return;
+                          setEditValues((prev) => ({ ...prev, [cfg.key]: e.target.value }));
+                          setHasEdits(true);
+                        }}
+                        className="flex-1 px-3 py-1.5 rounded-lg bg-white/60 border border-sakura-200/40 text-twilight-600 text-sm focus:outline-none focus:ring-2 focus:ring-sakura-400/30 disabled:opacity-60 disabled:cursor-not-allowed"
+                      >
+                        {ENUM_CONFIG_OPTIONS[cfg.key]?.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
                     ) : (
                       <input
                         type="text"
@@ -208,7 +240,8 @@ export function RuntimeConfigCard({ isAdmin }: RuntimeConfigCardProps) {
             })}
           </div>
         )}
-        {configItems.length === 0 && <LoadingSpinner text="正在加载配置..." />}
+        {configLoading && configItems.length === 0 && <LoadingSpinner text="正在加载配置..." />}
+        {configError && configItems.length === 0 && <ErrorDisplay error={configError as Error} />}
         {updateConfig.isError && <ErrorDisplay error={updateConfig.error as Error} />}
       </GlassCard>
 

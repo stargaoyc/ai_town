@@ -12,13 +12,13 @@ MAX_SEGMENT_LENGTH = 500
 # 匹配 [CQ:at,qq=123456] 或 [CQ:at,qq=123456,name=xxx] 格式
 _CQ_AT_PATTERN = re.compile(r"\[CQ:at,qq=(\d+)[^\]]*\]")
 
-# 出站媒体直链（生成→QQ 链路）：仅 http(s) 且以常见媒体扩展名结尾的地址
+# 出站媒体直链（生成→QQ 链路）：仅 http(s) 且排除逗号/引号/括号，防止 CQ 码参数注入
 _IMAGE_URL_RE = re.compile(
-    r"https?://[^\s\]]+?\.(?:png|jpe?g|gif|webp)(?:\?[^\s\]]*)?",
+    r"https?://[^\s\],\"']+?\.(?:png|jpe?g|gif|webp)(?:\?[^\s\],\"']*)?",
     re.IGNORECASE,
 )
 _VIDEO_URL_RE = re.compile(
-    r"https?://[^\s\]]+?\.(?:mp4|mov|webm|avi|mkv|flv|m3u8)(?:\?[^\s\]]*)?",
+    r"https?://[^\s\],\"']+?\.(?:mp4|mov|webm|avi|mkv|flv|m3u8)(?:\?[^\s\],\"']*)?",
     re.IGNORECASE,
 )
 # 其余全部 CQ 码一律剥离——防止提示注入伪造 at/reply/JSON 等动作
@@ -141,10 +141,10 @@ def _strip_at_prefix(event: dict[str, Any], self_id: str | None, text: str) -> s
 
 
 def sanitize_outbound_qq_text(text: str) -> str:
-    """出站消息净化：先剥离全部 CQ 码防注入，再将正文合法媒体直链转为 [CQ:image]/[CQ:video]。"""
+    """出站消息净化：先剥离全部 CQ 码防注入，再将正文合法去重媒体直链转为 [CQ:image]/[CQ:video]。"""
     cleaned = _CQ_CODE_RE.sub("", text)
-    images = _IMAGE_URL_RE.findall(cleaned)
-    videos = _VIDEO_URL_RE.findall(cleaned)
+    images = list(dict.fromkeys(_IMAGE_URL_RE.findall(cleaned)))
+    videos = list(dict.fromkeys(_VIDEO_URL_RE.findall(cleaned)))
     cleaned = cleaned.strip()
     cq_suffix = "\n".join([f"[CQ:image,file={u}]" for u in images] + [f"[CQ:video,file={u}]" for u in videos])
     if cq_suffix:

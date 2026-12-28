@@ -223,7 +223,7 @@ async def collect_emergence_snapshot(
     if redis is not None:
         raw_vis = await redis.hgetall(SceneLoader.VISITORS_KEY)
         for k, v in (raw_vis or {}).items():
-            v_str = v.decode("utf-8") if isinstance(v, bytes | bytearray) else str(v)
+            v_str = (v.decode("utf-8") if isinstance(v, bytes | bytearray) else str(v)).strip().strip('"')
             if v_str.lstrip("-").isdigit():
                 sid = k.decode("utf-8") if isinstance(k, bytes | bytearray) else str(k)
                 scene_counts[sid] = max(0, int(v_str))
