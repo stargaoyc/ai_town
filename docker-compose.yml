@@ -107,7 +107,8 @@ services:
     env_file:
       - path: .env # 根目录 .env（生产部署）；本地仅起基础设施时可以没有
         required: false
-    command: ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers", "--forwarded-allow-ips", "*"]
+    # 仅信任回环与 Docker 内网代理头，防止直连暴露时被伪造 X-Forwarded-For 绕过每 IP 限流（见 SECURITY.md）
+    command: ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers", "--forwarded-allow-ips", "${FORWARDED_ALLOW_IPS:-127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}"]
     environment:
       # 与 postgres 服务共用 POSTGRES_PASSWORD 变量；密码缺失时 compose fail-fast（:? 插值校验）
       DATABASE_URL: postgresql+asyncpg://ai_town:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD_required}@postgres:5432/ai_town

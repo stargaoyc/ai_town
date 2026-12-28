@@ -35,7 +35,7 @@ export const adminApi = {
     request<{ data: OnebotMessageEntry[]; total: number }>(`/admin/onebot/messages?limit=${limit}`),
 
   vectorSearch: (characterId: string | null, query: string, topK = 10) => {
-    const scopeParam = characterId ? `character_id=${characterId}&` : "";
+    const scopeParam = characterId ? `character_id=${encodeURIComponent(characterId)}&` : "";
     return request<{ data: VectorSearchResult[]; total: number; query: string }>(
       `/admin/vector-search?${scopeParam}query=${encodeURIComponent(query)}&top_k=${topK}`,
       { method: "POST" },
@@ -66,16 +66,19 @@ export const adminApi = {
       result?: unknown;
       error?: string;
       endpoint: string;
-    }>(`/tools/tools/${toolName}/invoke?server_name=${serverName}`, {
-      method: "POST",
-      body: JSON.stringify(args),
-    }),
+    }>(
+      `/tools/tools/${encodeURIComponent(toolName)}/invoke?server_name=${encodeURIComponent(serverName)}`,
+      {
+        method: "POST",
+        body: JSON.stringify(args),
+      },
+    ),
   toggleMcpServer: (serverName: string, enabled: boolean) =>
     request<{
       success: boolean;
       server: string;
       enabled: boolean;
-    }>(`/tools/servers/${serverName}/enabled`, {
+    }>(`/tools/servers/${encodeURIComponent(serverName)}/enabled`, {
       method: "PUT",
       body: JSON.stringify({ enabled }),
     }),
@@ -108,7 +111,10 @@ export const adminApi = {
       body: JSON.stringify(updates),
     }),
   resetConfig: (key: string) =>
-    request<{ success: boolean; key: string; reset_to: unknown }>(`/admin/config/${key}`, {
-      method: "DELETE",
-    }),
+    request<{ success: boolean; key: string; reset_to: unknown }>(
+      `/admin/config/${encodeURIComponent(key)}`,
+      {
+        method: "DELETE",
+      },
+    ),
 };

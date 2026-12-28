@@ -2141,3 +2141,128 @@ class TestTownEndpointsRegressions:
             timeout=2.0,
         )
         assert lost_ev.is_set() and renew_calls == 1
+
+    async def test_episode_chinese_score_schema_cache_atomic_reload_messages_rbac_and_missing_row(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    ) -> None:
+        from datetime import UTC
+
+        import src.api.characters as chars_api
+        import src.api.tools as tools_api
+        import src.db.session as db_sess_mod
+        from src.db.repositories.memory_repo import MemoryRepository
+        from src.llm.prompts import PromptTemplates
+        from src.llm.schema_utils import schema_to_pydantic
+        from src.memory.episode_service import EpisodeService
+        from src.modules.duration.calculator import DurationCalculator
+
+        # 1. EpisodeService.score_importance_with_llm 正确解析中文紧贴数字（"7分" / "重要性为9分"）
+        class _ScoreLLM:
+            def __init__(self, reply: str) -> None:
+                self._reply = reply
+
+            async def chat(self, prompt: str, model: str = "utility") -> str:
+                del prompt, model
+                return self._reply
+
+        class _StubPrompts:
+            def render(self, name: str, **_kw: Any) -> str:
+                del name
+                return "score"
+
+        svc7 = EpisodeService(cast(Any, _ScoreLLM("7分")), cast(Any, None), prompts=cast(Any, _StubPrompts()))
+        assert await svc7.score_importance_with_llm("小艾", "遇到老友", "chat_with", "聊天", "happy", "cafe", 5) == 7
+        svc9 = EpisodeService(cast(Any, _ScoreLLM("重要性为9分")), cast(Any, None), prompts=cast(Any, _StubPrompts()))
+        assert await svc9.score_importance_with_llm("小艾", "抢到限定", "buy", "开心", "excited", "cafe", 5) == 9
+
+        # 2. schema_to_pydantic 命中缓存复用同一动态模型类（消除每 Tick 重建 Rust SchemaValidator）
+        schema = {"type": "object", "properties": {"action": {"type": "string"}}, "required": ["action"]}
+        m1 = schema_to_pydantic(schema, model_name="CachedDecision")
+        m2 = schema_to_pydantic(schema, model_name="CachedDecision")
+        assert m1 is m2
+
+        # 3. PromptTemplates.reload() 失败时保留原有已加载模板，不把线上模板清空
+        pt = PromptTemplates()
+        orig_count = len(pt.templates)
+        assert orig_count > 0
+        pt.config_dir = tmp_path / "empty_dir"
+        pt.config_dir.mkdir()
+        with pytest.raises(RuntimeError, match="缺少必需的 Prompt 模板"):
+            pt.reload()
+        assert len(pt.templates) == orig_count
+
+        # 4. MemoryRepository.mark_embedding_failed 行已被并发删除时不抛 NoResultFound
+        class _MissingRowSess:
+            async def execute(self, stmt: Any) -> Any:
+                del stmt
+                return SimpleNamespace(scalar_one_or_none=lambda: None)
+
+            async def flush(self) -> None:
+                raise AssertionError("should return early without flush when row is gone")
+
+        await MemoryRepository(cast(Any, _MissingRowSess())).mark_embedding_failed(
+            UUID("01964000-0000-7000-8000-000000000701"), CHAR_ID, "err"
+        )
+
+        # 5. GET /characters/{id}/messages 对普通用户直走 list_by_user_and_character（防 >100 访客截断）
+        used_direct_query = False
+        conv_id = UUID("01964000-0000-7000-8000-000000000702")
+
+        class _DirectConvRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def list_by_user_and_character(self, user_id: str, character_id: UUID, limit: int = 20) -> list[Any]:
+                nonlocal used_direct_query
+                del limit
+                assert user_id == "resident" and character_id == CHAR_ID
+                used_direct_query = True
+                return [SimpleNamespace(id=conv_id, user_id="resident")]
+
+            async def list_by_character(self, *_a: Any, **_kw: Any) -> list[Any]:
+                raise AssertionError("non-privileged user should not scan top-100 cross-user conversations")
+
+        class _DirectMsgRepo:
+            def __init__(self, session: Any) -> None:
+                del session
+
+            async def list_by_conversation(self, conversation_id: UUID, **_kw: Any) -> list[Any]:
+                assert conversation_id == conv_id
+                return [
+                    SimpleNamespace(
+                        id=UUID(int=1),
+                        conversation_id=conversation_id,
+                        sender="user",
+                        content="早安",
+                        created_at=datetime(2026, 12, 27, 8, 0, tzinfo=UTC),
+                        extra_data=None,
+                    )
+                ]
+
+        @asynccontextmanager
+        async def _direct_session() -> Any:
+            yield object()
+
+        monkeypatch.setattr(db_sess_mod.db, "session", _direct_session)
+        monkeypatch.setattr(chars_api, "ConversationRepository", _DirectConvRepo)
+        monkeypatch.setattr(chars_api, "MessageRepository", _DirectMsgRepo)
+        msg_out = await chars_api.get_character_messages(CHAR_ID, {"user_id": "resident", "role": "viewer"}, limit=30)
+        assert used_direct_query is True
+        assert msg_out["total"] == 1 and msg_out["data"][0]["content"] == "早安"
+
+        # 6. /api/v1/tools 只读端点全部挂载 admin/operator RBAC 依赖；DurationCalculator 兼容引号天气
+        readonly_paths = {
+            "/api/v1/tools/servers",
+            "/api/v1/tools/servers/health",
+            "/api/v1/tools/servers/{server_name}",
+            "/api/v1/tools/tools",
+        }
+        checked_paths = set()
+        for route in tools_api.router.routes:
+            path = getattr(route, "path", "")
+            if path in readonly_paths:
+                assert len(getattr(route, "dependencies", [])) >= 1
+                checked_paths.add(path)
+        assert checked_paths == readonly_paths
+
+        assert DurationCalculator()._weather_multiplier('"rainy"', is_outdoor=True) == 1.2

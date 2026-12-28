@@ -38,20 +38,19 @@ function senderLabel(sender: string): string {
   }
 }
 
-// 格式化时间戳为可读字符串
+// 格式化时间戳为可读字符串（防御空串或非法时间戳渲染 Invalid Date）
 function formatTime(dateStr: string): string {
-  try {
-    return new Date(dateStr).toLocaleString("zh-CN", {
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
-  } catch {
-    return dateStr;
-  }
+  if (!dateStr) return "—";
+  const date = new Date(dateStr);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
 }
 
 // 将消息列表转换为 Markdown 格式

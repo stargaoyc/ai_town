@@ -432,13 +432,20 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
 
         truncated_error = error[:1000] if error else "unknown error"
 
-        # 先读取当前 fail_count 以计算 next_retry_at
+        # 先读取当前 fail_count 以计算 next_retry_at（若期间已被并发删除则安全返回，防 NoResultFound 炸毁整批）
         stmt_select = select(MemoryEpisode.fail_count).where(
             MemoryEpisode.id == episode_id,
             MemoryEpisode.character_id == character_id,
         )
         result = await self.session.execute(stmt_select)
-        current_fail_count = result.scalar_one()
+        current_fail_count = result.scalar_one_or_none()
+        if current_fail_count is None:
+            logger.info(
+                "embedding_mark_failed_row_missing",
+                episode_id=str(episode_id),
+                character_id=str(character_id),
+            )
+            return
 
         new_fail_count = current_fail_count + 1
         wait_seconds = backoff_seconds.get(new_fail_count, 0)

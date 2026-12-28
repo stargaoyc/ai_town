@@ -94,8 +94,8 @@ class EpisodeService:
                 response = await self.llm.chat(prompt, model="utility")
             except TypeError:
                 response = await self.llm.chat(prompt)
-            # 提取数字（容错：LLM 可能返回 "7" 或 "7分" 或 "重要性：7"）
-            match = re.search(r"\b(\d+)\b", response.strip())
+            # 提取数字（避免 \b 在 Python 3 Unicode 模式下将中文字符视作 \w，导致 "7分" / "评分为8" 无法匹配）
+            match = re.search(r"(?<!\d)(\d+)(?!\d)", response.strip())
             if match:
                 score = int(match.group(1))
                 LLM_SCORE_TOTAL.labels(status="success").inc()

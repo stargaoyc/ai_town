@@ -17,6 +17,7 @@ import { describeMood, describeScene } from "@/lib/companionStatus";
 import { formatRelativeTime } from "@/lib/format";
 import { useCharacters, useConversations, useDeleteCharacter } from "@/lib/queries";
 import { useAuthStore } from "@/stores/auth";
+import { useEffectiveViewMode } from "@/stores/viewMode";
 
 export const Route = createFileRoute("/characters/")({
   component: CharactersListPage,
@@ -37,7 +38,7 @@ const cardItem = {
 
 function CharactersListPage() {
   const role = useAuthStore((s) => s.role);
-  const canAccessDirector = useAuthStore((s) => s.canAccessDirector);
+  const isDirectorView = useEffectiveViewMode() === "director";
   const canDeleteCharacter = role === "admin";
   const { data, isLoading, error } = useCharacters();
   const { data: conversationsData } = useConversations(100);
@@ -144,14 +145,16 @@ function CharactersListPage() {
               className="pl-9 pr-3 py-1.5 rounded-xl bg-white/70 border border-white/60 text-xs text-twilight-600 placeholder-twilight-300 focus:outline-none focus:border-sakura-300 w-52"
             />
           </div>
-          {canAccessDirector && (
+          {isDirectorView && (
             <>
-              <Link
-                to="/import"
-                className="px-3 py-1.5 rounded-xl bg-white/65 border border-sakura-200/60 text-xs font-medium text-twilight-600 hover:bg-sakura-50 hover:text-sakura-600 transition-colors"
-              >
-                📥 导入角色卡
-              </Link>
+              {canDeleteCharacter && (
+                <Link
+                  to="/import"
+                  className="px-3 py-1.5 rounded-xl bg-white/65 border border-sakura-200/60 text-xs font-medium text-twilight-600 hover:bg-sakura-50 hover:text-sakura-600 transition-colors"
+                >
+                  📥 导入角色卡
+                </Link>
+              )}
               <Link
                 to="/export"
                 className="px-3 py-1.5 rounded-xl bg-white/65 border border-sakura-200/60 text-xs font-medium text-twilight-600 hover:bg-sakura-50 hover:text-sakura-600 transition-colors"

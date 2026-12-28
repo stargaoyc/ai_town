@@ -31,6 +31,7 @@ logger = get_logger(__name__)
 
 # 依赖类型别名（规避 B008：不在函数默认参数中调用 Depends/Body）
 AdminUser = Annotated[dict[str, Any], Depends(require_role("admin"))]
+_OPS_RBAC_DEP = Depends(require_role("admin", "operator"))
 BodyDict = Annotated[dict[str, Any], Body(...)]
 
 
@@ -75,7 +76,7 @@ def _namespace_tools(namespace: str) -> list[str]:
     return [name for name in TOOL_REGISTRY if name.startswith(f"{namespace}.")]
 
 
-@router.get("/servers", response_model=ServersListOut)
+@router.get("/servers", response_model=ServersListOut, dependencies=[_OPS_RBAC_DEP])
 async def list_tool_servers() -> dict[str, Any]:
     """列出所有工具命名空间
 
@@ -104,7 +105,7 @@ async def list_tool_servers() -> dict[str, Any]:
     }
 
 
-@router.get("/servers/health", response_model=ServersHealthOut)
+@router.get("/servers/health", response_model=ServersHealthOut, dependencies=[_OPS_RBAC_DEP])
 async def check_tool_servers_health() -> dict[str, Any]:
     """检查所有工具命名空间的健康状态
 
@@ -129,7 +130,7 @@ async def check_tool_servers_health() -> dict[str, Any]:
     }
 
 
-@router.get("/servers/{server_name}", response_model=ServerDetailOut)
+@router.get("/servers/{server_name}", response_model=ServerDetailOut, dependencies=[_OPS_RBAC_DEP])
 async def get_tool_server_detail(server_name: str) -> dict[str, Any]:
     """获取单个命名空间详情。"""
     ns = next((n for n in _NAMESPACES if n["name"] == server_name), None)
@@ -147,7 +148,7 @@ async def get_tool_server_detail(server_name: str) -> dict[str, Any]:
     }
 
 
-@router.get("/tools", response_model=ToolsListOut)
+@router.get("/tools", response_model=ToolsListOut, dependencies=[_OPS_RBAC_DEP])
 async def list_all_tools() -> dict[str, Any]:
     """列出所有已启用工具
 

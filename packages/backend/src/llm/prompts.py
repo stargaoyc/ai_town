@@ -77,27 +77,23 @@ class PromptTemplates:
         self._load_templates()
 
     def _load_templates(self) -> None:
-        """从 YAML 文件加载模板
-
-        每个 YAML 文件可包含：
-        - name: 模板名称
-        - template: 主模板（作为 HumanMessage）
-        - system_template: 系统模板（可选，作为 SystemMessage，优先级最高）
-        """
+        """从 YAML 文件原子加载并校验模板（失败时不破坏已加载的旧模板）。"""
         if not self.config_dir.exists():
             raise RuntimeError(
                 f"Prompt 配置目录不存在: {self.config_dir}。"
                 f"所有 Prompt 模板必须外置于该目录（见 docs/rules/prompt-style.md）"
             )
 
+        new_templates: dict[str, str] = {}
+        new_system_templates: dict[str, str] = {}
         for yaml_file in self.config_dir.glob("*.yaml"):
             try:
                 with yaml_file.open(encoding="utf-8") as f:
                     data = yaml.safe_load(f)
                     if data and isinstance(data, dict) and data.get("name") and data.get("template"):
-                        self.templates[data["name"]] = data["template"]
+                        new_templates[data["name"]] = data["template"]
                         if data.get("system_template"):
-                            self.system_templates[data["name"]] = data["system_template"]
+                            new_system_templates[data["name"]] = data["system_template"]
                         logger.debug(
                             "template_loaded",
                             name=data["name"],
@@ -107,11 +103,14 @@ class PromptTemplates:
             except Exception as e:
                 logger.error("template_load_error", file=str(yaml_file), error=str(e))
 
-        missing = REQUIRED_TEMPLATES - set(self.templates)
+        missing = REQUIRED_TEMPLATES - set(new_templates)
         if missing:
             raise RuntimeError(
                 f"缺少必需的 Prompt 模板: {sorted(missing)}。请在 {self.config_dir} 下补齐对应 YAML 文件"
             )
+
+        self.templates = new_templates
+        self.system_templates = new_system_templates
 
     def get(self, name: str, default: str | None = None) -> str:
         """获取模板
@@ -180,9 +179,7 @@ class PromptTemplates:
             raise ValueError(f"系统模板参数缺失: {e}") from e
 
     def reload(self) -> None:
-        """重新加载模板（用于热更新）"""
-        self.templates.clear()
-        self.system_templates.clear()
+        """原子热更新模板：先在临时字典中加载校验，全部通过后再切换，失败时保留旧模板。"""
         self._load_templates()
         logger.info(
             "templates_reloaded",

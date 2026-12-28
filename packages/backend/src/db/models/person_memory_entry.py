@@ -90,4 +90,9 @@ class PersonMemoryEntry(Base):
             "created_at",
             postgresql_where=text("compacted = FALSE AND invalidated_at IS NULL"),
         ),
+        Index(
+            "idx_pmem_entries_source_msg",
+            "source_message_id",
+            postgresql_where=text("source_message_id IS NOT NULL"),
+        ),
     )

@@ -80,6 +80,10 @@ def fields_differ(field: str, redis_value: Any, pg_value: Any) -> bool:
         except (TypeError, ValueError):
             return True
     if field in _JSON_FIELDS:
+        if not isinstance(redis_value, dict) and redis_value is not None:
+            return True
+        if not isinstance(pg_value, dict) and pg_value is not None:
+            return True
         return dict(redis_value or {}) != dict(pg_value or {})
     # location / mood：字符串比较（空值归一为 None）
     return (str(redis_value) if redis_value else None) != (str(pg_value) if pg_value else None)

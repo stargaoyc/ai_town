@@ -137,8 +137,9 @@ class DurationCalculator:
             return 1.0  # 室内不受影响
 
         if isinstance(weather, str):
+            normalized = weather.strip().strip('"').lower()
             try:
-                weather = Weather(weather)
+                weather = Weather(normalized)
             except ValueError:
                 logger.warning("未知天气: %s，使用默认倍率", weather)
                 return 1.0

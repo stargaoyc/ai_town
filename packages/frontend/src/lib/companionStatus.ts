@@ -128,9 +128,10 @@ export function describeRelationCloseness(
     const mapped = RELATION_TYPE_CN_LABELS[relationshipType.toLowerCase()];
     if (mapped) return mapped;
   }
+  // 与后端 RelationGraph.UPGRADE_THRESHOLDS (90/70/40/20) 严格对齐
   const s = typeof strength === "number" ? strength : 20;
-  if (s >= 85) return "挚友";
-  if (s >= 65) return "很要好的朋友";
+  if (s >= 90) return "挚友";
+  if (s >= 70) return "很要好的朋友";
   if (s >= 40) return "熟络的朋友";
   if (s >= 20) return "点头之交";
   return "初识街坊";

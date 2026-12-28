@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from functools import lru_cache
 from typing import Any, Literal
 
 from pydantic import BaseModel, create_model
@@ -32,7 +34,7 @@ def resolve_schema_field_type(field_schema: dict[str, Any], sub_name: str) -> An
     }.get(json_type, str)
 
 
-def schema_to_pydantic(schema: dict[str, Any], model_name: str = "DynamicModel") -> type[BaseModel]:
+def _build_pydantic_model(schema: dict[str, Any], model_name: str = "DynamicModel") -> type[BaseModel]:
     """递归将 JSON Schema（含嵌套 object / array.items / enum）构建为 Pydantic 模型。"""
     properties = schema.get("properties", {})
     required = set(schema.get("required", []))
@@ -47,3 +49,19 @@ def schema_to_pydantic(schema: dict[str, Any], model_name: str = "DynamicModel")
             fields[field_name] = (field_type | None, None)
 
     return create_model(model_name, **fields)
+
+
+@lru_cache(maxsize=64)
+def _cached_schema_to_pydantic(model_name: str, canonical_schema_json: str) -> type[BaseModel]:
+    """按规范化 Schema JSON 缓存动态 Pydantic 模型，避免每次 Tick 重复编译 Rust SchemaValidator。"""
+    parsed: dict[str, Any] = json.loads(canonical_schema_json)
+    return _build_pydantic_model(parsed, model_name=model_name)
+
+
+def schema_to_pydantic(schema: dict[str, Any], model_name: str = "DynamicModel") -> type[BaseModel]:
+    """递归将 JSON Schema（含嵌套 object / array.items / enum）构建并缓存为 Pydantic 模型。"""
+    try:
+        canonical = json.dumps(schema, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError):
+        return _build_pydantic_model(schema, model_name=model_name)
+    return _cached_schema_to_pydantic(model_name, canonical)

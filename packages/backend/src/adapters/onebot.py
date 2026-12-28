@@ -679,12 +679,16 @@ class OneBotAdapter(OneBotDispatchMixin, OneBotOutboundMixin):
         return f"onebot:group:{group_id}:recent"
 
     async def _record_group_message(self, redis: Any, group_id: str, sender: str, text: str) -> None:
-        """群消息写入共享上下文环
-
-        LPUSH+LTRIM 保留最近 20 条，24h 过期；单条文本截断 200 字符控制体积。
-        """
+        """群消息写入共享上下文环（单次 pipeline 合并 LPUSH+LTRIM+EXPIRE，3 RTT -> 1 RTT）。"""
         entry = json.dumps({"sender": sender[:50], "text": text[:200]}, ensure_ascii=False)
         key = self._group_context_key(group_id)
+        if hasattr(redis, "pipeline"):
+            pipe = redis.pipeline(transaction=False)
+            pipe.lpush(key, entry)
+            pipe.ltrim(key, 0, _GROUP_CONTEXT_MAX_MESSAGES - 1)
+            pipe.expire(key, _GROUP_CONTEXT_TTL_SECONDS)
+            await pipe.execute()
+            return
         await redis.lpush(key, entry)
         await redis.ltrim(key, 0, _GROUP_CONTEXT_MAX_MESSAGES - 1)
         await redis.expire(key, _GROUP_CONTEXT_TTL_SECONDS)
@@ -739,30 +743,17 @@ class OneBotAdapter(OneBotDispatchMixin, OneBotOutboundMixin):
         if character_id is None:
             return False, "character_not_configured"
 
-        # 获取角色名
-        character_name = ""
+        # 合并为单会话读取角色名并执行群聊回复决策（消除原两段连续 db.session() 借还开销）
         try:
             async with db.session() as session:
                 from src.db.repositories import CharacterRepository
 
                 char_repo = CharacterRepository(session)
                 character = await char_repo.get_by_id(character_id)
-                if character is not None:
-                    character_name = character.name
-        except Exception as e:
-            logger.warning(
-                "group_reply_load_character_failed",
-                character_id=str(character_id),
-                error=str(e),
-            )
-            return False, "character_load_error"
+                character_name = character.name if character is not None else ""
+                if not character_name:
+                    return False, "character_name_empty"
 
-        if not character_name:
-            return False, "character_name_empty"
-
-        # 调用 MessageService.should_reply_in_group
-        try:
-            async with db.session() as session:
                 assert llm_client is not None and prompts_obj is not None
                 svc = MessageService(
                     session=session,
@@ -780,6 +771,7 @@ class OneBotAdapter(OneBotDispatchMixin, OneBotOutboundMixin):
         except Exception as e:
             logger.error(
                 "group_reply_decision_failed",
+                character_id=str(character_id),
                 error=str(e),
                 exc_info=True,
             )

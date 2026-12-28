@@ -62,7 +62,7 @@ def build_replay_frames(
         ev_type = str(getattr(ev, "event_type", "") or "")
         payload = getattr(ev, "payload", None)
         if ev_type == "weather" and isinstance(payload, dict) and payload.get("weather"):
-            weather_by_bucket[bdt] = str(payload["weather"])
+            weather_by_bucket[bdt] = str(payload["weather"]).strip().strip('"') or fallback_weather
         elif ev_type == "event" and isinstance(payload, list):
             for item in payload:
                 if isinstance(item, dict) and item.get("name"):

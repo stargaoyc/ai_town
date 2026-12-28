@@ -693,10 +693,14 @@ async def get_character_messages(
     async with db.session() as session:
         conv_repo = ConversationRepository(session)
         msg_repo = MessageRepository(session)
-        conversations = await conv_repo.list_by_character(character_id, limit=100)
-        if not privileged:
-            # 仅保留本人会话，防止聚合接口泄露他人私信
-            conversations = [c for c in conversations if c.user_id == auth_user_id]
+        if not privileged and hasattr(conv_repo, "list_by_user_and_character"):
+            # 精确按 (user_id, character_id) 查询本人会话，避免热门角色超 100 位访客时挤出本人聊天历史
+            conversations = await conv_repo.list_by_user_and_character(auth_user_id, character_id, limit=20)
+        else:
+            conversations = await conv_repo.list_by_character(character_id, limit=100)
+            if not privileged:
+                # 兼容仅实现 list_by_character 的轻量单测替身：仅保留本人会话，防止泄露他人私信
+                conversations = [c for c in conversations if c.user_id == auth_user_id]
         if not conversations:
             return {"data": [], "total": 0}
         all_messages = []
