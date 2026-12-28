@@ -193,12 +193,13 @@ class EmbeddingMixin:
 
             response, source_idx = await invoke_with_fallback(self._embed_pool, _run_batch)
             used_model = self._embed_pool.source(source_idx).model
-            if len(response.data) != len(texts):
-                raise RuntimeError(
-                    f"embedding_batch_result_count_mismatch: expected {len(texts)}, got {len(response.data)}"
-                )
+            raw_data = getattr(response, "data", None)
+            if not raw_data:
+                raise ValueError("Embedding batch returned empty data")
+            if len(raw_data) != len(texts):
+                raise RuntimeError(f"embedding_batch_result_count_mismatch: expected {len(texts)}, got {len(raw_data)}")
             ordered_data = sorted(
-                enumerate(response.data),
+                enumerate(raw_data),
                 key=lambda pair: getattr(pair[1], "index", pair[0]),
             )
             embeddings = [self._fit_dim(item.embedding) for _i, item in ordered_data]

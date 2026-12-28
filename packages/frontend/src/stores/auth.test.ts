@@ -177,4 +177,54 @@ describe("useAuthStore", () => {
     expect(denied.error).toBe("Demo guest login is disabled");
     expect(useAuthStore.getState().isAuthenticated).toBe(false);
   });
+
+  it("syncRole 在请求途中用户已登出时丢弃陈旧响应，不反向覆写角色与本地存储", async () => {
+    let resolveFetch!: (res: Response) => void;
+    const fetchMock = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { useAuthStore } = await import("./auth");
+    useAuthStore.setState({
+      token: "old-jwt",
+      userId: "admin",
+      role: "admin",
+      canAccessDirector: true,
+      isAuthenticated: true,
+    });
+
+    const pending = useAuthStore.getState().syncRole();
+    // 请求尚未返回时用户主动退出登录
+    useAuthStore.getState().logout();
+    resolveFetch(
+      new Response(JSON.stringify({ user_id: "admin", role: "admin" }), { status: 200 }),
+    );
+    await pending;
+
+    expect(useAuthStore.getState().isAuthenticated).toBe(false);
+    expect(useAuthStore.getState().role).toBe("viewer");
+    expect(useAuthStore.getState().canAccessDirector).toBe(false);
+    expect(storage.get("user_role")).toBeUndefined();
+  });
+
+  it("login 遇到 FastAPI 422 校验错误数组时格式化为可读中文提示", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          detail: [{ loc: ["body", "username"], msg: "Field required" }],
+        }),
+        { status: 422 },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { useAuthStore } = await import("./auth");
+    const res = await useAuthStore.getState().login("admin", "pw");
+    expect(res.success).toBe(false);
+    expect(res.error).toBe("Field required");
+  });
 });

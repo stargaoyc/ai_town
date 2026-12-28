@@ -30,6 +30,24 @@ export function extractRoleFromJwt(token: string | null): UserRole {
   }
 }
 
+function formatAuthError(detail: unknown, fallback: string): string {
+  if (typeof detail === "string" && detail.trim()) return detail.trim();
+  if (Array.isArray(detail) && detail.length > 0) {
+    const msgs = detail
+      .map((item) => {
+        if (typeof item === "string") return item.trim();
+        if (item && typeof item === "object" && "msg" in item) {
+          const msg = String((item as { msg?: unknown }).msg ?? "").trim();
+          return msg;
+        }
+        return "";
+      })
+      .filter(Boolean);
+    if (msgs.length > 0) return msgs.join("；");
+  }
+  return fallback;
+}
+
 function readInitialRole(token: string | null): UserRole {
   const saved = localStorage.getItem("user_role");
   if (saved) return normalizeRole(saved);
@@ -68,7 +86,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({ detail: "Login failed" }));
-        return { success: false, error: data.detail || `HTTP ${res.status}` };
+        return { success: false, error: formatAuthError(data.detail, `HTTP ${res.status}`) };
       }
       const data = await res.json();
       const role = data.role ? normalizeRole(data.role) : extractRoleFromJwt(data.token ?? null);
@@ -95,7 +113,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({ detail: "访客试玩未启用" }));
-        return { success: false, error: data.detail || `HTTP ${res.status}` };
+        return { success: false, error: formatAuthError(data.detail, `HTTP ${res.status}`) };
       }
       const data = await res.json();
       const role = data.role ? normalizeRole(data.role) : "viewer";
@@ -151,6 +169,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.status === 401) {
+        if (get().token !== token) return;
         get().logout();
         if (typeof window !== "undefined" && window.location.pathname !== "/login") {
           window.location.replace("/login");
@@ -159,6 +178,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       }
       if (!res.ok) return;
       const data = (await res.json()) as { user_id?: string; role?: unknown };
+      // 防止在途请求返回时已退出或切换账号，避免陈旧响应反向覆写当前登录态
+      if (get().token !== token) return;
       const role = normalizeRole(data.role);
       localStorage.setItem("user_role", role);
       set({

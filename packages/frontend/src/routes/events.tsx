@@ -62,6 +62,12 @@ const eventTypeConfig: Record<
     color: "bg-emerald-100 text-emerald-600 border-emerald-200/50",
     dotColor: "from-emerald-300 to-emerald-400",
   },
+  bulletin: {
+    icon: "📣",
+    label: "公告",
+    color: "bg-rose-100 text-rose-600 border-rose-200/50",
+    dotColor: "from-rose-300 to-rose-400",
+  },
 };
 
 // 筛选标签
@@ -72,6 +78,7 @@ const filterTabs = [
   { key: "scene", label: "场景", icon: "📍" },
   { key: "resource", label: "资源", icon: "📦" },
   { key: "event", label: "事件", icon: "✨" },
+  { key: "bulletin", label: "公告", icon: "📣" },
 ];
 
 // 格式化时间（防御空串或非法时间戳渲染 Invalid Date）

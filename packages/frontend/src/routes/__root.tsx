@@ -83,6 +83,7 @@ function RootComponent() {
   const currentPath = useRouterState({ select: (s) => s.location.pathname });
   const isLoginPage = currentPath === "/login";
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const canAccessDirector = useAuthStore((s) => s.canAccessDirector);
   const syncRole = useAuthStore((s) => s.syncRole);
 
   useEffect(() => {
@@ -95,6 +96,18 @@ function RootComponent() {
       }
     }
   }, [isAuthenticated, isLoginPage, queryClient, syncRole]);
+
+  // 若 syncRole 发现服务端已将当前账号降权为 viewer，立即撤离导演专属页面
+  useEffect(() => {
+    if (
+      isAuthenticated &&
+      !canAccessDirector &&
+      isDirectorRoute(currentPath) &&
+      typeof window !== "undefined"
+    ) {
+      window.location.replace("/");
+    }
+  }, [isAuthenticated, canAccessDirector, currentPath]);
 
   // 登录后订阅仪表盘实时推送（世界状态/通知未读数），降低轮询频率
   useDashboardSocket();

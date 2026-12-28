@@ -306,7 +306,8 @@ export function UserMemoryDrawer({ open, characterId, userId, onClose }: UserMem
                         value={editingText}
                         onChange={(e) => setEditingText(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.key === "Enter") handleSaveEdit(entry.id);
+                          if (e.key === "Enter" && !e.nativeEvent.isComposing)
+                            handleSaveEdit(entry.id);
                           if (e.key === "Escape") setEditingEntryId(null);
                         }}
                         maxLength={240}

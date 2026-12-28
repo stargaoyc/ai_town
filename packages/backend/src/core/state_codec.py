@@ -49,14 +49,16 @@ def decode_state_value(key: str, value: bytes | str) -> Any:
     else:
         text = str(value)
     if key in _NUMERIC_KEYS:
+        cleaned = text.strip().strip('"')
         try:
-            return int(float(text)) if text.strip() else 0
+            return int(float(cleaned)) if cleaned else 0
         except ValueError:
             logger.warning("state_decode_numeric_failed", key=key, raw=text[:200])
             return 0
     if key in _FLOAT_KEYS:
+        cleaned = text.strip().strip('"')
         try:
-            return float(text) if text.strip() else (0.0 if key == "mood_valence" else 0.35)
+            return float(cleaned) if cleaned else (0.0 if key == "mood_valence" else 0.35)
         except ValueError:
             logger.warning("state_decode_float_failed", key=key, raw=text[:200])
             return 0.0 if key == "mood_valence" else 0.35
@@ -66,6 +68,15 @@ def decode_state_value(key: str, value: bytes | str) -> Any:
         except (json.JSONDecodeError, ValueError):
             logger.warning("state_decode_failed", key=key, raw=text[:200])
             return {} if key == "inventory" else None
+    stripped = text.strip()
+    if len(stripped) >= 2 and stripped.startswith('"') and stripped.endswith('"'):
+        try:
+            parsed = json.loads(stripped)
+            if isinstance(parsed, str):
+                return parsed
+        except (json.JSONDecodeError, ValueError):
+            pass
+        return stripped.strip('"')
     return text
 
 

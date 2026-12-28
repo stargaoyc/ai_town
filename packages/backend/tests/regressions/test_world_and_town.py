@@ -5217,3 +5217,187 @@ class TestTownEndpointsRegressions:
         # 5. shop.py 抽离 shop_catalog.py 后保持 100% 导出兼容
         assert shop_mod.DEFAULT_CATALOG is shop_cat_mod.DEFAULT_CATALOG
         assert shop_mod.ShopItem is shop_cat_mod.ShopItem
+
+    async def test_incognito_excluded_from_normal_history_context_quoted_stats_compress_reset_race_and_embed_batch_none(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from datetime import UTC, timedelta
+
+        from src.llm.client import LLMClient
+        from src.messaging.context_loader import CONTEXT_COMPRESS_THRESHOLD
+        from src.messaging.service import MessageService
+
+        # 1. 正常轮次（incognito=False）自动剔除历史无痕消息，防止私密倾诉回流 LLM 上下文并间接写入长期记忆
+        captured_prompts: list[str] = []
+
+        class _CaptureLLM:
+            async def chat_with_usage(self, prompt: str, **_kw: Any) -> tuple[str, Any]:
+                captured_prompts.append(prompt)
+                return '{"response": "今天天气不错呀"}', SimpleNamespace(
+                    prompt_tokens=1, completion_tokens=1, total_tokens=2, cost=0.0
+                )
+
+            async def embed(self, _text: str) -> list[float]:
+                return [0.1, 0.2]
+
+        class _StubPrompts:
+            def has_system(self, _name: str) -> bool:
+                return False
+
+            def render(self, name: str, **kw: Any) -> str:
+                if name == "chat":
+                    return f"HIST={kw.get('history', '')}|MSG={kw.get('user_message', '')}"
+                return "ok"
+
+        class _NoopSess:
+            async def commit(self) -> None:
+                return None
+
+        conv_id = UUID("01964000-0000-7000-8000-000000000991")
+        char_obj = SimpleNamespace(id=CHAR_ID, name="林汐", traits={}, backstory="")
+        state_obj = SimpleNamespace(location="cafe", stamina=70, mood="calm", mood_valence=0.1, mood_arousal=0.3)
+        t0 = datetime(2026, 12, 28, 9, 0, tzinfo=UTC)
+        hist_msgs = [
+            SimpleNamespace(id=UUID(int=1), sender="user", content="普通寒暄", created_at=t0, extra_data=None),
+            SimpleNamespace(
+                id=UUID(int=2),
+                sender="user",
+                content="这是绝密无痕心事",
+                created_at=t0 + timedelta(seconds=10),
+                extra_data={"incognito": True},
+            ),
+            SimpleNamespace(
+                id=UUID(int=3),
+                sender="character",
+                content="我替你保密绝密无痕心事",
+                created_at=t0 + timedelta(seconds=20),
+                extra_data={"incognito": True},
+            ),
+        ]
+
+        svc = MessageService(
+            session=cast(Any, _NoopSess()),
+            llm=cast(Any, _CaptureLLM()),
+            prompts=cast(Any, _StubPrompts()),
+            redis=None,
+        )
+        svc.conversation_repo = cast(
+            Any,
+            SimpleNamespace(
+                get_or_create=lambda **_kw: async_val(SimpleNamespace(id=conv_id, user_id="resident", context={})),
+                touch_last_message=lambda _id: async_val(None),
+            ),
+        )
+        svc.character_repo = cast(
+            Any, SimpleNamespace(get_character_with_state=lambda _cid: async_val((char_obj, state_obj)))
+        )
+        svc.message_repo = cast(
+            Any,
+            SimpleNamespace(
+                add=lambda **_kw: async_val(SimpleNamespace(id=UUID(int=99))),
+                list_recent=lambda **_kw: async_val(list(hist_msgs)),
+                list_by_conversation=lambda **_kw: async_val([]),
+            ),
+        )
+        monkeypatch.setattr(svc, "_build_context", lambda **_kw: async_val({}))
+        monkeypatch.setattr(
+            "src.memory.person_memory_service.schedule_debounced_person_memory_update", lambda **_kw: None
+        )
+
+        await svc.handle_user_message(CHAR_ID, "resident", "web", "今天吃什么", incognito=False)
+        assert len(captured_prompts) == 1
+        assert "普通寒暄" in captured_prompts[0]
+        assert "绝密无痕心事" not in captured_prompts[0]
+
+        # 2. ChatContextMixin._build_context 正确剥离 Redis 引号包裹的 stamina/mood_valence/mood_arousal
+        class _QuotedCharRedis:
+            async def hgetall(self, key: str) -> dict[bytes, bytes]:
+                if key == "world:state":
+                    return {b"world_time": b'"2026-12-28T10:00:00+08:00"', b"weather": b'"sunny"'}
+                return {
+                    b"location": b'"library"',
+                    b"stamina": b'"88"',
+                    b"mood": b'"happy"',
+                    b"mood_valence": b'"0.72"',
+                    b"mood_arousal": b'"0.58"',
+                }
+
+        ctx_svc = MessageService(
+            session=cast(Any, _NoopSess()),
+            llm=cast(Any, _CaptureLLM()),
+            prompts=cast(Any, _StubPrompts()),
+            redis=cast(Redis, _QuotedCharRedis()),
+        )
+        monkeypatch.setattr(ctx_svc, "_load_recent_context", lambda *_a, **_kw: async_val(("无", "无", "无", "无")))
+        monkeypatch.setattr(
+            "src.memory.person_memory_service.PersonMemoryService.get_relevant_context",
+            lambda *_a, **_kw: async_val("（初次）"),
+        )
+        built = await ctx_svc._build_context(
+            SimpleNamespace(id=conv_id, user_id="resident", context={}),  # type: ignore[arg-type]
+            char_obj,  # type: ignore[arg-type]
+            state_obj,  # type: ignore[arg-type]
+            [],
+        )
+        assert built["location"] == "library"
+        assert built["energy"] == 88
+
+        # 3. _maybe_compress_context 遇到 LLM 期间并发「重新认识」重置（compressed_at >= watermark）放弃写回旧摘要
+        updated_contexts: list[dict[str, Any]] = []
+        base_dt = datetime(2026, 12, 28, 8, 0, tzinfo=UTC)
+        bulk_msgs = [
+            SimpleNamespace(
+                sender="user",
+                content=f"消息 {i}",
+                created_at=base_dt + timedelta(minutes=i),
+                extra_data=None,
+            )
+            for i in range(CONTEXT_COMPRESS_THRESHOLD + 2)
+        ]
+        reset_time = base_dt + timedelta(hours=5)
+
+        class _CompressLLM:
+            async def chat(self, *_a: Any, **_kw: Any) -> str:
+                return "旧对话压缩摘要"
+
+        comp_svc = MessageService(
+            session=cast(Any, _NoopSess()),
+            llm=cast(Any, _CompressLLM()),
+            prompts=cast(Any, _StubPrompts()),
+            redis=None,
+        )
+        comp_svc.message_repo = cast(
+            Any, SimpleNamespace(list_by_conversation=lambda **_kw: async_val(list(reversed(bulk_msgs))))
+        )
+
+        async def _spy_update_context(**kw: Any) -> None:
+            updated_contexts.append(kw["context"])
+
+        comp_svc.conversation_repo = cast(
+            Any,
+            SimpleNamespace(
+                get_by_id=lambda _id: async_val(
+                    SimpleNamespace(id=conv_id, context={"compressed_at": reset_time.isoformat()})
+                ),
+                update_context=_spy_update_context,
+                touch_last_message=lambda _id: async_val(None),
+            ),
+        )
+        await comp_svc._maybe_compress_context(
+            SimpleNamespace(id=conv_id, context={}),  # type: ignore[arg-type]
+            char_obj,  # type: ignore[arg-type]
+        )
+        assert updated_contexts == []
+
+        # 4. LLMClient.embed_batch 在上游返回 response.data=None 时抛出明确 ValueError 而非 TypeError
+        llm_client = LLMClient()
+        monkeypatch.setattr(settings, "llm_mock_enabled", False)
+        monkeypatch.setattr(llm_client, "_check_cost_control", lambda **_kw: async_val(None))
+        monkeypatch.setattr(llm_client, "_record_cost_control_failure", lambda **_kw: async_val(None))
+        monkeypatch.setattr(
+            "src.llm.embedding_mixin.invoke_with_fallback",
+            lambda _pool, _fn: async_val((SimpleNamespace(data=None), 0)),
+        )
+        with pytest.raises(ValueError, match="empty data"):
+            await llm_client.embed_batch(["hello"])
+        await llm_client.close()

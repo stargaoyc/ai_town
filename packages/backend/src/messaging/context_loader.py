@@ -112,8 +112,10 @@ class ChatContextMixin:
             raw_stamina = char_map.get("stamina")
             if raw_stamina is not None:
                 stamina_text = (
-                    raw_stamina.decode("utf-8") if isinstance(raw_stamina, bytes | bytearray) else str(raw_stamina)
-                ).strip()
+                    (raw_stamina.decode("utf-8") if isinstance(raw_stamina, bytes | bytearray) else str(raw_stamina))
+                    .strip()
+                    .strip('"')
+                )
                 if stamina_text:
                     try:
                         live_stamina = int(float(stamina_text))
@@ -126,7 +128,11 @@ class ChatContextMixin:
                     live_mood = decoded_mood
             raw_val = char_map.get("mood_valence")
             if raw_val is not None:
-                val_text = (raw_val.decode("utf-8") if isinstance(raw_val, bytes | bytearray) else str(raw_val)).strip()
+                val_text = (
+                    (raw_val.decode("utf-8") if isinstance(raw_val, bytes | bytearray) else str(raw_val))
+                    .strip()
+                    .strip('"')
+                )
                 if val_text:
                     try:
                         live_valence = float(val_text)
@@ -134,7 +140,11 @@ class ChatContextMixin:
                         logger.warning("state_decode_float_failed", key="mood_valence", raw=val_text[:200])
             raw_aro = char_map.get("mood_arousal")
             if raw_aro is not None:
-                aro_text = (raw_aro.decode("utf-8") if isinstance(raw_aro, bytes | bytearray) else str(raw_aro)).strip()
+                aro_text = (
+                    (raw_aro.decode("utf-8") if isinstance(raw_aro, bytes | bytearray) else str(raw_aro))
+                    .strip()
+                    .strip('"')
+                )
                 if aro_text:
                     try:
                         live_arousal = float(aro_text)
@@ -545,6 +555,35 @@ class ChatContextMixin:
             # 否则保留未压缩的近期 COMPRESSED_HISTORY_LIMIT 条消息会永远小于水位线，滑出历史窗后丢失摘要
             compressed_times = [m.created_at for m in to_compress if getattr(m, "created_at", None) is not None]
             watermark = max(compressed_times) if compressed_times else datetime.now(UTC)
+            watermark_cmp = watermark if watermark.tzinfo is not None else watermark.replace(tzinfo=UTC)
+
+            # 并发防复活守卫：若 LLM 压缩期间用户执行了「重新认识」重置（compressed_at 推进至 >= watermark），
+            # 放弃写回陈旧摘要，避免已清空的历史记忆摘要死灰复燃
+            if hasattr(self.conversation_repo, "get_by_id"):
+                fresh_conv = await self.conversation_repo.get_by_id(conversation.id)
+                fresh_ctx = getattr(fresh_conv, "context", None) if fresh_conv is not None else None
+                raw_fresh_ts = fresh_ctx.get("compressed_at") if isinstance(fresh_ctx, dict) else None
+                if isinstance(raw_fresh_ts, str) and raw_fresh_ts:
+                    try:
+                        fresh_dt = datetime.fromisoformat(raw_fresh_ts)
+                        fresh_cmp = fresh_dt if fresh_dt.tzinfo is not None else fresh_dt.replace(tzinfo=UTC)
+                        last_cmp = (
+                            (
+                                last_compressed_at
+                                if last_compressed_at.tzinfo is not None
+                                else last_compressed_at.replace(tzinfo=UTC)
+                            )
+                            if last_compressed_at is not None
+                            else None
+                        )
+                        if fresh_cmp >= watermark_cmp and (last_cmp is None or fresh_cmp > last_cmp):
+                            logger.info(
+                                "context_compress_skipped_concurrent_reset",
+                                conversation_id=str(conversation.id),
+                            )
+                            return
+                    except ValueError:
+                        pass
 
             existing_context["summary"] = summary
             existing_context["compressed_at"] = watermark.isoformat()

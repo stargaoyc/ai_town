@@ -521,6 +521,13 @@ class MessageService(ChatContextMixin):
             and getattr(history[-1], "content", None) == content
         ):
             history = history[:-1]
+        if not incognito:
+            # 正常轮次排除历史无痕对话，防止私密倾诉经上下文回流后续回复并间接写入长期 PersonMemory
+            history = [
+                m
+                for m in history
+                if not (isinstance((extra := getattr(m, "extra_data", None)), dict) and extra.get("incognito"))
+            ]
         history = history[-DEFAULT_HISTORY_LIMIT:]
 
         context = await self._build_context(
