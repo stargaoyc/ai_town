@@ -334,7 +334,7 @@ await engine.pause_character(character_id)
 
 ## 附：2026-08-24 Tick 流程增补
 
-Character Tick 在「记忆沉淀」后新增两步（详见 [认知深化与群体动力学](cognition-and-group-dynamics.md)）：
+Character Tick 在「记忆沉淀」后包含两项群体动力学联动（历史纪要已归档至 [docs/archive/cognition-and-group-dynamics.md](archive/cognition-and-group-dynamics.md)）：
 
 - **5.5 传闻传播**：好友高重要性经历 -> 听者第二手记忆（GossipService，失败不阻断）；
 - **群活动分支**：Action `group_activity` 命中且同场景 >=3 人时生成集体叙事，

@@ -47,7 +47,7 @@ CREATE EXTENSION IF NOT EXISTS "vector";     -- pgvector 向量检索
            ▼
 ┌──────────────────────┐         ┌──────────────────────┐
 │  character_states    │         │  action_records      │
-│  (实时态, Redis 镜像)│         │  (行为历史, 分区)    │
+│  (实时权威状态)       │         │  (行为历史, 月分区)   │
 └──────────────────────┘         └──────────┬───────────┘
                                             │ 1:N
            ┌──────────────────────┐         ▼
@@ -63,8 +63,8 @@ CREATE EXTENSION IF NOT EXISTS "vector";     -- pgvector 向量检索
            └──────────────────────┘         └──────────────────────┘
 
 ┌──────────────────────┐         ┌──────────────────────┐
-│  messages            │         │  module_configs      │
-│  (对话历史, 非分区)  │         │  (模块配置)          │
+│  messages            │         │  outbox_events       │
+│  (对话历史, 非分区)   │         │  (事务性领域事件)     │
 └──────────────────────┘         └──────────────────────┘
 
 ┌──────────────────────┐         ┌──────────────────────┐
@@ -375,11 +375,9 @@ CREATE INDEX idx_conv_last_msg         ON conversations (last_message_at DESC);
 CREATE INDEX idx_conv_char             ON conversations (character_id);
 ```
 
-### 3.9 模块配置（已移除）
+### 3.9 工具开关存储说明
 
-> module_configs 表从未在迁移链中实现（幽灵表）：模块/工具开关实际存储于
-> Redis hash \	ools:enabled\（见 src/tools/registry.py）。本节保留仅为说明该历史，
-> DDL 已从文档删除。
+本地工具启停状态不建 PG 表，统一持久化在 Redis Hash `tools:enabled`（见 `src/tools/registry.py`），并通过 Pub/Sub 在多副本间实时失效缓存。
 
 ### 3.10 world_events（世界变更事件，差分记录）
 

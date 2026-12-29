@@ -51,7 +51,7 @@ pnpm dev                          # 启动 Vite 开发服务器
 
 ### 2.4 本地工具（无需单独启动）
 
-工具已内联到后端进程（`src/tools/`），随后端启动自动加载。工具按命名空间组织（shop / knowledge / social / world / self_info），通过 Redis hash `tools:enabled` 控制启用状态。
+工具已内联到后端进程（`src/tools/`），随后端启动自动加载。工具按命名空间组织（`shop` / `knowledge` / `social` / `world` / `self_info` / `media`），通过 Redis Hash `tools:enabled` 控制启用状态。
 
 ---
 
@@ -59,34 +59,33 @@ pnpm dev                          # 启动 Vite 开发服务器
 
 ```text
 packages/backend/src/
-├── core/                  # 核心引擎
-│   ├── world/             # World Tick（engine.py + evolutions/ 演化器）
-│   ├── character/tick.py  # Character Tick 循环（CharacterTickEngine）
-│   ├── locks.py           # 分布式锁（token + compare-and-delete）
-│   ├── rehydration.py     # 启动时 PG→Redis 状态回灌
-│   └── state_codec.py     # Redis 状态编解码（单一真相源）
-├── actions/               # 内置 Action 定义（move/life/work/social）+ registry
-├── adapters/              # 平台适配器（OneBot / Lark）
+├── core/                  # 核心引擎（WorldEngine / Virtual Actor / System 1/2 / 锁 / Outbox / 对账）
+├── actions/               # 声明式 World Pack（configs/actions.yaml）加载器与 ActionRegistry
+├── adapters/              # OneBot v11/v12 反向 WS 适配器
 ├── api/                   # FastAPI 路由（按资源拆分，由 main.py 聚合注册）
-├── auth/                  # JWT / RBAC / API Key
-├── cost_control/          # 日预算 + 熔断器
-├── db/                    # models / repositories / session
-├── llm/                   # LLMClient + PromptTemplates
-├── memory/                # 记忆/反思/日记/Person Memory 服务
-├── modules/               # 模块管理器（town/schedule/movement/character）
-├── messaging/             # 消息服务 + WebSocket
-├── observability/         # 日志/指标/追踪/Langfuse
-├── scheduler/             # 分区预创建调度器
-├── security/              # 限流/Prompt 注入防护
-├── tools/                 # 本地工具（进程内 async 函数，ToolRegistry）
-└── main.py                # FastAPI 入口（lifespan + 路由聚合）
+├── services/              # 领域查询与编排服务层
+├── auth/                  # JWT / API Key 双模式鉴权与 RBAC
+├── cost_control/          # 跨零点预算管理器与按能力隔离的 Lua 原子熔断器
+├── db/                    # SQLAlchemy 2.0 模型 / Repository / session（含 savepoint）
+├── llm/                   # 原生 AsyncOpenAI 统一网关、多源冷却与 PromptTemplates
+├── memory/                # 情景记忆、Hybrid RRF、反思、睡时整合、日记、双时态 Person Memory
+├── modules/               # 场景、作息、移动、动态耗时、关系图谱与角色卡导入
+├── messaging/             # 对话上下文、出站过滤、流式聊天 WS/SSE、跨进程订阅与主动分享
+├── observability/         # OTel Trace / Prometheus Metrics / 脱敏日志 / Langfuse
+├── scheduler/             # 后台调度循环、分批保留清理与分区管理
+├── security/              # 启动安全校验、Prompt 注入防护、危机闸门与原子限流
+├── tools/                 # 18 个进程内 async 工具与 ToolRegistry
+├── voice/                 # 可插拔 OpenAI Audio Speech 兼容 TTS 适配器
+├── runtime.py             # 运行时单例容器与实例 ID
+├── worker.py              # 独立仿真与维护 Worker 入口（python -m src.worker）
+└── main.py                # FastAPI 应用入口（lifespan + 中间件 + 路由聚合）
 ```
 
 ---
 
 ## 四、数据访问层
 
-> **混合策略**：ORM（SQLAlchemy 2.0）负责模型定义/迁移/简单 CRUD，原生 SQL（`text()`）负责向量检索/复杂查询/性能热点。详见 [架构设计 §5.7](architecture.md#57-数据访问策略orm-与原生-sql-混合)。
+> **混合策略**：ORM（SQLAlchemy 2.0）负责模型定义、迁移与常规 CRUD，原生 SQL（`text()`）负责 pgvector HNSW 混合检索与复杂 CTE。详见 [总体架构设计](architecture.md)。
 
 ### 4.1 异步会话工厂
 
@@ -484,11 +483,10 @@ curl -X POST http://localhost:8000/api/v1/admin/tick \
 
 ## 十一、相关文档
 
-| 主题         | 文档                                         |
-| ------------ | -------------------------------------------- |
-| 数据模型     | [data-model.md](data-model.md)               |
-| 架构总览     | [architecture.md](architecture.md)           |
-| 配置参考     | [config-reference.md](config-reference.md)   |
-| 部署         | [deployment.md](deployment.md)               |
-| Docker 部署  | [docker-deployment.md](docker-deployment.md) |
-| 新手学习指南 | [getting-started.md](getting-started.md)     |
+| 主题       | 文档                                       |
+| ---------- | ------------------------------------------ |
+| 数据模型   | [data-model.md](data-model.md)             |
+| 架构总览   | [architecture.md](architecture.md)         |
+| 配置参考   | [config-reference.md](config-reference.md) |
+| 部署与运维 | [deployment.md](deployment.md)             |
+| API 规范   | [api-spec.md](api-spec.md)                 |

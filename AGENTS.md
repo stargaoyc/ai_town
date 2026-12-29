@@ -95,7 +95,7 @@
 
 ### 2.5 类型检查与豁免约定
 
-全库 `mypy --strict` 当前 **0 错误**（146 文件），新增代码必须保持清零：
+全库 `mypy --strict` 当前 **0 错误**（310 文件），新增代码必须保持清零：
 
 | 约定 | 说明 |
 |------|------|
@@ -126,15 +126,17 @@
 
 ### 3.3 Prompt 维护位置
 
-**所有 Prompt 模板必须外置到 `configs/prompts/*.yaml`。** 禁止在 Python 代码里内嵌 Prompt 字符串。
+**所有 Prompt 模板必须外置到 `configs/prompts/*.yaml`（当前共 21 个模板，启动期 fail-fast 校验必需集）。** 禁止在 Python 代码里内嵌 Prompt 字符串。
 
-现有 Prompt 文件：
+核心模板示例：
 
 | 文件 | 用途 |
 |------|------|
-| `configs/prompts/chat.yaml` | 角色回复用户消息 |
-| `configs/prompts/decision.yaml` | 角色 Action 决策 |
-| `configs/prompts/reflection.yaml` | 角色反思生成 |
+| `configs/prompts/chat.yaml` | 角色回复用户消息（含四阶段亲近度引导） |
+| `configs/prompts/decision.yaml` | 角色 System 2 Action 决策 |
+| `configs/prompts/reflection.yaml` / `reflection_meta.yaml` | 主题反思与跨期元反思 |
+| `configs/prompts/person_memory.yaml` | 双时态用户事实与承诺抽取 |
+| `configs/prompts/sleep_consolidation.yaml` | 睡时认知整合 |
 
 详见 [docs/rules/prompt-style.md](docs/rules/prompt-style.md)。
 
@@ -271,9 +273,11 @@ fix(tick): guard move action against hallucinated target scenes
 | 领域设计规范 | [docs/rules/domain-design-style.md](docs/rules/domain-design-style.md) |
 | Prompt 规范 | [docs/rules/prompt-style.md](docs/rules/prompt-style.md) |
 | 重构规则 | [docs/rules/refactor-style.md](docs/rules/refactor-style.md) |
-| 设计改进与修复（历史归档） | [docs/archive/design-improvement-and-fixes.md](docs/archive/design-improvement-and-fixes.md) |
+| 架构决策记录（ADR） | [docs/adr/README.md](docs/adr/README.md) |
 | 架构演进 RFC | [docs/rfc/0001-event-driven-actor-architecture.md](docs/rfc/0001-event-driven-actor-architecture.md) |
 | 架构总览 | [docs/architecture.md](docs/architecture.md) |
+| API 设计文档 | [docs/api-spec.md](docs/api-spec.md) |
+| 部署与运维指南 | [docs/deployment.md](docs/deployment.md) |
 | 角色设计 | [docs/character-design.md](docs/character-design.md) |
 | 小镇设计 | [docs/town-design.md](docs/town-design.md) |
 | 世界引擎 | [docs/world-engine.md](docs/world-engine.md) |
@@ -281,5 +285,5 @@ fix(tick): guard move action against hallucinated target scenes
 | 记忆系统 | [docs/memory-system.md](docs/memory-system.md) |
 | 可观测性 | [docs/observability.md](docs/observability.md) |
 | 配置参考 | [docs/config-reference.md](docs/config-reference.md) |
-| yuiju 对比（历史归档） | [docs/archive/yuiju-comparison.md](docs/archive/yuiju-comparison.md) |
+| 历史文档归档索引 | [docs/archive/README.md](docs/archive/README.md) |
 | 开发指南 | [docs/development-guide.md](docs/development-guide.md) |

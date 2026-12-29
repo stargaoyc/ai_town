@@ -20,17 +20,17 @@
 
 ```text
 ┌─────────────────────────────────────────────────────────────────┐
-│                      应用 (Python / LangChain)                  │
+│               应用 (Python / FastAPI / AsyncOpenAI)              │
 │  ┌─────────────┐  ┌─────────────┐  ┌─────────────────────────┐│
 │  │  OTel SDK   │  │  Langfuse   │  │  structlog (结构化日志) ││
-│  │  (Traces+   │  │  SDK (LLM   │  │  输出 JSON 到 stdout    ││
+│  │  (Traces+   │  │  SDK (LLM   │  │  stderr + 轮转 JSON 日志 ││
 │  │   Metrics)  │  │   专用)     │  │                         ││
 │  └─────────────┘  └─────────────┘  └─────────────────────────┘│
 └─────────────────────────────┬───────────────────────────────────┘
-                              │ OTLP / HTTP          │ stdout
+                              │ OTLP / HTTP          │ backend.log
 ┌─────────────────────────────▼─────────┐ ┌──────────▼──────────┐
-│  OTLP HTTP 直推 Jaeger（无 Collector）│ │   Grafana Alloy     │
-│  BatchSpanProcessor + 头采样          │ │  统一采集日志/指标   │
+│  OTel Collector（尾采样：错误/慢必采） │ │   Grafana Alloy     │
+│  → 转发至 Jaeger 持久化（badger）      │ │  文件采集日志至 Loki │
 └─────────────────────────────┬─────────┘ └──────────┬──────────┘
                               │                      │
         ┌─────────────────────┼──────────┐           │
@@ -56,7 +56,7 @@
 | OTel SDK       | 应用层自动/手动埋点，生成 Span                           | 1.28+   |
 | Langfuse SDK   | LLM 专用追踪（Prompt/Completion/Token/Cost）             | 2.x（锁 `>=2,<3`） |
 | structlog      | 结构化 JSON 日志（含 trace_id）                          | 最新    |
-| （无 Collector） | 后端经 OTLP HTTP 直推 Jaeger；tail sampling 需先引入 Collector | —   |
+| OTel Collector | 接收应用 OTLP HTTP，执行尾采样（错误必采 / >2s 必采 / 20% 基线）后转发至 Jaeger | 0.104+ |
 | Jaeger         | 分布式链路追踪存储与查询                                 | 最新    |
 | Langfuse       | LLM 调用观测（与 Jaeger 互补）                           | 2.x（锁 `>=2,<3`） |
 | Prometheus     | 指标采集与存储（拉取模式）                               | 最新    |
@@ -608,7 +608,6 @@ GET /api/v1/admin/logs?lines=200&level=ERROR
 | --------------- | -------------------------------------------- |
 | 世界引擎埋点    | [world-engine.md](world-engine.md)           |
 | Action 系统埋点 | [action-system.md](action-system.md)         |
-| 部署可观测组件  | [deployment.md](deployment.md)               |
-| Docker 部署     | [docker-deployment.md](docker-deployment.md) |
+| 部署与可观测栈  | [deployment.md](deployment.md)               |
 | 配置参考        | [config-reference.md](config-reference.md)   |
 | API 端点        | [api-spec.md](api-spec.md)                   |

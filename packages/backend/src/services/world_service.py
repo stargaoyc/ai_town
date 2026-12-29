@@ -34,7 +34,7 @@ class WorldService:
         return raw
 
     async def get_world_state(self) -> dict[str, Any] | None:
-        """世界当前状态（Redis 真相源 + PG 活跃角色数镜像）
+        """世界当前状态（Redis 实时热态 + PG 活跃角色数）。
 
         Returns:
             状态 dict；Redis 未连接返回 None（503 语义由路由层决定）

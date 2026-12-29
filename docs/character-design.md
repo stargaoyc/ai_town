@@ -71,32 +71,32 @@
 
 ## 三、角色实时状态（Real-time State）
 
-实时状态是角色的**动态事实**，存于 Redis Hash `char:{id}:state`，是决策与展示的真相源。
+实时状态是角色的**动态事实**，以 PostgreSQL `character_states` 表（含 `version` 乐观锁与二维情绪向量 `mood_valence` / `mood_arousal`）为单一事实真相源，Redis Hash `char:{id}:state` 作为低延迟热缓存投影。
 
 ### 3.1 状态字段
 
 | 字段 | 范围 | 说明 |
 |------|------|------|
 | `location` | scene_id | 当前所在场景 |
-| `stamina` | 0–100 | 体力（< 30 倾向休息） |
-| `satiety` | 0–100 | 饱腹度（> 70 触发进食需求） |
-| `mood` | enum | happy / calm / sad / anxious / excited / tired / angry |
+| `stamina` | 0–100 | 体力（≤ 15 触发 System 1 强制休息） |
+| `satiety` | 0–100 | 饱腹度（≤ 15 触发 System 1 强制进食） |
+| `mood` | enum | happy / calm / sad / anxious / excited / tired / angry / bored / surprised / proud（由连续二维情绪向量映射） |
 | `money` | int | 金币 |
 | `inventory` | jsonb | 背包（物品 → 数量） |
-| `current_action` | jsonb | { action_id, started_at, ends_at } |
-| `phone_battery` | 0–100 | 手机电量（现代元素，< 20 触发充电） |
-| `social_energy` | 0–100 | 社交能量（社恐角色消耗更快） |
+| `current_action` | jsonb | `{ action_id, action_name, params, reason, end_time, virtual_end_time }` |
+| `phone_battery` | 0–100 | 手机电量（≤ 10 在家触发 System 1 充电） |
+| `social_energy` | 0–100 | 社交能量 |
 
 ### 3.2 状态真相源约定
 
 | 数据 | 真相源 | 说明 |
 |------|--------|------|
-| 实时状态 | **Redis** | 角色实时状态唯一真相源 |
-| 状态镜像 | PG `character_states` | 周期性对齐，用于回放/审计 |
-| 行为历史 | PG `action_records` | 不可变事实记录 |
-| 记忆事实 | PG `memory_episodes` + pgvector | 可追溯经历事件 |
+| 实时状态 | **PostgreSQL** `character_states` | 单一事实真相源（`version` 乐观锁）；Redis `char:{id}:state` 仅作热缓存投影 |
+| 状态历史 | PG `character_state_history` | 按月 RANGE 分区，供轨迹回放与趋势图使用 |
+| 行为历史 | PG `action_records` | 不可变事实记录（按月 RANGE 分区） |
+| 记忆事实 | PG `memory_episodes` + pgvector | 可追溯经历事件（16 HASH 分区） |
 
-> Redis 是实时状态真相源，PG 是历史与可追溯记录真相源。Action 执行时**先写 PG 事务，再写 Redis**（事务提交后），失败时由 PG 镜像回灌。
+> 完整架构决策见 [ADR-0004](adr/0004-postgresql-as-source-of-truth.md)。Action 执行时先在 PostgreSQL 单事务内提交状态与行为记录，再经 `fenced_state_write` 刷新 Redis 热缓存；对账器统一执行 `pg_to_redis` 单向自愈。
 
 ### 3.3 状态变化规则
 
@@ -331,4 +331,4 @@ python -m cli.import_character configs/characters/yuina.yaml
 - 决策 Prompt 注入计划全量信息（类型/优先级/截止日）与作息档位（ScheduleSystem 桥接）；
 - 修正历史注释：计划经 Prompt 软引导影响行为，不做 precondition 硬过滤。
 
-详见 [认知深化与群体动力学](cognition-and-group-dynamics.md)。
+历史实现纪要已归档至 [docs/archive/cognition-and-group-dynamics.md](archive/cognition-and-group-dynamics.md)。

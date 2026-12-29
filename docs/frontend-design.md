@@ -1,6 +1,6 @@
 # 前端设计
 
-> 本文档定义 AI Town Web Dashboard 的设计语言、页面结构、目录结构、状态管理与实时数据流。前端为 React 19 单页应用，采用**二次元现代风**视觉语言，作为运维与观察小镇运行的管理面板。
+> 本文档定义 AI Town Web 应用的设计语言、双视角导航（居民陪伴视角 / 导演运维台）、目录结构、状态管理与实时数据流。前端基于 React 19 + TanStack Router + Tailwind CSS v4 构建。
 
 ---
 
@@ -16,7 +16,7 @@
 | 服务端状态 | TanStack Query  | 5.101 | 缓存/重试/乐观更新                                          |
 | 校验       | Zod             | 4.4   | 表单与 API 运行时校验                                       |
 | 客户端状态 | Zustand         | 5.0   | 轻量全局状态                                                |
-| 组件库     | shadcn/ui       | 最新  | Radix UI 基础 + 可定制                                      |
+| 组件库     | 自建 UI 库      | —     | Glassmorphism 基础组件（`src/components/ui/`）              |
 | 样式       | Tailwind CSS    | v4    | 原子化 CSS，零运行时                                        |
 | Lint       | oxlint          | 最新  | Rust 内核极速 lint（替代 ESLint）                           |
 | 格式化     | oxfmt           | 最新  | Rust 内核极速格式化（替代 Prettier）                        |
@@ -309,7 +309,7 @@ export function CharacterCard({ character }: { character: Character }) {
 - **交互**：点击 toggle 立即调用 `PUT /api/v1/tools/servers/{name}/enabled`，成功后 TanStack Query 自动刷新列表；
 - **数据流**：`useToggleMcpServer` mutation → `toggleMcpServer` API → 后端 Redis `hset tools:enabled`。
 
-详见 [模块与本地工具系统设计 - 工具命名空间单独开关](module-system.md#51-工具命名空间单独开关redis-持久化)。
+详见 [API 设计文档](api-spec.md) 与 `packages/backend/src/api/tools.py`。
 
 ---
 
@@ -531,9 +531,8 @@ pnpm preview                # 预览生产构建
 
 ## 九、相关文档
 
-| 主题             | 文档                                         |
-| ---------------- | -------------------------------------------- |
-| API 端点         | [api-spec.md](api-spec.md)                   |
-| 可观测性前端展示 | [observability.md](observability.md)         |
-| 部署             | [deployment.md](deployment.md)               |
-| Docker 部署      | [docker-deployment.md](docker-deployment.md) |
+| 主题             | 文档                                 |
+| ---------------- | ------------------------------------ |
+| API 端点         | [api-spec.md](api-spec.md)           |
+| 可观测性前端展示 | [observability.md](observability.md) |
+| 部署与运维       | [deployment.md](deployment.md)       |

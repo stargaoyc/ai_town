@@ -57,7 +57,7 @@ class MemoryEpisode(Base):
     )
     importance: Mapped[int] = mapped_column(Integer, default=5, comment="重要性 1-10")
     timestamp: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default="now()", comment="发生时间")
-    # 0028 迁移：显式事件发生时刻（区别于入库时刻 created_at，避免冷启动 seed_lore 混淆历史时间轴）
+    # 事件真实发生时刻（区别于入库时刻 created_at，避免历史补录扭曲时间轴）
     event_time: Mapped[datetime | None] = mapped_column(
         TIMESTAMP(timezone=True), nullable=True, comment="事件真实发生时刻（区别于入库时间 created_at）"
     )
@@ -75,15 +75,14 @@ class MemoryEpisode(Base):
     materialized: Mapped[bool] = mapped_column(
         Boolean, default=False, comment="embedding 是否已生成（异步 worker 处理）"
     )
-    # v3 迁移新增：向量化失败处理（最大重试 5 次后熔断）
+    # 向量化重试与指数退避（达到 5 次后熔断跳过）
     fail_count: Mapped[int] = mapped_column(Integer, default=0, comment="向量化失败次数，达到 5 后不再重试")
     last_error: Mapped[str | None] = mapped_column(Text, comment="最近一次失败错误信息（截断 1000 字）")
-    # v4 迁移新增：下次可重试时间（指数退避），NULL 表示可立即重试或已成功
     next_retry_at: Mapped[datetime | None] = mapped_column(
         TIMESTAMP(timezone=True), comment="下次可重试时间（指数退避），NULL 表示可立即重试"
     )
     source_type: Mapped[str] = mapped_column(String(20), default="action", comment="来源类型")
-    # 来源可信分级与召回引用计数（0027 迁移）
+    # 来源可信分级与热点召回计数
     trust_level: Mapped[str] = mapped_column(
         String(24),
         default="agent_observed",

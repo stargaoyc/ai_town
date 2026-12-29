@@ -175,40 +175,38 @@ ONEBOT_GROUP_CHARACTER_MAP={"987654321":"01964000-0000-7000-8000-000000000002"}
 
 ## 文档导航
 
-所有设计文档位于 [`docs/`](docs/) 目录：
+所有设计文档位于 [`docs/`](docs/) 目录，早期历史草稿与已合并文档见 [`docs/archive/`](docs/archive/README.md)：
 
-### 设计文档
-
-| 文档 | 内容 |
-|------|------|
-| [总体架构设计](docs/architecture.md) | 分层架构、数据流闭环、技术栈、关键架构决策 |
-| [详细架构设计](docs/detailed-architecture.md) | 数据库设计、缓存设计、核心循环、工具系统、可观测性、部署的深度细节 |
-| [角色设计](docs/character-design.md) | 角色档案、实时状态、记忆模型、计划系统、关系图谱、角色卡 |
-| [小镇设计](docs/town-design.md) | 世界地图、场景清单、移动矩阵、资源系统、节日与事件 |
-| [世界引擎设计](docs/world-engine.md) | World Tick / Character Tick / 演化列表 / 作息 / 动态耗时 |
-| [Action系统设计](docs/action-system.md) | Action 定义、结构化决策、参数化、完成事件、主动分享、LLM 边界 |
-| [记忆系统设计](docs/memory-system.md) | 三层记忆、pgvector 混合检索（权重 0.25）、反思、规划、社交会话 |
-| [模块与工具系统设计](docs/module-system.md) | 模块管理器、生命周期、本地工具调用层（ToolRegistry）、参数校验 |
-| [消息服务设计](docs/messaging-service.md) | 多平台接入、消息标准化、主动推送、群聊智能回复、多段回复、近期经历注入 |
-
-### 接口与数据
+### 核心设计
 
 | 文档 | 内容 |
 |------|------|
-| [数据模型设计](docs/data-model.md) | 全部 DDL、ER 图、索引策略 |
-| [API设计文档](docs/api-spec.md) | RESTful 端点、WebSocket/SSE、请求/响应示例 |
-| [配置参考](docs/config-reference.md) | 环境变量、运行时热更新配置、模块配置（138 项） |
+| [总体架构设计](docs/architecture.md) | 四平面架构、真相源契约、核心运行闭环与安全基线 |
+| [角色设计](docs/character-design.md) | 角色档案、实时状态、记忆模型、计划系统、关系图谱与角色卡 |
+| [小镇设计](docs/town-design.md) | 世界地图、场景清单、移动矩阵、资源系统、节日与微事件 |
+| [世界引擎设计](docs/world-engine.md) | World Tick / Character Tick / 演化器链 / 作息 / 动态耗时 |
+| [Action 系统设计](docs/action-system.md) | 声明式 `actions.yaml`、候选过滤、事务执行与补偿机制 |
+| [记忆系统设计](docs/memory-system.md) | 三层记忆、pgvector Hybrid RRF 检索、反思、睡时整合与双时态 Person Memory |
+| [消息服务设计](docs/messaging-service.md) | 多平台接入、流式聊天、无痕模式、主动分享与群聊智能回复 |
 
-### 工程实践
+### 接口、数据与决策记录
 
 | 文档 | 内容 |
 |------|------|
-| [前端设计](docs/frontend-design.md) | 页面结构、目录结构、实时数据流 |
-| [可观测性设计](docs/observability.md) | 埋点矩阵、链路追踪、指标与告警、Langfuse 自托管 |
-| [部署与运维](docs/deployment.md) | 部署架构、容器化、环境变量、容量规划 |
-| [Docker 部署指南](docs/docker-deployment.md) | Docker Compose 编排、多阶段构建、Profile 按需启动、迁移协调锁 |
-| [开发指南](docs/development-guide.md) | 本地开发、代码规范、测试、贡献流程 |
-| [开发路线图](docs/roadmap.md) | 分阶段任务清单、里程碑、风险与依赖 |
+| [数据模型设计](docs/data-model.md) | PostgreSQL 18 表结构、分区策略与索引设计 |
+| [API 设计文档](docs/api-spec.md) | RESTful 端点、SSE、WebSocket 协议与 RBAC 矩阵 |
+| [配置参考](docs/config-reference.md) | 环境变量与运行时热更新配置完整说明 |
+| [架构决策记录（ADR）](docs/adr/README.md) | 关键不可逆决策（PG 18 真相源、Prompt 外置、多源冷却） |
+| [演进 RFC（0001–0006）](docs/rfc/0001-event-driven-actor-architecture.md) | 架构演进设计方案与离线基准/行为评测报告 |
+
+### 工程与运维
+
+| 文档 | 内容 |
+|------|------|
+| [前端设计](docs/frontend-design.md) | React 19 页面架构、双视角体验、实时数据流 |
+| [可观测性设计](docs/observability.md) | OTel 尾采样、Prometheus 指标告警、Loki 日志与 Langfuse 追踪 |
+| [部署与运维指南](docs/deployment.md) | Docker Compose 编排、拆分部署、生产安全基线与备份恢复 |
+| [开发指南](docs/development-guide.md) | 本地开发、代码规范、测试门禁与贡献流程 |
 
 ---
 
@@ -237,7 +235,7 @@ ai-town/
 │   │   │   ├── runtime.py      # 运行时依赖容器与进程实例标识
 │   │   │   ├── worker.py       # 独立仿真与维护 Worker 入口（python -m src.worker）
 │   │   │   └── main.py         # FastAPI 入口（lifespan + 路由聚合）
-│   │   ├── alembic/            # 27 个数据库迁移
+│   │   ├── alembic/            # 4 个基线化数据库迁移（0001–0004）
 │   │   ├── eval_data/          # 检索质量评估标注集
 │   │   ├── scripts/            # 运维与评测脚本（eval_architecture / eval_behavior / 迁移协调 / 维度同步）
 │   │   ├── Dockerfile          # 多阶段构建（uv + Python 3.13-slim）
@@ -287,7 +285,7 @@ TTS_PROVIDER=none                                   # 可插拔 TTS（none / ope
 MODEL_IMAGE=agnes-image-2.1-flash                   # 图像生成模型
 MODEL_VIDEO=agnes-video-v2.0                        # 视频生成模型
 MODEL_EMBEDDING=text-embedding-3-small             # 向量化模型（可切换至 Qwen3-Embedding-8B 等）
-EMBEDDING_DIM=4000                                 # 向量维度（与 pgvector 列维度一致，halfvec 上限 4000）
+EMBEDDING_DIM=2048                                 # 向量维度（默认 2048，与数据库 halfvec 列对齐，上限 4000）
 EMBEDDING_MODEL_URL=                               # Embedding 专用 API URL（如 OpenRouter/本地服务）
 EMBEDDING_MODEL_KEY=                                # Embedding 专用 API Key
 EMBEDDING_PROBE_ENABLED=true                        # 启动时探测 embedding 模型输出维度

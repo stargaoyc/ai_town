@@ -1,8 +1,7 @@
-"""工具管理 API 路由
+"""本地工具管理 API 路由。
 
-本地工具（进程内直接调用）管理。
-工具按命名空间（namespace）分组：shop / knowledge / social / world / self_info。
-启用/禁用状态持久化到 Redis hash `tools:enabled`，按工具全名存储。
+工具按命名空间组织：shop / knowledge / social / world / self_info / media。
+启停状态持久化至 Redis Hash `tools:enabled`，并通过 Pub/Sub 同步到全部副本。
 """
 
 from __future__ import annotations
@@ -43,7 +42,7 @@ _NAMESPACES: list[dict[str, Any]] = [
     {
         "name": "shop",
         "type": "self-developed",
-        "description": "商店模拟（购买/出售/查询商品，24 件默认商品）",
+        "description": "商店模拟（购买/出售/查询商品，25 件默认商品及限量活动商品）",
     },
     {
         "name": "knowledge",

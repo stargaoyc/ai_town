@@ -1,12 +1,8 @@
-"""Person Memory 事实条目模型 - 两层结构追加层
+"""Person Memory 追加层事实条目模型。
 
-每次交互 LLM 抽取的「新事实」逐条追加（append-only，只写不改）；
-后台压缩任务把足够多的未压缩条目合并进 person_memories.content 主档，
-然后把这些条目置 compacted=TRUE 软归档（保留追溯，不删）。
-
-0023 迁移：新增 embedding 语义向量列（记忆-05 语义召回）——此前用字符
-二元组重叠选相关条目，无语义；写入时即时向量化后可按与当前消息的语义
-相似度召回「关于这个用户我记过的相关事」。
+每次用户交互抽取的新事实以 append-only 方式追加写入本表；后台压缩任务在未压缩条目达到阈值后
+合并进 `person_memories.content` 主档并置 `compacted=TRUE` 软归档。支持向量语义召回、
+双时态冲突失效（`valid_from` / `invalidated_at` / `superseded_by`）与原句溯源。
 """
 
 from datetime import datetime
@@ -42,7 +38,7 @@ class PersonMemoryEntry(Base):
         comment="语义向量（NULL 时回退二元组重叠）",
     )
     compacted: Mapped[bool] = mapped_column(Boolean, default=False, comment="是否已合并进主档")
-    # 双时态与来源可信分级（0027 迁移）：支持新事实自动失效旧冲突事实，消除自相矛盾
+    # 双时态与来源可信分级：新事实可自动失效旧冲突事实，避免长期记忆自相矛盾
     valid_from: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True),
         server_default="now()",

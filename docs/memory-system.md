@@ -44,7 +44,7 @@
 | 字段 | 说明 |
 |------|------|
 | `content` | 自然语言描述（"小明在咖啡店工作了 2 小时"） |
-| `embedding` | 4000 维半精度向量（halfvec，与 EMBEDDING_DIM 对齐；启动时自动对齐，HNSW 索引上限 4000 维） |
+| `embedding` | 半精度向量（`halfvec`，默认 2048 维，与 `EMBEDDING_DIM` 对齐；启动时自动同步物理列与 HNSW 索引，上限 4000 维） |
 | `importance` | 1–10 重要程度，影响检索权重。默认固定为 5；启用 `MEMORY_LLM_SCORING_ENABLED=true` 后由 LLM 按情感强度/关系影响/稀缺性/后续影响评分 |
 | `source_type` | `action` / `conversation` / `gossip` / `archive`（传闻为第二手记忆，归档为压缩产物） |
 | `related_characters` | 涉及的其他角色 ID |
@@ -468,7 +468,7 @@ LLM 基于以下四个维度综合评分（1-10）：
 
 ## 十三、2026-08-24 认知深化增补
 
-本日实现（详见 [认知深化与群体动力学](cognition-and-group-dynamics.md)）：
+核心演进要点（历史实现纪要见 [docs/archive/cognition-and-group-dynamics.md](archive/cognition-and-group-dynamics.md)，最新设计见 [RFC-0003](rfc/0003-cognitive-memory-and-efficiency-v3.md) 与 [RFC-0005](rfc/0005-companion-safety-intervention-and-ux.md)）：
 
 - **反思分层**：reflections.tier（1=批次主题 / 2=跨期元反思），元反思注入优先；
 - **Person Memory 两层结构**：person_memory_entries 条目层（append-only）+ 主档压缩；

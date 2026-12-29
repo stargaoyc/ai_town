@@ -16,7 +16,7 @@
 | 室内外区分 | 室内场景不受天气影响，室外场景受天气调节 |
 | 节日驱动 | 节日/事件改变场景状态与角色可选行为 |
 
-> 真相源约定：场景静态定义在 `configs/world-map.yaml`，实时态（拥挤度/开放状态）存 Redis `world:state`。
+> 真相源约定：场景元数据定义在 `configs/scenes.yaml`，连通矩阵定义在 `configs/world-map.yaml`，实时态（拥挤度/开放状态）缓存于 Redis `world:state:scenes` 与 `scene:{id}:state`。
 
 ---
 
@@ -87,7 +87,7 @@ scenes:
 
 | 场景 | id | 类型 | 营业时间 | 容量 | 主要活动 | 备注 |
 |------|----|------|----------|------|----------|------|
-| 家 | `home` | indoor | 全天 | 5 | sleep/eat/relax/study | 角色住所，私有 |
+| 家 | `home` | indoor | 全天 | 50 | sleep/eat/relax/study | 角色各自住所（`residential` 标签豁免满员禁入） |
 | 学校 | `school` | indoor | 8–17 | 50 | study/chat/exercise | 工作日开放 |
 | 咖啡店 | `cafe` | indoor | 7–22 | 20 | eat/drink/work_parttime/chat | 可打工 |
 | 书店 | `bookstore` | indoor | 9–21 | 15 | read/buy/work_parttime | 可打工 |

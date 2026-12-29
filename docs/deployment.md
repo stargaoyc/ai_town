@@ -1,409 +1,118 @@
-# 部署与运维
+# 部署与运维指南
 
-> 本文档定义 AI Town 的部署架构、容器化、环境变量、容量规划、备份与高可用。
->
-> 📌 **Docker 一键部署**：如需完整的 Docker Compose 编排（含多阶段构建、Nginx 反代、Profile 按需启动、生产环境配置），请参阅 [Docker 部署指南](docker-deployment.md)。本文档侧重部署架构设计与运维策略。
+本文档整合了容器编排、生产安全基线、拆分部署、备份恢复与故障排查指南。仓库根目录的 `docker-compose.yml` 为生产与开发统一编排真相源，`docker-compose.demo.yml` 为零配置离线体验编排。
 
----
+## 1. 环境与资源建议
 
-## 一、部署架构
+| 项目 | 最低配置 | 推荐配置 |
+| --- | --- | --- |
+| CPU | 2 核 | 4 核+ |
+| 内存 | 4 GB（核心栈） | 8 GB+（含可观测性栈） |
+| 磁盘 | 20 GB | 50 GB+ SSD |
+| 容器运行时 | Docker 24+ / Compose v2.20+ | 最新稳定版 |
 
-```text
-┌─────────────────────────────────────────────────────────────────┐
-│                        用户访问                                 │
-│          Web Browser  │  QQ  │（飞书规划中）                    │
-└─────────────────────────────┬───────────────────────────────────┘
-                              │
-┌─────────────────────────────▼───────────────────────────────────┐
-│                    Nginx (反向代理/负载均衡)                     │
-│             静态资源缓存 / SSL终止 / 路由分发                    │
-└──────────┬─────────────────────────────┬───────────────────────┘
-           │                             │
-┌──────────▼──────────┐     ┌────────────▼────────────────────┐
-│   前端 (Vite build) │     │ 后端 API (FastAPI, 可水平扩展)   │
-│   静态文件/CDN      │     │ 原生 AsyncOpenAI + ToolRegistry  │
-└─────────────────────┘     └───────┬────────────────┬────────┘
-                                    │                │ (Redis Pub/Sub)
-                                    │     ┌──────────▼──────────────┐
-                                    │     │ 独立 Worker (可选拆分)   │
-                                    │     │ WorldEngine + Actor分片  │
-                                    │     │ OutboxRelay + 维护循环   │
-                                    │     └──────────┬──────────────┘
-                    ┌───────────────┴────────────────┘
-                    │
-           ┌────────▼────────┐  ┌────────▼────────┐
-           │   PostgreSQL    │  │     Redis       │
-           │ (+pgvector/     │  │ (热缓存/PubSub/  │
-           │  Outbox 真相源) │  │  限流/原子熔断)  │
-           └─────────────────┘  └─────────────────┘
-```
+核心容器清单（所有端口默认仅绑定本机回环地址，公网发布请通过前置反向代理/TLS 网关转发）：
 
-> 工具已内联到后端进程（`src/tools/`）。工具启用状态存储在 Redis hash `tools:enabled`。
+| 服务 | 镜像 | 宿主映射端口 | 说明 |
+| --- | --- | --- | --- |
+| `postgres` | `pgvector/pgvector:pg18` | `5433`（回环） | 主数据库（PG 18 内建 `uuidv7()` + pgvector） |
+| `redis` | `redis:8-alpine` | `6379`（回环） | 热缓存、分布式锁、限流、熔断与事件总线（AOF + 密码认证 + `noeviction`） |
+| `backend` | `packages/backend/Dockerfile` | `8001`（回环） | FastAPI API 服务（容器内 8000；非 root 用户 `aitown`） |
+| `worker` | `packages/backend/Dockerfile` | 内网 `8001`（`/metrics`） | 独立仿真与维护进程（`--profile worker`） |
+| `frontend` | `packages/frontend/Dockerfile` | `80`（回环） | Vite 产物 + Nginx 反代（容器内非 root 监听 8080；`/metrics` 对外 404） |
+| `db-backup` / `redis-backup` | `pgvector:pg18` / `redis:8-alpine` | 无 | PG `-Fc` 与 Redis RDB 定时备份（`--profile backup`） |
+| `prometheus` / `alertmanager` / `loki` / `jaeger` / `otel-collector` / `alloy` / `grafana` / `langfuse-*` | 见 `docker-compose.yml` | 均绑回环 | 可观测性栈（`--profile observability`） |
 
-### 组件清单
+## 2. 快速启动
 
-| 组件              | 镜像/版本                              | 端口        | 说明                    |
-| ----------------- | -------------------------------------- | ----------- | ----------------------- |
-| Nginx             | `nginx:alpine`                         | 80/443      | 反向代理                |
-| 前端              | 自构 (Node 22)                         | 80 (容器内) | 静态文件                |
-| 后端              | 自构 (Python 3.13)                     | 8000        | FastAPI（含本地工具层） |
-| PostgreSQL        | `pgvector/pgvector:pg18`（官方镜像，PG18 内建 `uuidv7()`） | 5433 (宿主) | 主数据库 |
-| Redis             | `redis:8-alpine`                       | 6379        | 缓存/队列/工具开关      |
-| Jaeger            | `jaegertracing/all-in-one`             | 16686       | 链路追踪                |
-| Prometheus        | `prom/prometheus`                      | 9090        | 指标                    |
-| Grafana           | `grafana/grafana:12.x`                 | 3000        | 可视化                  |
-| Langfuse          | `langfuse/langfuse:3`                  | 3001        | LLM 追踪（可选外部服务，自部署于 compose 之外） |
-| **Loki**          | **`grafana/loki:3.x`**                 | **3100**    | **日志聚合**            |
-| **Grafana Alloy** | **`grafana/alloy`**                    | **12345**   | **统一可观测性收集器**  |
+### 2.1 零配置离线体验（30 秒预览）
 
-> 基础设施与可观测性端口在 docker-compose.yml 中一律绑定 `127.0.0.1` 回环。
-
----
-
-## 二、容器化部署
-
-### 2.1 PostgreSQL 镜像
-
-直接使用官方 `pgvector/pgvector:pg18` 镜像：向量检索由 pgvector 扩展提供，
-UUID v7 由 PG18 内建的 `uuidv7()` 函数生成——无需再维护补装 pg_uuidv7 的自定义镜像
-（历史方案 `docker/postgres/Dockerfile` 已删除）。
-
-### 2.2 后端 Dockerfile
-
-```dockerfile
-# packages/backend/Dockerfile
-FROM python:3.13-slim AS builder
-
-RUN pip install uv
-WORKDIR /app
-COPY pyproject.toml .
-RUN uv sync --frozen --no-dev
-
-FROM python:3.13-slim
-WORKDIR /app
-COPY --from=builder /app/.venv /app/.venv
-COPY . .
-ENV PATH="/app/.venv/bin:$PATH"
-EXPOSE 8000
-CMD ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers", "--forwarded-allow-ips", "*"]
-```
-
-### 2.3 前端 Dockerfile
-
-```dockerfile
-# packages/frontend/Dockerfile
-FROM node:22-alpine AS builder
-RUN npm install -g pnpm
-WORKDIR /app
-COPY package.json pnpm-lock.yaml ./
-RUN pnpm install --frozen-lockfile
-COPY . .
-RUN pnpm build
-
-FROM nginx:alpine
-COPY --from=builder /app/dist /usr/share/nginx/html
-COPY nginx.conf /etc/nginx/conf.d/default.conf
-```
-
-### 2.4 docker-compose.yml（节选）
-
-唯一编排文件为根目录 `docker-compose.yml`。关键点：官方 pgvector 镜像、
-凭据 `${VAR:?}` 插值强制必填、基础设施端口绑定回环、可观测性走 profile：
-
-```yaml
-# docker-compose.yml (节选)
-services:
-  postgres:
-    image: pgvector/pgvector:pg18
-    environment:
-      POSTGRES_DB: ai_town
-      POSTGRES_USER: ai_town
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD_required}
-    volumes:
-      - ./data/postgres:/var/lib/postgresql/data
-    ports:
-      - "127.0.0.1:5433:5432" # 基础设施端口一律绑定回环
-
-  redis:
-    image: redis:8-alpine
-    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD_required}"]
-    ports:
-      - "127.0.0.1:6379:6379"
-
-  backend:
-    build: ./packages/backend # CMD 内置 alembic upgrade head，启动即自动迁移
-    environment:
-      DATABASE_URL: postgresql+asyncpg://ai_town:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD_required}@postgres:5432/ai_town
-      REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD_required}@redis:6379/0
-    ports:
-      - "8000:8000"
-
-  frontend:
-    build: ./packages/frontend
-    depends_on: [backend]
-    ports:
-      - "80:8080"
-
-  prometheus:
-    image: prom/prometheus:v2.53.0
-    profiles: [observability]
-    ports:
-      - "127.0.0.1:9090:9090"
-
-  grafana:
-    image: grafana/grafana:12.0.0
-    profiles: [observability]
-    environment:
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD_required}
-    ports:
-      - "127.0.0.1:3000:3000"
-
-  db-backup:
-    image: pgvector/pgvector:pg18
-    profiles: [backup] # 定时 pg_dump 备份，详见附：运维增补
-```
-
-> 完整服务清单与分层启动见 [Docker 部署指南](docker-deployment.md)。
-
-> **实际配置文件**：可观测性组件的完整配置位于 `docker/observability/` 目录，包含 Prometheus 采集规则、Loki 存储配置、Alloy 采集管道、Grafana 数据源与 3 个预置 Dashboard（Overview / LLM / Character Tick）。统一使用根目录 `docker-compose.yml`（可观测性组件通过 `--profile observability` 启用）。详见 [可观测性设计](observability.md#十二部署实现docker-compose)。
-
----
-
-## 三、环境变量清单
+无需创建 `.env` 或提供 LLM API Key，自动导入示例角色并启用确定性 Mock 响应：
 
 ```bash
-# .env.example
+docker compose -f docker-compose.demo.yml up -d
+```
 
-# ===== 数据库 =====
-DATABASE_URL=postgresql+asyncpg://ai_town:password@localhost:5432/ai_town
-DB_POOL_SIZE=20
-DB_MAX_OVERFLOW=10
+访问 `http://localhost:80`（导演账号 `admin / admin123`，居民陪伴账号 `resident / resident123`，亦支持页面一键访客试玩）。该文件内置固定凭据，严禁用于公网部署。
 
-# 主键: UUID v7 (时间有序, 索引友好)
-# PG18 内建 uuidv7() 函数直接生成, 应用层用 uuid6 库兜底
+### 2.2 正式单机部署
 
-# pgvector
-EMBEDDING_DIM=4000          # 与 halfvec 列对齐（halfvec 上限 4000，启动自动同步）
-MODEL_EMBEDDING=text-embedding-3-small
-EMBEDDING_MODEL_URL=        # Embedding 专用 API URL（如本地 Qwen3-Embedding-8B / OpenRouter）
-EMBEDDING_MODEL_KEY=        # Embedding 专用 API Key
+```bash
+cp .env.example .env
+```
 
-# ===== Redis =====
-REDIS_URL=redis://localhost:6379/0
+编辑 `.env`，至少填写以下变量（`POSTGRES_PASSWORD` 与 `REDIS_PASSWORD` 由 Compose `${VAR:?}` 强制校验，缺失即拒绝启动；`REDIS_PASSWORD` 请使用 hex 等不含 `@:/#?` 的字符）：
 
-# ===== LLM 配置 =====
-OPENAI_API_KEY=xxx
+```bash
+POSTGRES_PASSWORD=<openssl rand -hex 24>
+REDIS_PASSWORD=<openssl rand -hex 24>
+JWT_SECRET=<openssl rand -hex 32>
+OPENAI_API_KEY=<你的 API Key，本地 Ollama 可填 ollama>
 OPENAI_BASE_URL=https://api.openai.com/v1
 MODEL_CHAT=gpt-4o-mini
-MODEL_IMAGE=agnes-image-2.1-flash   # 图像生成
-MODEL_VIDEO=agnes-video-v2.0        # 视频生成
-LLM_FALLBACK_SOURCES=[]             # 多源 fallback（chat/embed 共用）
-LLM_TIMEOUT=30
-LLM_MAX_RETRIES=2
-
-# ===== 本地工具 =====
-# 工具已内联到后端进程，无需独立服务地址。
-# 工具命名空间开关持久化到 Redis hash `tools:enabled`，未配置时默认全部启用。
-
-# ===== 可观测性 =====
-# 本地裸机运行填 http://localhost:4318；Docker Compose 内 backend 需填 http://jaeger:4318（服务名直连）
-OTEL_ENDPOINT=http://localhost:4318
-OTEL_SERVICE_NAME=ai-town-backend
-LANGFUSE_PUBLIC_KEY=xxx
-LANGFUSE_SECRET_KEY=xxx
-LANGFUSE_HOST=http://localhost:3001
-
-# ===== 消息平台（OneBot v11/v12）=====
-ONEBOT_DEFAULT_CHARACTER_ID=
-ONEBOT_SELF_ID=
-ONEBOT_GROUP_AT_ONLY=false
-ONEBOT_GROUP_CHARACTER_MAP={}
-ONEBOT_ACCESS_TOKEN=
-
-# ===== 鉴权 =====
-JWT_SECRET=xxx
-API_KEY=xxx
-
-# ===== 世界引擎 =====
-WORLD_TICK_SECONDS=30
-WORLD_TICK_MINUTES=10
-CHARACTER_MAX_CONCURRENT=10
+MODEL_EMBEDDING=text-embedding-3-small
 ```
 
-详细配置项说明见 [配置参考](config-reference.md)。
-
----
-
-## 四、数据库初始化
-
-### 4.1 启用扩展
-
-```sql
-CREATE EXTENSION IF NOT EXISTS "vector";    -- pgvector 向量检索
--- 注意: PG 18 内建 uuidv7() 生成时间有序 UUID v7，无需第三方扩展
-```
-
-> 不再使用 `uuid-ossp`（UUID v4 随机性导致 B-tree 索引碎片化）。详见 [架构设计 - 主键选型](architecture.md#51-主键选型uuid-v7时间有序-uuid)。
-
-### 4.2 执行迁移
+启动核心栈（中国大陆网络构建可在 `.env` 设置 `USE_CN_MIRROR=true`）：
 
 ```bash
-cd packages/backend
-alembic upgrade head
+docker compose up -d
 ```
 
-### 4.3 预创建分区
+后端容器入口脚本 `docker-entrypoint.sh` 默认通过 PostgreSQL advisory lock（`scripts/migrate_with_lock.py`）协调执行 `alembic upgrade head`，并发启动多副本时不会产生 DDL 竞态。
+
+### 2.3 API 与 Worker 拆分部署
+
+适合多副本水平扩展 API 网关、将世界仿真与维护循环集中至分片 Worker 的场景：
+
+1. 在 `.env` 中设置 `RUN_BACKGROUND_WORKERS=false`（禁用 API 副本内的后台循环）；
+2. 多 API 副本部署时，附加副本可设 `RUN_MIGRATIONS=0`；
+3. 启动核心栈与独立 Worker：
 
 ```bash
-# 通过管理 API 预创建未来 12 个月分区
-curl -X POST http://localhost:8000/api/v1/admin/partitions/precreate \
-  -H "X-API-Key: $API_KEY"
+docker compose --profile worker up -d
 ```
 
-详见 [数据模型设计](data-model.md#分区表维护)。
+多 Worker 分片扩展时，为每个分片设置 `SIMULATION_SHARD_INDEX`（`0..N-1`）与 `SIMULATION_SHARD_TOTAL=N`。集群级单例任务（`WorldEngine`、日记、每日计划、保留清理、对账）仅在 0 号主分片运行。
 
----
+### 2.4 按需启用备份与可观测性
 
-## 五、生产环境高可用
+```bash
+# 定时备份 PostgreSQL 与 Redis 到 ./data/backups
+docker compose --profile backup up -d
 
-### 5.1 PostgreSQL 高可用
-
-| 方案      | 说明                  |
-| --------- | --------------------- |
-| 流复制    | 1 主 + 2 从，同步复制 |
-| Patroni   | 自动故障转移          |
-| PgBouncer | 连接池中间件          |
-| 异地备份  | 每日全量 + WAL 归档   |
-
-### 5.2 Redis 高可用
-
-| 方案           | 说明                   |
-| -------------- | ---------------------- |
-| Redis Sentinel | 主从 + 哨兵自动切换    |
-| Redis Cluster  | 数据分片（数据量大时） |
-
-### 5.3 后端水平扩展
-
-后端无状态（状态在 PG/Redis），可水平扩容：
-
-```text
-                    ┌─────────────┐
-                    │   Nginx     │
-                    │  (LB/RR)    │
-                    └──┬───┬───┬──┘
-                       │   │   │
-                ┌──────▼┐ ┌▼───┐┌▼──────┐
-                │ BE-1  │ │BE-2││ BE-3  │
-                └───────┘ └────┘└───────┘
+# 完整可观测性栈（需先在 .env 配置 GRAFANA_ADMIN_PASSWORD、ALERT_WEBHOOK_TOKEN、LANGFUSE_* 密钥，
+# 并将 OTEL_ENDPOINT 设为 http://otel-collector:4318）
+docker compose --profile observability up -d
 ```
 
-**注意**：World Tick 与 Character Tick 循环需**单实例运行**（避免重复推进）。方案详见 [架构设计 - World Tick 单实例运行](architecture.md#54-world-tick-单实例运行)：
+## 3. 生产安全基线
 
-- **方案 A（推荐）**：Redis 分布式锁选主，仅持锁实例运行 Tick，锁过期自动故障转移；
-- **方案 B**：服务拆分，`engine` 单实例运行 Tick 循环，`api` 多实例处理请求。
+公网暴露前必须核对以下各项（另见 [SECURITY.md](../SECURITY.md)）：
 
-### 5.4 本地工具扩展
+1. 设置 `ENVIRONMENT=production`，激活启动期安全 fail-fast 检查（拒绝默认弱密码、默认 `JWT_SECRET`/`API_KEY`、空或含 `*` 的 `CORS_ORIGINS` 及缺失的 `ONEBOT_ACCESS_TOKEN`）。
+2. 配置明确的 `CORS_ORIGINS`（例如 `https://town.example.com`），并在上游反代终结 TLS。
+3. 保持 Uvicorn `--proxy-headers` 仅信任内网反代网段（默认 `FORWARDED_ALLOW_IPS` 覆盖本机回环与 RFC1918 私网），防止公网直连伪造 `X-Forwarded-For` 绕过限流。
+4. 保持 `/metrics` 不对外网开放（`packages/frontend/nginx.conf` 已默认对 `/metrics` 返回 404）。
 
-工具为进程内 async 函数调用，无独立服务进程，因此：
+## 4. 备份与灾难恢复
 
-- **无单点故障**：随 backend 实例存活，backend 多实例时每个实例都内置完整工具集；
-- **无网络开销**：直接函数调用，延迟在微秒级；
-- **开关状态共享**：所有 backend 实例读取同一 Redis hash `tools:enabled`，开关变更对所有实例生效。
+`--profile backup` 启动的两个定时任务默认每 6 小时备份一次、保留 14 天，写临时 `.part` 后原子改名，失败自动清理半成品：
 
----
+- **PostgreSQL 恢复**：
+  ```bash
+  pg_restore --jobs=4 --clean --if-exists --dbname="postgresql://ai_town:<PASSWORD>@localhost:5433/ai_town" ./data/backups/ai_town_<timestamp>.dump
+  ```
+- **Redis 恢复与冷启动自愈**：
+  - 可用 `.rdb` 覆盖 `./data/redis/dump.rdb` 后重启 Redis；
+  - 即使 Redis 数据完全丢失，由于 PostgreSQL 18 是单一事实真相源，直接启动后端也会经 `rehydrate_states()` 自动从 PG 回灌全部角色热态、最新世界快照与场景占用索引。
+- **恢复演练脚本**：`packages/backend/scripts/cold_start_drill.py` 与 `packages/backend/scripts/restore_drill.sh`。
 
-## 六、容量规划
+> `./data/backups` 位于宿主机本地盘，生产环境请定期将该目录同步至对象存储或异机存储。
 
-### 6.1 数据库
+## 5. 常见运维操作
 
-| 表                | 月增量（50 角色） | 年增量   | 存储估算            |
-| ----------------- | ----------------- | -------- | ------------------- |
-| `action_records`  | ~150 万           | ~1800 万 | ~50 GB/年           |
-| `memory_episodes` | ~150 万           | ~1800 万 | ~80 GB/年（含向量） |
-| `messages`        | 视用户量          | —        | ~10 GB/年           |
-| `reflections`     | ~2500             | ~3 万    | < 100 MB            |
-| 其他              | 稳定              | —        | < 1 GB              |
-
-**建议**：PG 实例内存 ≥ 16GB，`shared_buffers` ≥ 4GB，HNSW 索引内存预留 2GB。
-
-### 6.2 Redis
-
-主要存储实时状态与缓存，50 角色约 50MB，连接池上限 1000。
-
-### 6.3 LLM 成本
-
-| 模型        | 单价（参考）             | 单次决策成本 |
-| ----------- | ------------------------ | ------------ |
-| gpt-4o      | $2.5/1M in, $10/1M out   | ~$0.01       |
-| gpt-4o-mini | $0.15/1M in, $0.6/1M out | ~$0.001      |
-
-50 角色 × 30s/Tick × 24h = 14.4 万次决策/天。日预算约 $200（强模型）或 $20（mini）。
-
----
-
-## 七、备份与恢复
-
-### 7.1 备份策略（实际实现）
-
-| 对象 | 方式 | 频率 | 服务 |
-| ---- | ---- | ---- | ---- |
-| PostgreSQL | `pg_dump --format=custom`（自带压缩，支持 `pg_restore --jobs` 并行恢复） | 每 `BACKUP_INTERVAL_HOURS`（默认 6h） | db-backup（profile: backup） |
-| Redis | `redis-cli --rdb` 一致性 RDB 快照 + 常驻 AOF | 同上；AOF 实时落盘 ./data/redis | redis-backup（profile: backup） |
-
-- 备份统一写入 `./data/backups`（`.part` 原子改名），按 `BACKUP_RETENTION_DAYS`（默认 14 天）自动清理；
-- **无 WAL 归档/PITR**：崩溃时最多丢失一个备份间隔内的 PG 数据（RPO ≤ 6h）；
-- **同主机风险**：备份与数据同宿主机存放——务必把 `./data/backups` 挂载/同步到异机或对象存储，
-  否则磁盘故障会同时摧毁数据与备份。
-
-### 7.2 恢复与演练
-
-- 恢复命令：`pg_restore --jobs=4 --dbname=<目标库> ai_town_<ts>.dump`；
-  Redis：停止实例 → 用 `.rdb` 覆盖 `./data/redis/dump.rdb` → 启动；
-- 自动演练脚本：`sh packages/backend/scripts/restore_drill.sh [dump] [rdb]`
-  在一次性容器中真实恢复并校验核心表行数 / RDB 可加载数据集；
-- 目标：RTO ≤ 1 小时；RPO ≤ `BACKUP_INTERVAL_HOURS`（默认 6h）。
-
----
-
-## 八、监控告警
-
-### 8.1 告警规则
-
-| 告警           | 条件                                 | 严重度   |
-| -------------- | ------------------------------------ | -------- |
-| PG 不可用      | `pg_up == 0` 持续 1min               | Critical |
-| Redis 不可用   | `redis_up == 0` 持续 1min            | Critical |
-| 后端错误率     | `http_5xx_rate > 1%` 持续 5min       | High     |
-| LLM 调用失败率 | `llm_error_rate > 5%` 持续 5min      | High     |
-| Tick 延迟      | `character_tick_p95 > 5s` 持续 10min | Medium   |
-| DB 连接池      | `pool_usage > 80%` 持续 5min         | Medium   |
-| 磁盘使用       | `disk_usage > 80%`                   | High     |
-| 模块不健康     | `module_unhealthy > 0` 持续 5min     | Medium   |
-
-### 8.2 告警通道
-
-- 飞书机器人（默认）
-- 邮件（严重告警）
-- PagerDuty（升级）
-
----
-
-## 九、相关文档
-
-| 主题            | 文档                                         |
-| --------------- | -------------------------------------------- |
-| Docker 部署指南 | [docker-deployment.md](docker-deployment.md) |
-| 配置参考        | [config-reference.md](config-reference.md)   |
-| 可观测性        | [observability.md](observability.md)         |
-| 数据模型        | [data-model.md](data-model.md)               |
-| 开发指南        | [development-guide.md](development-guide.md) |
-
----
-
-## 附：2026-08-24 运维增补
-
-- **数据库定时备份**：`docker compose --profile backup up -d` 启用 db-backup 服务
-  （pg_dump|gzip 每 BACKUP_INTERVAL_HOURS 写入 ./data/backups，保留 BACKUP_RETENTION_DAYS 天）；
-- **容器日志轮转**：compose 全服务 json-file 10MB x 3（锚点 x-default-logging）；
-- **冷启动恢复演练**：`cd packages/backend && uv run python scripts/cold_start_drill.py`
-  （清空 Redis 世界/角色键 -> rehydrate_states() -> 校验回灌；--world-only 仅世界层）。
+- **检查服务健康**：`curl -s http://localhost:8001/health | python -m json.tool`
+- **手工释放残留世界锁**（通常由 30s TTL 自动恢复，仅紧急排查用）：`docker compose exec backend python -m scripts.clear_redis_lock`
+- **更换 Embedding 模型维度**：修改 `.env` 中的 `EMBEDDING_DIM` 后重启后端；承载 Worker 的主实例会在 advisory lock 保护下自动执行 `sync_embedding_dim()` 重建列与 HNSW 索引并重排待向量化记忆。
+- **个人自托管降本**：配置轻量 `MODEL_UTILITY`、设置 `IDLE_AUTOPAUSE_MINUTES=30` 开启空闲 Eco 自动降频，或切换 `WORLD_CLOCK_MODE=realtime` 同步现实作息。

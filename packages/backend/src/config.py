@@ -48,7 +48,7 @@ class Settings(BaseSettings):
     llm_price_image_usd: float = 0.04
     llm_price_video_usd: float = 0.25
 
-    # 与迁移 0005 的物理列 halfvec(2048) 对齐；改此值必须同步新迁移重建列与 HNSW 索引
+    # 向量维度，与数据库 halfvec(2048) 物理列对齐（改值需同步迁移重建列与 HNSW 索引）
     embedding_dim: int = 2048
 
     # Embedding 实时维度探针：启动时对 MODEL_EMBEDDING 做一次真实调用，

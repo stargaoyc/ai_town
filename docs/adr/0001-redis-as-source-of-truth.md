@@ -1,10 +1,10 @@
 # 0001 - Redis 作为实时状态真相源，PG 作为镜像
 
-- 状态：Superseded by [RFC-0001](../rfc/0001-event-driven-actor-architecture.md)
-- 日期：2026-08-23（2026-12-14 修订）
-- 关联：RFC-0001
+- 状态：Superseded by [ADR-0004](0004-postgresql-as-source-of-truth.md)
+- 日期：2026-08-23（2026-12-28 修订）
+- 关联：RFC-0001、ADR-0004
 
-> 演进说明：自 RFC-0001 起，PostgreSQL 回归角色与世界状态单一事实真相源，Redis 收敛为低延迟缓存、配额、限流与事件总线。以下保留原决策记录供历史追溯。
+> 演进说明：自 RFC-0001 与 ADR-0004 起，PostgreSQL 18 已成为角色与世界状态的单一事实真相源，Redis 收敛为低延迟热缓存、分布式锁、原子限流/熔断与事件总线。下文保留原决策记录供历史追溯。
 
 ## 背景（Context）
 

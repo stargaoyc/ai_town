@@ -297,7 +297,7 @@
 | 开关控制方式 | 前端 Dashboard toggle / `PUT /api/v1/tools/servers/{namespace}/enabled`                    |
 | 健康检查     | 本地工具为进程内调用，`/api/v1/tools/servers/health` 始终返回 `online`                      |
 
-详见 [模块与本地工具系统设计](module-system.md#二本地工具调用层toolregistry)。
+详见 [总体架构设计](architecture.md) 与 `packages/backend/src/tools/registry.py`。
 
 ---
 
@@ -393,8 +393,7 @@ scenes:
 
 | 主题                 | 文档                                                                      |
 | -------------------- | ------------------------------------------------------------------------- |
-| 部署环境变量         | [deployment.md](deployment.md#三环境变量清单)                             |
-| Docker 部署          | [docker-deployment.md](docker-deployment.md)                              |
-| 模块系统             | [module-system.md](module-system.md)                                      |
+| 部署与运维           | [deployment.md](deployment.md)                                            |
+| 总体架构与本地工具   | [architecture.md](architecture.md)                                        |
 | 世界引擎参数         | [world-engine.md](world-engine.md#六配置参数)                             |
 | 记忆系统（LLM 评分） | [memory-system.md](memory-system.md#九llm-记忆重要程度评分)               |

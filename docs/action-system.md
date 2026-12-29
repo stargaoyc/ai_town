@@ -345,9 +345,7 @@ registry.register(
     模块禁用 → 模块管理器注销工具 → ActionRegistry 注销对应 Action
 ```
 
-> **状态 deltas 回写**：状态变更类工具（如 `shop.buy_item` / `social.give_gift`）执行后返回 `money_delta` / `inventory_delta` / `mood_delta` / `relation_strength_delta`，由 `CharacterTickEngine._apply_tool_deltas()` 统一写回 Redis（金钱/库存/情绪）与 PG（关系强度），保证工具调用结果真正影响角色状态。详见 [模块与本地工具系统设计 §2.5](module-system.md#25-工具状态-deltas-应用)。
-
-详见 [模块与本地工具系统设计](module-system.md)。
+> **状态 deltas 回写**：状态变更类工具（如 `shop.buy_item` / `social.give_gift`）返回 `money_delta` / `inventory_delta` / `mood_delta` / `relation_strength_delta`，由 `ReactMixin._apply_tool_deltas()` 暂存于当前 Tick 内存上下文，随主事务统一落库 PostgreSQL（`character_states` 与 `relations`）并经 fencing CAS 刷新 Redis 热缓存；若主事务回滚或失锁，自动归还预扣的限量活动与常规市场商品库存。详见 [总体架构设计](architecture.md) 与 `src/tools/registry.py`。
 
 ---
 
@@ -519,7 +517,7 @@ async def decide(state, candidates, memories) -> Decision:
 | 小镇与场景          | [town-design.md](town-design.md)           |
 | 世界引擎与角色 Tick | [world-engine.md](world-engine.md)         |
 | 记忆系统            | [memory-system.md](memory-system.md)       |
-| 模块与本地工具      | [module-system.md](module-system.md)       |
+| 总体架构与本地工具  | [architecture.md](architecture.md)         |
 | 数据模型            | [data-model.md](data-model.md)             |
 
 ---

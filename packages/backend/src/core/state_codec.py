@@ -1,4 +1,4 @@
-"""Redis 角色状态编解码器（单一真相源）
+"""Redis 角色热缓存状态编解码器（统一序列化规则）。
 
 `char:{id}:state` 哈希的值编码规则（统一）：
 - 标量字段（location/mood/stamina/satiety/money/phone_battery/social_energy）直接 str()

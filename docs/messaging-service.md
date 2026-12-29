@@ -1638,7 +1638,7 @@ def _get_at_only() -> bool:
 | 角色设计 | [character-design.md](character-design.md) |
 | 记忆系统 | [memory-system.md](memory-system.md) |
 | 行动系统 | [action-system.md](action-system.md) |
-| 模块与工具 | [module-system.md](module-system.md) |
+| 总体架构与本地工具 | [architecture.md](architecture.md) |
 | 可观测性 | [observability.md](observability.md) |
 | 配置参考 | [config-reference.md](config-reference.md) |
 | 数据模型 | [data-model.md](data-model.md) |
