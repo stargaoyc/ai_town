@@ -1,4 +1,4 @@
-"""Idempotent pgvector column dimension synchronization on startup."""
+"""启动期幂等同步 pgvector `halfvec` 物理列维度与 HNSW 索引。"""
 
 from __future__ import annotations
 
@@ -24,11 +24,10 @@ _DDL_ADVISORY_LOCK_ID = 718_293_104
 
 
 async def sync_embedding_dim(session_factory: Any) -> list[str]:
-    """Align all halfvec columns to settings.embedding_dim.
+    """将全部向量表的 `halfvec` 列与 `settings.embedding_dim` 对齐。
 
-    When a column dimension changes, old vectors are cleared and the HNSW index
-    is rebuilt. For memory_episodes, materialized is reset to FALSE so the
-    embedding worker automatically re-embeds historical episodes.
+    维度变更时在事务级 advisory lock 保护下清空旧向量并重建 HNSW 索引；
+    对 `memory_episodes` 同步重置 `materialized = FALSE`，交由 `EmbeddingWorker` 自动重算。
     """
     target = settings.embedding_dim
     changes: list[str] = []

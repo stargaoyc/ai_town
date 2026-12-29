@@ -51,8 +51,8 @@ function CharacterDetailPage() {
   const viewMode = useEffectiveViewMode();
   const isDirectorView = viewMode === "director";
   const { data: character, isLoading, error } = useCharacter(characterId);
-  // 档案页仅做只读「最近对话预览」，不再建立第二条 /ws/chat 连接（消除双页互踢与能力分裂）
-  const { data: messagesData } = useMessages(characterId, 5);
+  // 档案页仅做只读「最近对话预览」，拉取 15 条以便过滤无痕轮次后仍保留足够常规预览
+  const { data: messagesData } = useMessages(characterId, 15);
   const { data: nearbyData } = useNearbyCharacters(characterId);
 
   // 过滤无痕对话轮次，确保私密倾诉不意外暴露在角色档案总览预览卡中

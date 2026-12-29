@@ -1,4 +1,4 @@
-"""Startup security and schema consistency checks."""
+"""启动期安全基线与向量维度一致性校验。"""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def _is_production() -> bool:
 
 
 def check_onebot_access_token() -> None:
-    """Fail fast in production when OneBot reverse WebSocket lacks an access token."""
+    """生产环境下强制要求配置 OneBot 反向 WS 访问令牌，缺失即拒绝启动。"""
     global _ONEBOT_TOKEN_WARNED
 
     if settings.onebot_access_token:
@@ -49,7 +49,7 @@ def check_onebot_access_token() -> None:
 
 
 def check_default_secrets() -> None:
-    """Reject placeholder credentials in production; warn in development."""
+    """生产环境下拦截默认占位凭据，开发环境输出告警。"""
     for field, default, label in _INSECURE_DEFAULTS:
         value = getattr(settings, field, None)
         if value != default:
@@ -65,7 +65,7 @@ def check_default_secrets() -> None:
 
 
 def check_cors_origins() -> None:
-    """Require explicit non-wildcard CORS origins in production."""
+    """生产环境下要求显式配置非通配符 CORS 来源。"""
     origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
     if not origins:
         if _is_production():
@@ -81,7 +81,7 @@ def check_cors_origins() -> None:
 
 
 async def check_embedding_dim(session_factory: Callable[[], AbstractAsyncContextManager[Any]]) -> None:
-    """Verify all physical pgvector halfvec columns match settings.embedding_dim."""
+    """校验三张向量表的物理 `halfvec` 列维度与 `settings.embedding_dim` 一致。"""
     from sqlalchemy import text
 
     mismatches: list[str] = []
@@ -107,7 +107,7 @@ async def check_embedding_dim(session_factory: Callable[[], AbstractAsyncContext
 
 
 async def probe_embedding_dimension(llm_client: Any) -> None:
-    """Probe the configured embedding model to confirm output dimension matches EMBEDDING_DIM."""
+    """启动期探测 Embedding 模型实际输出维度，与 `EMBEDDING_DIM` 不一致时 fail-fast。"""
     from src.observability.metrics import EMBEDDING_PROBE_TOTAL
 
     if not settings.embedding_probe_enabled:

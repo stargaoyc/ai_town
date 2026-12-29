@@ -101,8 +101,8 @@ async def should_suppress_share(
         try:
             raw = await redis.get(f"{_IGNORED_KEY_PREFIX}{user_id}:{character_id}")
             if raw is not None:
-                text = raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)
-                if int(text) >= max_ignored:
+                text = (raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)).strip().strip('"')
+                if text and int(text) >= max_ignored:
                     return True, "adaptive_backoff"
         except Exception as exc:
             logger.debug("share_ignored_check_failed", user_id=user_id, error=str(exc))

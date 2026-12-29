@@ -357,7 +357,7 @@ async def create_notification(
     if total > _MAX_NOTIFICATIONS_PER_USER:
         stale = await redis.zrange(index_key, 0, total - _MAX_NOTIFICATIONS_PER_USER - 1)
         if stale:
-            stale_ids = [s.decode("utf-8") if isinstance(s, bytes) else str(s) for s in stale]
+            stale_ids = [s.decode("utf-8") if isinstance(s, bytes | bytearray) else str(s) for s in stale]
             trim_pipe = redis.pipeline(transaction=False)
             trim_pipe.zrem(index_key, *stale_ids)
             trim_pipe.hdel(items_key, *stale_ids)
@@ -430,13 +430,15 @@ async def fetch_notifications(
     notifications: list[dict[str, Any]] = []
 
     if ids:
-        id_strs = [i.decode("utf-8") if isinstance(i, bytes) else str(i) for i in ids]
+        id_strs = [i.decode("utf-8") if isinstance(i, bytes | bytearray) else str(i) for i in ids]
         raw_values = await redis.hmget(items_key, id_strs)
         for raw in raw_values:
             if not raw:
                 continue
             try:
                 notif = json.loads(raw)
+                if not isinstance(notif, dict):
+                    continue
                 if unread_only and notif.get("read"):
                     continue
                 notifications.append(notif)
@@ -451,6 +453,8 @@ async def fetch_notifications(
     for raw in legacy_raw:
         try:
             notif = json.loads(raw)
+            if not isinstance(notif, dict):
+                continue
             if unread_only and notif.get("read"):
                 continue
             notifications.append(notif)

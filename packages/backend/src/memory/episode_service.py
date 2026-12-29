@@ -1,14 +1,7 @@
-"""记忆片段服务 - 负责记忆的生成与沉淀
+"""记忆片段写入服务：负责情景记忆的准入校验、近窗去重、重要度评分与异步入库。
 
-流程：
-1. Character Tick 执行 Action 后，生成记忆片段
-2. 调用 LLM embed() 生成向量
-3. 写入 MemoryEpisode（含 embedding + importance）
-
-重要性评分支持两种模式：
-- 规则评分（默认）：基于 action 类型 + 情绪关键词
-- LLM 评分（可选）：环境变量 MEMORY_LLM_SCORING_ENABLED=true 启用，
-  LLM 在生成记忆的同时进行打分，更精准但增加 LLM 调用成本。
+写入路径先以 `embedding=None, materialized=False` 落入 `memory_episodes`，
+向量化与语义去重由后台 `EmbeddingWorker` 异步批量完成，不阻塞角色 Tick。
 """
 
 import re

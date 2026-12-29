@@ -141,10 +141,10 @@ class DomainEventSubscriber:
         processed = 0
         ack_ids: list[str] = []
         for msg_id, fields in messages:
-            msg_id_str = msg_id.decode("utf-8") if isinstance(msg_id, bytes) else str(msg_id)
+            msg_id_str = msg_id.decode("utf-8") if isinstance(msg_id, bytes | bytearray) else str(msg_id)
             decoded_fields = {
-                (k.decode("utf-8") if isinstance(k, bytes) else str(k)): (
-                    v.decode("utf-8") if isinstance(v, bytes) else str(v)
+                (k.decode("utf-8") if isinstance(k, bytes | bytearray) else str(k)): (
+                    v.decode("utf-8") if isinstance(v, bytes | bytearray) else str(v)
                 )
                 for k, v in (fields or {}).items()
             }
@@ -284,9 +284,9 @@ class DomainEventSubscriber:
                         continue
                     channel = msg.get("channel")
                     raw_data = msg.get("data")
-                    if isinstance(channel, bytes):
+                    if isinstance(channel, bytes | bytearray):
                         channel = channel.decode("utf-8")
-                    if isinstance(raw_data, bytes):
+                    if isinstance(raw_data, bytes | bytearray):
                         raw_data = raw_data.decode("utf-8")
                     if isinstance(channel, str) and isinstance(raw_data, str):
                         await self.handle_message(channel, raw_data)
@@ -439,15 +439,17 @@ class DomainEventSubscriber:
             from src.core.world.evolutions.time_evolution import current_clock_pace
 
             new_time = payload.get("new_time")
-            clock_mult, clock_mode = current_clock_pace()
-            await self.redis.delete(TIME_KEY)
-            await self.redis.hdel("world:state", "world_time", "day_phase", "season")
-            await clear_wakeup_schedule(self.redis)
+            parsed = None
             if isinstance(new_time, str) and new_time:
                 parsed = parse_world_time(new_time)
                 if parsed is None:
                     logger.warning("remote_admin_reset_time_invalid", new_time=new_time)
                     return False
+            clock_mult, clock_mode = current_clock_pace()
+            await self.redis.delete(TIME_KEY)
+            await self.redis.hdel("world:state", "world_time", "day_phase", "season")
+            await clear_wakeup_schedule(self.redis)
+            if parsed is not None:
                 preserved_tick_id = str(world_engine.tick_id)
                 new_day_phase = compute_day_phase(parsed.hour)
                 new_season = compute_season(parsed.month)

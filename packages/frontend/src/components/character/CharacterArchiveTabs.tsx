@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { BookOpen, Brain, ClipboardList, HeartHandshake, Sparkles, TrendingUp } from "lucide-react";
-import { EmptyState, GlassCard, ProgressBar } from "@/components/ui";
+import { EmptyState, ErrorDisplay, GlassCard, LoadingSpinner, ProgressBar } from "@/components/ui";
 import {
   describeMood,
   describeRelationCloseness,
@@ -93,7 +93,11 @@ export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
 
       {tab === "memories" && (
         <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
-          {(memories.data?.data?.length ?? 0) === 0 && <EmptyState icon="💭" title="暂无记忆" />}
+          {memories.isLoading && !memories.data && <LoadingSpinner text="正在加载记忆..." />}
+          {memories.error && !memories.data && <ErrorDisplay error={memories.error} />}
+          {!memories.isLoading && !memories.error && (memories.data?.data?.length ?? 0) === 0 && (
+            <EmptyState icon="💭" title="暂无记忆" />
+          )}
           {memories.data?.data?.map((mem) => (
             <div
               key={mem.id}
@@ -111,7 +115,11 @@ export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
 
       {tab === "plans" && (
         <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
-          {(plans.data?.data?.length ?? 0) === 0 && <EmptyState icon="📋" title="暂无进行中计划" />}
+          {plans.isLoading && !plans.data && <LoadingSpinner text="正在加载计划..." />}
+          {plans.error && !plans.data && <ErrorDisplay error={plans.error} />}
+          {!plans.isLoading && !plans.error && (plans.data?.data?.length ?? 0) === 0 && (
+            <EmptyState icon="📋" title="暂无进行中计划" />
+          )}
           {plans.data?.data?.map((p) => (
             <div
               key={p.id}
@@ -132,9 +140,13 @@ export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
 
       {tab === "reflections" && (
         <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
-          {(reflections.data?.data?.length ?? 0) === 0 && (
-            <EmptyState icon="✨" title="暂无反思记录" />
-          )}
+          {reflections.isLoading && !reflections.data && <LoadingSpinner text="正在加载反思..." />}
+          {reflections.error && !reflections.data && <ErrorDisplay error={reflections.error} />}
+          {!reflections.isLoading &&
+            !reflections.error &&
+            (reflections.data?.data?.length ?? 0) === 0 && (
+              <EmptyState icon="✨" title="暂无反思记录" />
+            )}
           {reflections.data?.data?.map((r) => (
             <div key={r.id} className="p-3 rounded-xl bg-white/40 border border-white/30">
               <div className="text-xs text-twilight-400 mb-1">{formatDateTime(r.created_at)}</div>
@@ -146,7 +158,11 @@ export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
 
       {tab === "diaries" && (
         <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
-          {(diaries.data?.data?.length ?? 0) === 0 && <EmptyState icon="📖" title="暂无日记" />}
+          {diaries.isLoading && !diaries.data && <LoadingSpinner text="正在加载日记..." />}
+          {diaries.error && !diaries.data && <ErrorDisplay error={diaries.error} />}
+          {!diaries.isLoading && !diaries.error && (diaries.data?.data?.length ?? 0) === 0 && (
+            <EmptyState icon="📖" title="暂无日记" />
+          )}
           {diaries.data?.data?.map((d) => (
             <div key={d.id} className="p-3 rounded-xl bg-white/40 border border-white/30 space-y-1">
               <div className="flex items-center justify-between gap-2">
@@ -168,9 +184,23 @@ export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
 
       {tab === "relations" && (
         <div className="grid sm:grid-cols-2 gap-2.5 max-h-96 overflow-y-auto pr-1">
-          {(relations.data?.data?.length ?? 0) === 0 && (
-            <EmptyState icon="🔗" title="暂无社交关系" />
+          {relations.isLoading && !relations.data && (
+            <div className="sm:col-span-2">
+              <LoadingSpinner text="正在加载社交关系..." />
+            </div>
           )}
+          {relations.error && !relations.data && (
+            <div className="sm:col-span-2">
+              <ErrorDisplay error={relations.error} />
+            </div>
+          )}
+          {!relations.isLoading &&
+            !relations.error &&
+            (relations.data?.data?.length ?? 0) === 0 && (
+              <div className="sm:col-span-2">
+                <EmptyState icon="🔗" title="暂无社交关系" />
+              </div>
+            )}
           {relations.data?.data?.map((rel) => (
             <div
               key={rel.target_id}
@@ -195,7 +225,11 @@ export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
 
       {tab === "history" && (
         <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
-          {(history.data?.data?.length ?? 0) === 0 && <EmptyState icon="📈" title="暂无状态历史" />}
+          {history.isLoading && !history.data && <LoadingSpinner text="正在加载状态历史..." />}
+          {history.error && !history.data && <ErrorDisplay error={history.error} />}
+          {!history.isLoading && !history.error && (history.data?.data?.length ?? 0) === 0 && (
+            <EmptyState icon="📈" title="暂无状态历史" />
+          )}
           {[...(history.data?.data ?? [])].reverse().map((h, idx) => (
             <div
               key={`${h.updated_at ?? idx}-${idx}`}

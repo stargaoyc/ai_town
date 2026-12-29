@@ -135,19 +135,16 @@ def collect_changed_events(
             )
         )
 
-    # 天气事件（天气变化时写入；若本 Tick WeatherEvolution 失败，weather 仍是 Redis 原始 dict，须安全解包防写脏串）
-    if isinstance(weather, dict):
-        raw_w = str(weather.get("weather", "")).strip()
-        if len(raw_w) >= 2 and raw_w.startswith('"') and raw_w.endswith('"'):
-            try:
-                decoded_w = json.loads(raw_w)
-                weather_str = decoded_w if isinstance(decoded_w, str) else raw_w
-            except (json.JSONDecodeError, TypeError):
-                weather_str = raw_w
-        else:
+    # 天气事件（天气变化时写入；兼容 WeatherEvolution 失败时的原始 dict 与 JSON 引号包裹字符串）
+    raw_w = str(weather.get("weather", "")).strip() if isinstance(weather, dict) else str(weather).strip()
+    if len(raw_w) >= 2 and raw_w.startswith('"') and raw_w.endswith('"'):
+        try:
+            decoded_w = json.loads(raw_w)
+            weather_str = decoded_w.strip() if isinstance(decoded_w, str) else raw_w
+        except (json.JSONDecodeError, TypeError):
             weather_str = raw_w
     else:
-        weather_str = str(weather).strip()
+        weather_str = raw_w
     if weather_str and weather_str != str(last.get("weather", "")):
         events.append(
             WorldEvent(

@@ -1,16 +1,9 @@
-"""创意生成工具 - 图片/视频生成（生成→QQ 链路的源头）
+"""创意媒体生成工具（图片 / 短视频）。
 
-角色通过 ReAct 调用 draw_image / generate_video，内部走 LLMClient
-（图片 MODEL_IMAGE / 视频 MODEL_VIDEO）。图片同步返回 URL；
-视频为异步任务：调用立即返回受理回执，轮询与产物落库在进程后台
-任务中完成（同步轮询 1-10 分钟会占死角色 Tick 信号量槽位）。
-
-限制：
-- 只读工具，不修改任何状态
-- LLM 客户端经 runtime.get_llm() 延迟获取，未初始化时返回失败
-- 成本盲区：图片/视频生成 API 不返回 token 用量，
-  无法按 token 口径入账——这是 API 契约限制而非遗漏；
-  MEDIA_GENERATION_TOTAL（定义于 observability/metrics.py）以调用量计数兜住可观测性（费用仍不可估）
+供角色在 ReAct 阶段调用 `draw_image` 与 `generate_video`，底层经 `LLMClient`
+使用独立 `media` 熔断器与定额预算计费（`LLM_PRICE_IMAGE_USD` / `LLM_PRICE_VIDEO_USD`）。
+图片同步返回 URL；视频采用异步受理模式，轮询与产物记忆落库在受管后台任务中执行，
+避免长时间占用角色 Tick 并发槽位。
 """
 
 from __future__ import annotations

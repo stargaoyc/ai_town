@@ -315,31 +315,34 @@ async def run_memory_retention_cycle(
 
     if _settings.memory_compression_enabled:
         llm = runtime.get_llm()
-        if llm is not None:
-            compression_active = True
-            async with factory() as read_session:
-                read_repo = MemoryRepository(read_session)
-                candidates = await read_repo.fetch_retention_candidates(
-                    low_cutoff,
-                    mid_cutoff,
-                    limit=_settings.memory_compression_batch_limit,
-                )
-                char_ids = {e.character_id for e in candidates}
-                name_by_id: dict[UUID, str] = (
-                    {
-                        row[0]: row[1]
-                        for row in (
-                            await read_session.execute(
-                                select(Character.id, Character.name).where(Character.id.in_(char_ids))
-                            )
-                        ).all()
-                    }
-                    if char_ids
-                    else {}
-                )
-                candidate_snapshots = [(e.id, e.character_id, e.timestamp, e.content) for e in candidates]
+        if llm is None:
+            # 启用压缩归档时绝不未压缩先删除：LLM 尚未就绪则跳过本周期等待下轮
+            logger.warning("memory_retention_skipped_llm_unavailable")
+            return (0, 0)
+        compression_active = True
+        async with factory() as read_session:
+            read_repo = MemoryRepository(read_session)
+            candidates = await read_repo.fetch_retention_candidates(
+                low_cutoff,
+                mid_cutoff,
+                limit=_settings.memory_compression_batch_limit,
+            )
+            char_ids = {e.character_id for e in candidates}
+            name_by_id: dict[UUID, str] = (
+                {
+                    row[0]: row[1]
+                    for row in (
+                        await read_session.execute(
+                            select(Character.id, Character.name).where(Character.id.in_(char_ids))
+                        )
+                    ).all()
+                }
+                if char_ids
+                else {}
+            )
+            candidate_snapshots = [(e.id, e.character_id, e.timestamp, e.content) for e in candidates]
 
-            planned_archives, deletable_small_ids = await _prepare_archive_batches(llm, candidate_snapshots, name_by_id)
+        planned_archives, deletable_small_ids = await _prepare_archive_batches(llm, candidate_snapshots, name_by_id)
 
     low_tier, mid_tier = MemoryRepository.retention_tier_conditions(low_cutoff, mid_cutoff)
     deleted_low = 0
@@ -426,7 +429,8 @@ async def _prepare_archive_batches(
         )
         if not digest:
             continue
-        planned.append((character_id, month, digest, items[-1][1], [ep_id for ep_id, _ts, _c in items]))
+        latest_ts = max(ts for _ep_id, ts, _c in items)
+        planned.append((character_id, month, digest, latest_ts, [ep_id for ep_id, _ts, _c in items]))
     return planned, small_ids
 
 

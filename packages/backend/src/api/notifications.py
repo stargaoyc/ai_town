@@ -142,6 +142,8 @@ async def mark_notification_read(
         notif = json.loads(raw)
     except (json.JSONDecodeError, TypeError) as exc:
         raise HTTPException(404, f"Notification {notif_id} corrupted") from exc
+    if not isinstance(notif, dict):
+        raise HTTPException(404, f"Notification {notif_id} corrupted")
     notif["read"] = True
     await redis.hset(items_key, notif_id, json.dumps(notif, ensure_ascii=False))
     if hasattr(redis, "srem"):
@@ -164,10 +166,12 @@ async def mark_all_notifications_read(
     updated = 0
     updates: dict[str, str] = {}
     for notif_id, raw in raw_map.items():
-        key_str = notif_id.decode("utf-8") if isinstance(notif_id, bytes) else str(notif_id)
+        key_str = notif_id.decode("utf-8") if isinstance(notif_id, bytes | bytearray) else str(notif_id)
         try:
             notif = json.loads(raw)
         except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(notif, dict):
             continue
         if not notif.get("read"):
             notif["read"] = True

@@ -2349,3 +2349,98 @@ class TestMessagingNotificationsAndEventBusRegressions:
         assert bad_report.stats.get("characters") == 1
         assert sum(1 for e in bad_report.errors if "missing_tag" in e) == 1
         assert sum(1 for e in bad_report.errors if "不存在的角色" in e) == 1
+
+    async def test_retention_compression_llm_none_guard_reset_time_validate_weather_unquote_notif_non_dict(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.messaging.event_subscriber as sub_mod
+        import src.runtime as runtime_mod
+        from src.config import settings as app_settings
+        from src.core.world.engine import collect_changed_events
+        from src.llm.fallback import ModelSourcePool, invoke_with_fallback
+        from src.messaging.event_subscriber import DomainEventSubscriber
+        from src.messaging.share_preferences import should_suppress_share
+        from src.runtime import fetch_notifications
+        from src.scheduler.retention import run_memory_retention_cycle
+
+        # 1. 启用压缩归档且 LLM 未就绪时跳过本轮清理，绝不未压缩先删除
+        monkeypatch.setattr(app_settings, "memory_retention_enabled", True)
+        monkeypatch.setattr(app_settings, "memory_compression_enabled", True)
+        monkeypatch.setattr(runtime_mod, "get_llm", lambda: None)
+        db_touched = False
+
+        @asynccontextmanager
+        async def _must_not_touch_db() -> Any:
+            nonlocal db_touched
+            db_touched = True
+            yield SimpleNamespace()
+
+        archived, deleted = await run_memory_retention_cycle(_must_not_touch_db)
+        assert (archived, deleted) == (0, 0) and db_touched is False
+
+        # 2. world.reset_time 收到非法时间字符串时在清理 Redis 前直接拒绝，不破坏现役时钟
+        redis_mutated = False
+
+        class _GuardRedis:
+            async def delete(self, *_a: Any) -> int:
+                nonlocal redis_mutated
+                redis_mutated = True
+                return 1
+
+            async def hdel(self, *_a: Any) -> int:
+                nonlocal redis_mutated
+                redis_mutated = True
+                return 1
+
+            async def hset(self, *_a: Any, **_kw: Any) -> int:
+                nonlocal redis_mutated
+                redis_mutated = True
+                return 1
+
+        class _LeaderEngine:
+            is_leader = True
+            tick_id = 42
+
+            async def _is_still_leader(self) -> bool:
+                return True
+
+        monkeypatch.setattr(sub_mod, "get_world_engine", lambda: _LeaderEngine())
+        sub = DomainEventSubscriber(cast(Any, _GuardRedis()), handle_shares=False, handle_admin_commands=True)
+        ok = await sub._handle_admin_command({"command": "world.reset_time", "new_time": "not-a-valid-time"})
+        assert ok is False and redis_mutated is False
+
+        # 3. collect_changed_events 剥离字符串 weather 的 JSON 引号包裹
+        events, baseline = collect_changed_events(
+            {"time": {}, "weather": '"rainy"', "scenes": {}, "resources": {}, "events": {}},
+            {"time": "", "weather": "sunny", "_scenes_json": "", "_resources_json": ""},
+            tick_id=10,
+        )
+        assert len(events) == 1 and events[0].payload == {"weather": "rainy"} and baseline["weather"] == "rainy"
+
+        # 4. should_suppress_share 兼容带引号的连续忽略计数
+        class _QuotedIgnoredRedis:
+            async def get(self, key: str) -> bytes | None:
+                if "share_ignored" in key:
+                    return b'"5"'
+                return None
+
+        monkeypatch.setattr(app_settings, "share_adaptive_max_ignored", 3)
+        suppressed, reason = await should_suppress_share(_QuotedIgnoredRedis(), "u1", "c1")
+        assert suppressed is True and reason == "adaptive_backoff"
+
+        # 5. fetch_notifications 跳过损坏的非字典 JSON 条目而不抛 AttributeError
+        class _CorruptNotifRedis:
+            async def zrevrange(self, *_a: Any, **_kw: Any) -> list[bytes]:
+                return [b"n1", b"n2"]
+
+            async def hmget(self, *_a: Any, **_kw: Any) -> list[str]:
+                return ['["not-a-dict"]', json.dumps({"id": "n2", "title": "正常通知", "read": False})]
+
+        notifs = await fetch_notifications(_CorruptNotifRedis(), "u1", limit=10)
+        assert len(notifs) == 1 and notifs[0]["id"] == "n2"
+
+        # 6. invoke_with_fallback 候选为空时显式抛 RuntimeError（不依赖 assert）
+        pool = ModelSourcePool(api_key="k", base_url="https://example.com/v1", model="m", fallback_sources="[]")
+        monkeypatch.setattr(pool, "ordered_candidates", lambda: [])
+        with pytest.raises(RuntimeError, match="No LLM model sources available"):
+            await invoke_with_fallback(pool, lambda _c: async_val("ok"))

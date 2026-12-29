@@ -190,5 +190,6 @@ async def invoke_with_fallback[T](
         pool.mark_success(index)
         return result, index
 
-    assert last_error is not None
-    raise last_error
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("No LLM model sources available")

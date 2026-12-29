@@ -1,21 +1,8 @@
-"""AI Town Backend - FastAPI 入口
+"""AI Town Backend FastAPI 应用入口。
 
-启动流程：
-1. 初始化 Redis / LLM / Action Registry / Memory Services
-2. 预创建数据库分区（pre_create_partitions）
-3. 启动 Embedding Worker（异步向量化后台任务）
-4. 启动 World Engine（后台任务）
-5. 启动 Character Tick Engine（后台任务）
-6. 注册 API 路由
-7. 监听 shutdown 信号，优雅停止
-
-API 路由：
-- /health - 健康检查
-- /api/v1/characters - 角色管理
-- /api/v1/world - 世界状态
-- /api/v1/actions - Action 查询
-- /api/v1/memories - 记忆查询
-- /api/v1/admin - 管理接口（强制 Tick、快照回放等）
+负责装配运行时基础设施（Redis、LLM 网关、World Pack、成本控制与可观测性）、
+按 `RUN_BACKGROUND_WORKERS` 决定单进程内嵌或无状态 API 副本模式，并聚合挂载全部
+HTTP、SSE、WebSocket 与 OneBot 反向 WS 路由。
 """
 
 from collections.abc import AsyncIterator
