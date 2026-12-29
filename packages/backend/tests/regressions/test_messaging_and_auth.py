@@ -1909,3 +1909,295 @@ class TestMessagingNotificationsAndEventBusRegressions:
 
         validated = await km.validate_key_async("sk-remote", redis=_BytearrayKeyRedis())
         assert validated is not None and validated["role"] == "admin"
+
+    async def test_cors_order_role_norm_tool_timeout_llm_redis_fault_media_debounce_social_savepoint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import asyncio
+        import inspect
+
+        from fastapi.middleware.cors import CORSMiddleware
+        from starlette.requests import Request
+
+        import src.api.tools as tools_api
+        import src.core.character.social as social_mod
+        import src.llm.client as llm_mod
+        import src.main as main_mod
+        import src.memory.person_memory_debounce as debounce_mod
+        from src.auth.jwt_handler import create_token
+        from src.auth.middleware import AuthMiddleware, _normalize_role, auth_dependency
+        from src.config import settings as app_settings
+        from src.core.character.social import SocialMixin
+        from src.llm.client import LLMClient, _cost_reserved
+        from src.tools.registry import TOOL_REGISTRY
+
+        # 1. main.py 中间件顺序：AuthMiddleware 先注册，CORSMiddleware 后注册位于最外层（user_middleware 索引更靠前）
+        main_src = inspect.getsource(main_mod)
+        assert main_src.index("app.add_middleware(AuthMiddleware)") < main_src.index("CORSMiddleware,")
+        mw_classes: list[Any] = [m.cls for m in main_mod.app.user_middleware]
+        assert AuthMiddleware in mw_classes
+        if CORSMiddleware in mw_classes:
+            assert mw_classes.index(CORSMiddleware) < mw_classes.index(AuthMiddleware)
+
+        # 2. AuthMiddleware 放行 OPTIONS 预检且 _normalize_role / auth_dependency 大小写与白名单归一化
+        passed = False
+
+        async def _down(_scope: Any, _recv: Any, _send: Any) -> None:
+            nonlocal passed
+            passed = True
+
+        async def _noop_recv() -> dict[str, Any]:
+            return {"type": "http.request"}
+
+        async def _noop_send(_msg: Any) -> None:
+            return None
+
+        await AuthMiddleware(_down)(
+            {"type": "http", "path": "/api/v1/characters", "method": "OPTIONS", "headers": []},
+            _noop_recv,
+            _noop_send,
+        )
+        assert passed is True
+        assert _normalize_role("ADMIN") == "admin"
+        assert _normalize_role("SuperRoot") == "viewer"
+
+        tok_upper = create_token("alice", claims={"role": "OPERATOR"})
+        req = Request(
+            {
+                "type": "http",
+                "method": "GET",
+                "path": "/api/v1/auth/me",
+                "headers": [(b"authorization", f"Bearer {tok_upper}".encode())],
+                "query_string": b"",
+            }
+        )
+        principal = await auth_dependency(req)
+        assert principal["role"] == "operator"
+
+        monkeypatch.setattr(app_settings, "api_key", "static-test-key")
+        monkeypatch.setattr(app_settings, "api_key_role", "ADMIN")
+        req_key = Request(
+            {
+                "type": "http",
+                "method": "GET",
+                "path": "/api/v1/auth/me",
+                "headers": [(b"x-api-key", b"static-test-key")],
+                "query_string": b"",
+            }
+        )
+        principal_key = await auth_dependency(req_key)
+        assert principal_key["role"] == "admin"
+
+        # 3. api/tools.py invoke_tool 超时保护返回结构化错误而非无限挂起
+        async def _slow_tool() -> dict[str, Any]:
+            await asyncio.sleep(5)
+            return {"ok": True}
+
+        monkeypatch.setitem(
+            TOOL_REGISTRY,
+            "test.slow_tool",
+            {
+                "func": _slow_tool,
+                "description": "slow",
+                "llm_params": {},
+                "required_params": [],
+                "injected_params": {},
+                "state_mutating": False,
+            },
+        )
+        monkeypatch.setattr(app_settings, "tool_timeout_seconds", 0.05)
+        timeout_res = await tools_api.invoke_tool("test.slow_tool", user={"user_id": "admin", "role": "admin"})
+        assert timeout_res["success"] is False and "超时" in str(timeout_res["error"])
+
+        # 4. LLMClient 预算/熔断 Redis 瞬断仅告警不丢弃已付费回复且正确清空 _cost_reserved
+        class _BrokenBreaker:
+            async def can_execute(self) -> bool:
+                return True
+
+            async def record_success(self) -> None:
+                raise RuntimeError("redis_down")
+
+            async def record_failure(self) -> None:
+                raise RuntimeError("redis_down")
+
+        class _BrokenBudget:
+            async def check_budget(self) -> dict[str, Any]:
+                return {"exceeded": False, "spent": 0.0, "limit": 10.0, "remaining": 10.0}
+
+            async def settle(self, *_a: Any, **_kw: Any) -> None:
+                raise RuntimeError("redis_down")
+
+            async def release(self, *_a: Any, **_kw: Any) -> None:
+                raise RuntimeError("redis_down")
+
+        client = object.__new__(LLMClient)
+        monkeypatch.setattr(llm_mod, "get_circuit_breaker", lambda _cap="chat": _BrokenBreaker())
+        monkeypatch.setattr(client, "_get_budget_manager", lambda: _BrokenBudget())
+        _cost_reserved.set((0.05, "2026-12-29"))
+        await client._record_cost_control_success(100, 0.01, capability="chat")
+        assert _cost_reserved.get() == (0.0, None)
+
+        _cost_reserved.set((0.05, "2026-12-29"))
+        await client._record_cost_control_failure(capability="chat")
+        assert _cost_reserved.get() == (0.0, None)
+
+        _cost_reserved.set((0.08, "2026-12-29"))
+        await client._check_cost_control(essential=True)
+        assert _cost_reserved.get() == (0.0, None)
+
+        # 5. MediaGenerationMixin 收到非 dict JSON 响应抛 ValueError / RuntimeError 而非 AttributeError
+        class _ListJsonResp:
+            def raise_for_status(self) -> None:
+                return None
+
+            def json(self) -> Any:
+                return ["unexpected-list"]
+
+        class _FakeMediaHttp:
+            async def post(self, *_a: Any, **_kw: Any) -> _ListJsonResp:
+                return _ListJsonResp()
+
+            async def get(self, *_a: Any, **_kw: Any) -> _ListJsonResp:
+                return _ListJsonResp()
+
+        monkeypatch.setattr(client, "_get_http_client", lambda: async_val(_FakeMediaHttp()))
+        monkeypatch.setattr(client, "_check_cost_control", lambda **_kw: async_val(None))
+        with pytest.raises(ValueError, match="video_task_invalid_payload"):
+            await client.generate_video("test prompt")
+
+        monkeypatch.setattr(app_settings, "media_video_max_polls", 1)
+        monkeypatch.setattr(app_settings, "media_video_poll_interval", 0.0)
+        with pytest.raises(RuntimeError, match="video_poll_invalid_payload"):
+            await client._poll_video_result("https://api.example.com", "vid-1")
+
+        # 6. person_memory_debounce 达到字符硬上限时跳过长延迟立即刷盘
+        flushed_payloads: list[str] = []
+
+        class _FlushSvc:
+            async def update_memory(self, **kw: Any) -> None:
+                flushed_payloads.append(str(kw["user_message"]))
+
+        cid_db = UUID("01964000-0000-7000-8000-000000000321")
+        debounce_mod.cancel_pending_person_memory_debounce(cid_db, "u-fast")
+        task = debounce_mod.schedule_debounced_person_memory_update(
+            service=cast(Any, _FlushSvc()),
+            character_id=cid_db,
+            character_name="林汐",
+            user_id="u-fast",
+            platform="web",
+            user_message="长消息内容" * 160,
+            character_reply="好呀",
+            debounce_seconds=60.0,
+        )
+        await asyncio.wait_for(task, timeout=1.0)
+        assert len(flushed_payloads) == 1
+
+        # 7. SocialMixin 累加 last_relation_delta 并用 savepoint 隔离 CharacterFactService 异常
+        from src.actions import DecisionResult
+
+        cid_a = UUID("01964000-0000-7000-8000-000000000401")
+        cid_b = UUID("01964000-0000-7000-8000-000000000402")
+        nested_entered = 0
+
+        class _SavepointRelSession:
+            async def commit(self) -> None:
+                return None
+
+            @asynccontextmanager
+            async def begin_nested(self) -> Any:
+                nonlocal nested_entered
+                nested_entered += 1
+                yield self
+
+        @asynccontextmanager
+        async def _social_sess() -> Any:
+            yield _SavepointRelSession()
+
+        class _SocialRedis:
+            async def hgetall(self, _k: str) -> dict[bytes, bytes]:
+                return {b"location": b'"cafe"', b"mood": b'"happy"'}
+
+            async def set(self, *_a: Any, **_kw: Any) -> bool:
+                return True
+
+            async def eval(self, *_a: Any) -> int:
+                return 1
+
+        class _SocialGraph:
+            def __init__(self, _s: Any, _r: Any, defer_cache: bool = False) -> None:
+                self.defer_cache = defer_cache
+
+            async def get_relation(self, _a: UUID, _b: UUID) -> Any:
+                return SimpleNamespace(relationship_type="friend", strength=50)
+
+            async def update_on_interaction(self, *_a: Any, **_kw: Any) -> tuple[Any, Any]:
+                snap = SimpleNamespace(relationship_type="friend", strength=55)
+                return snap, snap
+
+            async def flush_cache(self) -> int:
+                return 2
+
+        class _SocialCharRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def get_character_with_state(self, _cid: UUID) -> tuple[Any, Any]:
+                return (
+                    SimpleNamespace(id=cid_b, name="小春", traits={}, backstory=""),
+                    SimpleNamespace(location="cafe", mood="calm"),
+                )
+
+        class _SocialMemRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def search_shared_with(self, *_a: Any, **_kw: Any) -> list[Any]:
+                return []
+
+        class _SocialEpSvc:
+            def __init__(self, *_a: Any, **_kw: Any) -> None:
+                pass
+
+            async def create_episode(self, *_a: Any, **_kw: Any) -> None:
+                return None
+
+        class _ExplodingFactSvc:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def upsert_fact(self, *_a: Any, **_kw: Any) -> None:
+                raise RuntimeError("fact_table_error")
+
+        class _HostSocial(SocialMixin):
+            def __init__(self) -> None:
+                self.redis = cast(Any, _SocialRedis())
+                self.llm = cast(Any, SimpleNamespace())
+                self.prompts = cast(Any, SimpleNamespace())
+
+            async def _generate_chat_turn(self, **_kw: Any) -> str:
+                return "今天咖啡店的拿铁真香！"
+
+            async def _assess_chat_quality(self, **_kw: Any) -> tuple[int, int, str | None, str | None]:
+                return (4, 3, "很聊得来", "很亲切")
+
+        monkeypatch.setattr(social_mod.db, "session", _social_sess)
+        monkeypatch.setattr(social_mod, "CharacterRepository", _SocialCharRepo)
+        monkeypatch.setattr(social_mod, "RelationGraph", _SocialGraph)
+        monkeypatch.setattr(social_mod, "MemoryRepository", _SocialMemRepo)
+        monkeypatch.setattr(social_mod, "EpisodeService", _SocialEpSvc)
+        monkeypatch.setattr("src.memory.fact_ledger_service.CharacterFactService", _ExplodingFactSvc)
+        monkeypatch.setattr(app_settings, "chat_with_max_rounds", 1)
+
+        s_ctx: dict[str, Any] = {
+            "character": SimpleNamespace(id=cid_a, name="林汐", traits={}, backstory=""),
+            "state": {"location": "cafe", "mood": "calm"},
+            "world": {"world_time": "2026-12-29T10:00:00+08:00", "weather": "sunny"},
+            "nearby_characters": [{"id": str(cid_b), "name": "小春"}],
+            "last_relation_delta": 6,
+        }
+        transcript = await _HostSocial()._handle_character_chat(
+            cid_a,
+            DecisionResult(action="chat_with", reason="打招呼", params={"target_character_id": str(cid_b)}),
+            s_ctx,
+        )
+        assert transcript is not None and s_ctx["last_relation_delta"] == 10 and nested_entered == 1

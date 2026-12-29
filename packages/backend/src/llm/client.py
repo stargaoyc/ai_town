@@ -694,6 +694,7 @@ class LLMClient(EmbeddingMixin, MediaGenerationMixin):
 
         scope, identifier = _current_cost_scope()
         if essential:
+            _cost_reserved.set((0.0, None))
             budget_status = await budget_mgr.check_budget()
             if budget_status["exceeded"]:
                 logger.warning(
@@ -725,22 +726,32 @@ class LLMClient(EmbeddingMixin, MediaGenerationMixin):
         *,
         capability: str = "chat",
     ) -> None:
+        """记录成功并结算预算（Redis 瞬断仅告警不反抛，防止丢弃已付费生成的有效回复）。"""
+        reserved, date_str = _cost_reserved.get()
+        if reserved > 0:
+            _cost_reserved.set((0.0, None))
+
         breaker = get_circuit_breaker(capability)
         if breaker:
-            await breaker.record_success()
+            try:
+                await breaker.record_success()
+            except Exception as exc:
+                logger.warning("circuit_breaker_record_success_failed", capability=capability, error=str(exc))
+
         budget_mgr = self._get_budget_manager()
         if not budget_mgr:
             return
 
-        reserved, date_str = _cost_reserved.get()
-        if reserved > 0:
-            _cost_reserved.set((0.0, None))
-            scope, identifier = _current_cost_scope()
-            await budget_mgr.settle(reserved, cost, tokens, scope=scope, identifier=identifier, date_str=date_str)
-            return
-        if tokens > 0 or cost > 0:
-            scope, identifier = _current_cost_scope()
-            await budget_mgr.settle(0.0, cost, tokens, scope=scope, identifier=identifier)
+        try:
+            if reserved > 0:
+                scope, identifier = _current_cost_scope()
+                await budget_mgr.settle(reserved, cost, tokens, scope=scope, identifier=identifier, date_str=date_str)
+                return
+            if tokens > 0 or cost > 0:
+                scope, identifier = _current_cost_scope()
+                await budget_mgr.settle(0.0, cost, tokens, scope=scope, identifier=identifier)
+        except Exception as exc:
+            logger.warning("budget_settle_failed", capability=capability, error=str(exc))
 
     async def _record_cost_control_failure(
         self,
@@ -748,19 +759,27 @@ class LLMClient(EmbeddingMixin, MediaGenerationMixin):
         capability: str = "chat",
         count_breaker: bool = True,
     ) -> None:
-        """失败/取消时归还在途预算预留；仅真实上游异常计入熔断器（主动取消不触发全局熔断）。"""
-        if count_breaker:
-            breaker = get_circuit_breaker(capability)
-            if breaker:
-                await breaker.record_failure()
-
+        """失败/取消时归还在途预算预留；仅真实上游异常计入熔断器（Redis 瞬断仅告警，不掩盖原始异常）。"""
         reserved, date_str = _cost_reserved.get()
         if reserved > 0:
             _cost_reserved.set((0.0, None))
+
+        if count_breaker:
+            breaker = get_circuit_breaker(capability)
+            if breaker:
+                try:
+                    await breaker.record_failure()
+                except Exception as exc:
+                    logger.warning("circuit_breaker_record_failure_failed", capability=capability, error=str(exc))
+
+        if reserved > 0:
             budget_mgr = self._get_budget_manager()
             if budget_mgr:
-                scope, identifier = _current_cost_scope()
-                await budget_mgr.release(reserved, scope=scope, identifier=identifier, date_str=date_str)
+                try:
+                    scope, identifier = _current_cost_scope()
+                    await budget_mgr.release(reserved, scope=scope, identifier=identifier, date_str=date_str)
+                except Exception as exc:
+                    logger.warning("budget_release_failed", capability=capability, error=str(exc))
 
     # === 递归 JSON Schema -> Pydantic 模型构建（委托 schema_utils）===
 

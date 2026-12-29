@@ -285,7 +285,14 @@ class SocialMixin(SocialGroupMixin):
             if redis_state:
                 from src.core.state_codec import decode_state_value
 
-                target_speaker_state = {str(k): decode_state_value(str(k), v) for k, v in redis_state.items()}
+                decoded_target_state: dict[str, Any] = {}
+                for raw_k, raw_v in redis_state.items():
+                    k_str = raw_k.decode("utf-8") if isinstance(raw_k, bytes | bytearray) else str(raw_k)
+                    val = decode_state_value(k_str, raw_v)
+                    if k_str in ("location", "mood") and isinstance(val, str):
+                        val = val.strip().strip('"')
+                    decoded_target_state[k_str] = val
+                target_speaker_state = decoded_target_state
                 if target_speaker_state.get("mood"):
                     target_mood = str(target_speaker_state["mood"])
         except Exception as e:
@@ -379,8 +386,8 @@ class SocialMixin(SocialGroupMixin):
                     strength_delta=legacy_delta,
                 )
 
-        # 将本轮关系增量记入 context，供后续连续情绪动力学使用
-        context["last_relation_delta"] = delta_ab
+        # 将本轮关系增量累加记入 context，供后续连续情绪动力学使用（保留同 Tick ReAct 送礼增量）
+        context["last_relation_delta"] = int(context.get("last_relation_delta", 0) or 0) + delta_ab
 
         # 持久化前校验锁仍有效，避免多轮 LLM 期间失锁导致跨实例重复写入
         if lost.is_set() or resource_locks_lost.is_set():
@@ -426,28 +433,30 @@ class SocialMixin(SocialGroupMixin):
                         )
                 if hasattr(graph, "flush_cache") and getattr(graph, "defer_cache", False):
                     deferred_rel_graph = graph
-                # 将非对称关系印象同步沉淀至 PG 双时态语义事实账本（新印象自动取代旧印象）
+                # 将非对称关系印象同步沉淀至 PG 双时态语义事实账本（独立 SAVEPOINT 隔离，防止异常中止外层关系更新事务）
                 if note_ab or note_ba:
                     try:
+                        from src.db.session import savepoint
                         from src.memory.fact_ledger_service import CharacterFactService
 
-                        fact_svc = CharacterFactService(rel_session)
-                        if note_ab:
-                            await fact_svc.upsert_fact(
-                                character_id,
-                                subject=target_char.name,
-                                predicate="关系印象",
-                                content=note_ab,
-                                source_character_id=target_id,
-                            )
-                        if note_ba:
-                            await fact_svc.upsert_fact(
-                                target_id,
-                                subject=character.name,
-                                predicate="关系印象",
-                                content=note_ba,
-                                source_character_id=character_id,
-                            )
+                        async with savepoint(rel_session):
+                            fact_svc = CharacterFactService(rel_session)
+                            if note_ab:
+                                await fact_svc.upsert_fact(
+                                    character_id,
+                                    subject=target_char.name,
+                                    predicate="关系印象",
+                                    content=note_ab,
+                                    source_character_id=target_id,
+                                )
+                            if note_ba:
+                                await fact_svc.upsert_fact(
+                                    target_id,
+                                    subject=character.name,
+                                    predicate="关系印象",
+                                    content=note_ba,
+                                    source_character_id=character_id,
+                                )
                     except Exception as fact_exc:
                         logger.debug("chat_fact_upsert_skipped", error=str(fact_exc))
             if deferred_rel_graph is not None:

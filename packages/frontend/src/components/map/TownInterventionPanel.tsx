@@ -46,7 +46,13 @@ export function TownInterventionPanel({
     }
   }, [defaultCharacterId]);
 
-  const effectiveCharId = targetCharId || defaultCharacterId || characters[0]?.id || "";
+  const effectiveCharId =
+    (targetCharId && characters.some((c) => c.id === targetCharId) ? targetCharId : "") ||
+    (defaultCharacterId && characters.some((c) => c.id === defaultCharacterId)
+      ? defaultCharacterId
+      : "") ||
+    characters[0]?.id ||
+    "";
 
   const handleSendGift = () => {
     if (!effectiveCharId || disabled) return;

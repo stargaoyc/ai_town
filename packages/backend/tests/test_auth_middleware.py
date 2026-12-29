@@ -98,3 +98,7 @@ async def test_public_rate_limiter_failure_fails_open(monkeypatch: Any) -> None:
 
     monkeypatch.setattr("src.runtime.get_rate_limiter", lambda: _BrokenLimiter())
     assert await _passthrough("/api/v1/world/state") is True
+
+
+async def test_cors_preflight_options_passes_without_auth() -> None:
+    assert await _passthrough(f"/api/v1/characters/{_CHARACTER_UUID}", method="OPTIONS") is True

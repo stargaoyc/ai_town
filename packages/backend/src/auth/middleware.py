@@ -30,13 +30,19 @@ from structlog import get_logger
 
 from src.auth.api_keys import api_key_manager
 from src.auth.jwt_handler import decode_token
-from src.auth.roles import ROLE_VIEWER
+from src.auth.roles import ALL_ROLES, ROLE_VIEWER
 from src.config import settings
 
 logger = get_logger(__name__)
 
 # 鉴权失败统一响应
 _NOT_AUTHENTICATED = HTTPException(status_code=401, detail="Not authenticated")
+
+
+def _normalize_role(raw_role: Any) -> str:
+    """大小写无关归一化 RBAC 角色并校验合法白名单，非法项收敛为最小权限 viewer。"""
+    cleaned = str(raw_role or "").strip().lower()
+    return cleaned if cleaned in ALL_ROLES else ROLE_VIEWER
 
 
 async def auth_dependency(request: Request) -> dict[str, Any]:
@@ -69,7 +75,7 @@ async def auth_dependency(request: Request) -> dict[str, Any]:
                         return {
                             "user_id": user_id,
                             "auth_method": "jwt",
-                            "role": str(payload.get("role", ROLE_VIEWER)),
+                            "role": _normalize_role(payload.get("role")),
                         }
                 except HTTPException:
                     # JWT 无效，降级尝试 API Key
@@ -101,7 +107,7 @@ async def _validate_api_key_async(key: str) -> dict[str, Any] | None:
     if settings.api_key and secrets.compare_digest(key, settings.api_key):
         return {
             "user_id": "static",
-            "role": settings.api_key_role,
+            "role": _normalize_role(settings.api_key_role),
             "created_at": None,
         }
     return await api_key_manager.validate_key_async(key)
@@ -170,8 +176,12 @@ class AuthMiddleware:
         path = scope.get("path", "")
         method = scope.get("method", "GET")
 
-        # 豁免：非 /api/ 路径、登录及演示访客登录接口
-        if not path.startswith("/api/") or path in ("/api/v1/auth/login", "/api/v1/auth/demo-guest"):
+        # 豁免：非 /api/ 路径、CORS OPTIONS 预检请求（浏览器规范禁止预检携带凭据）、登录及演示访客登录接口
+        if (
+            not path.startswith("/api/")
+            or method == "OPTIONS"
+            or path in ("/api/v1/auth/login", "/api/v1/auth/demo-guest")
+        ):
             await self.app(scope, receive, send)
             return
 

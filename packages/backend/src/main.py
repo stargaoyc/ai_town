@@ -493,6 +493,11 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# 中间件注册顺序（Starlette LIFO：后注册者位于最外层）：
+# 必须先注册 AuthMiddleware，再在最外层注册 CORSMiddleware，
+# 确保跨源 OPTIONS 预检被 CORSMiddleware 直接响应，且 AuthMiddleware 返回的 401/429 也携带 CORS 响应头。
+app.add_middleware(AuthMiddleware)
+
 # CORS 中间件：allow_credentials=True 与通配符 * 组合在浏览器规范下无效，
 # 来源必须显式配置；未配置时仅放行同源（空列表）。
 _cors_origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
@@ -506,9 +511,6 @@ if _cors_origins:
     )
 else:
     logger.warning("cors_origins_not_configured", hint="设置 CORS_ORIGINS 为前端域名列表以启用跨域")
-
-
-app.add_middleware(AuthMiddleware)
 
 # 注册 WebSocket 路由（/ws/chat/{character_id}）
 app.include_router(ws_router)

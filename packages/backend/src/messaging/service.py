@@ -502,10 +502,11 @@ class MessageService(ChatContextMixin):
 
         character, state = character_data
 
-        # 4. 构造 LLM 上下文（返回 chat.yaml 模板参数字典）
+        # 4. 构造 LLM 上下文（正常轮次适度放宽拉取窗口，避免穿插的无痕轮次挤掉有效普通对话上下文）
+        history_fetch_limit = DEFAULT_HISTORY_LIMIT + 1 if incognito else DEFAULT_HISTORY_LIMIT * 2 + 1
         history = await self.message_repo.list_recent(
             conversation_id=conversation.id,
-            limit=DEFAULT_HISTORY_LIMIT + 1,
+            limit=history_fetch_limit,
         )
         # 在进入多会话上下文读取与长耗时 LLM 流式生成前先提交用户消息并归还数据库连接，
         # 避免高并发下持外层连接再开嵌套 db.session() 触发连接池自死锁或长时间 idle-in-transaction

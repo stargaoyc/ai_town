@@ -18,6 +18,9 @@ if TYPE_CHECKING:
 # 会话轮次防抖缓冲：按 (character_id, user_id) 合并短时间连发的多轮消息，降低重复 LLM 抽取与写竞争
 _debounce_buffers: dict[tuple[UUID, str], list[tuple[str, str, UUID | None]]] = {}
 _debounce_tasks: dict[tuple[UUID, str], asyncio.Task[Any]] = {}
+# 缓冲硬上限：连发达到轮数或字符上限时立即刷盘，防止高频连续聊天饿死抽取并触发 [-800:] 截断丢事实
+_MAX_DEBOUNCE_TURNS = 8
+_MAX_DEBOUNCE_USER_CHARS = 700
 
 
 def cancel_pending_person_memory_debounce(character_id: UUID, user_id: str) -> bool:
@@ -72,15 +75,20 @@ def schedule_debounced_person_memory_update(
         )
 
     key = (character_id, user_id)
-    _debounce_buffers.setdefault(key, []).append((user_message, character_reply, source_message_id))
+    buf = _debounce_buffers.setdefault(key, [])
+    buf.append((user_message, character_reply, source_message_id))
     prev_task = _debounce_tasks.get(key)
     if prev_task is not None and not prev_task.done():
         prev_task.cancel()
 
+    buffered_user_chars = sum(len(u) for u, _r, _mid in buf)
+    flush_immediately = len(buf) >= _MAX_DEBOUNCE_TURNS or buffered_user_chars >= _MAX_DEBOUNCE_USER_CHARS
+
     async def _flush_after_delay() -> None:
         current = asyncio.current_task()
         try:
-            await asyncio.sleep(delay)
+            if not flush_immediately:
+                await asyncio.sleep(delay)
             turns = _debounce_buffers.pop(key, [])
             if _debounce_tasks.get(key) is current:
                 _debounce_tasks.pop(key, None)

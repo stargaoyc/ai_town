@@ -145,6 +145,8 @@ class MediaGenerationMixin:
             )
             create_resp.raise_for_status()
             task_data = create_resp.json()
+            if not isinstance(task_data, dict):
+                raise ValueError(f"video_task_invalid_payload: {type(task_data).__name__}")
             video_id = task_data.get("video_id") or task_data.get("id")
             if not video_id:
                 raise ValueError(f"video_task_no_id: {task_data}")
@@ -179,6 +181,8 @@ class MediaGenerationMixin:
             resp = await client.get(f"{api_base}/agnesapi", params={"video_id": video_id}, headers=headers)
             resp.raise_for_status()
             data = resp.json()
+            if not isinstance(data, dict):
+                raise RuntimeError(f"video_poll_invalid_payload: {type(data).__name__}")
             status = data.get("status", "")
             logger.debug("video_poll", video_id=video_id, status=status, attempt=attempt + 1)
             if status == "completed":

@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Annotated, Any
 
@@ -14,6 +15,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from structlog import get_logger
 
 from src.auth.rbac import require_role
+from src.config import settings
 from src.runtime import RUNTIME_INSTANCE_ID, get_redis
 from src.schemas.api_out import (
     ServerDetailOut,
@@ -265,16 +267,25 @@ async def invoke_tool(
 
     meta = TOOL_REGISTRY[full_name]
 
-    # 测试调用：只传 LLM 可填参数，不注入角色状态
-    # 状态变更类工具会因缺少 current_money 等参数而返回错误，这是预期行为
+    # 测试调用：只传 LLM 可填参数，不注入角色状态；统一套用 tool_timeout_seconds 防止外部慢工具永久挂死 worker
+    timeout = settings.tool_timeout_seconds
     try:
-        result = await meta["func"](**(args or {}))
+        coro = meta["func"](**(args or {}))
+        result = await asyncio.wait_for(coro, timeout=timeout) if timeout and timeout > 0 else await coro
         return {
             "success": True,
             "endpoint": "in-process",
             "tool": full_name,
             "result": result,
             "state_mutating": meta["state_mutating"],
+        }
+    except TimeoutError:
+        logger.warning("admin_tool_invoke_timeout", tool=full_name, timeout_seconds=timeout)
+        return {
+            "success": False,
+            "endpoint": "in-process",
+            "tool": full_name,
+            "error": f"工具执行超时（>{timeout:g}s）: {full_name}",
         }
     except TypeError as e:
         return {

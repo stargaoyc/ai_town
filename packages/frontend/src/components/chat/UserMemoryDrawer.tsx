@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   BookHeart,
   Brain,
@@ -50,6 +50,13 @@ export function UserMemoryDrawer({ open, characterId, userId, onClose }: UserMem
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState("");
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+
+  // 切换角色或收起抽屉时清理编辑/确认弹窗态，防止跨角色残留旧编辑草稿
+  useEffect(() => {
+    setEditingEntryId(null);
+    setEditingText("");
+    setConfirmResetOpen(false);
+  }, [characterId, open]);
 
   if (!open) return null;
 

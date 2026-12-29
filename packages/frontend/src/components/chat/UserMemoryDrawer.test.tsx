@@ -119,4 +119,29 @@ describe("UserMemoryDrawer", () => {
       expect.any(Object),
     );
   });
+
+  it("切换角色时自动清空原位编辑态并关闭重新认识弹窗，防止跨角色残留草稿", () => {
+    const { rerender } = render(
+      <UserMemoryDrawer
+        open={true}
+        characterId="char-11111111"
+        userId="resident"
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByText("纠正"));
+    expect(screen.getByDisplayValue("用户最喜欢喝美式咖啡")).toBeTruthy();
+
+    rerender(
+      <UserMemoryDrawer
+        open={true}
+        characterId="char-22222222"
+        userId="resident"
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByDisplayValue("用户最喜欢喝美式咖啡")).toBeNull();
+  });
 });
