@@ -10,7 +10,7 @@ from typing import Any
 
 from structlog import get_logger
 
-from src.auth.roles import ROLE_VIEWER
+from src.auth.roles import ALL_ROLES, ROLE_VIEWER
 
 logger = get_logger(__name__)
 
@@ -32,16 +32,18 @@ class APIKeyManager:
         self._redis_backed: set[str] = set()
 
     def generate_key(self, user_id: str, role: str = ROLE_VIEWER) -> str:
-        """生成新 API Key 并写入本地映射。"""
+        """生成新 API Key 并写入本地映射（角色归一化并校验合法角色白名单）。"""
+        cleaned_role = str(role or "").strip().lower()
+        normalized_role = cleaned_role if cleaned_role in ALL_ROLES else ROLE_VIEWER
         random_part = secrets.token_urlsafe(32)
         key = f"{_API_KEY_PREFIX}{random_part}"
 
         self._keys[key] = {
             "user_id": user_id,
-            "role": role,
+            "role": normalized_role,
             "created_at": datetime.now(UTC),
         }
-        logger.info("api_key_generated", user_id=user_id, role=role)
+        logger.info("api_key_generated", user_id=user_id, role=normalized_role)
         return key
 
     def validate_key(self, key: str) -> dict[str, Any] | None:
@@ -71,7 +73,7 @@ class APIKeyManager:
         if store is not None:
             record = {
                 "user_id": user_id,
-                "role": role,
+                "role": self._keys[key]["role"],
                 "created_at": self._keys[key]["created_at"].isoformat(),
             }
             await store.hset(_REDIS_KEYS_HASH, _hash_key(key), json.dumps(record, ensure_ascii=False))
@@ -110,14 +112,15 @@ class APIKeyManager:
                 self._keys.pop(key, None)
             return None
         try:
-            data = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else str(raw))
+            data = json.loads(raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw))
         except (json.JSONDecodeError, TypeError):
             return None
         if not isinstance(data, dict) or "user_id" not in data:
             return None
+        raw_role = str(data.get("role", ROLE_VIEWER) or "").strip().lower()
         return {
             "user_id": str(data["user_id"]),
-            "role": str(data.get("role", ROLE_VIEWER)),
+            "role": raw_role if raw_role in ALL_ROLES else ROLE_VIEWER,
             "created_at": data.get("created_at"),
         }
 

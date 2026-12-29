@@ -135,10 +135,11 @@ class PlanRepository(BaseRepository[Plan]):
         return plan
 
     async def update_plan(self, plan_id: UUID, **fields: Any) -> None:
-        """更新计划字段（status/progress/priority 等）"""
+        """更新计划字段（status/progress/priority 等），同步推进 updated_at。"""
         if not fields:
             return
-        stmt = update(Plan).where(Plan.id == plan_id).values(**fields)
+        values = {"updated_at": func.now(), **fields}
+        stmt = update(Plan).where(Plan.id == plan_id).values(**values)
         await self.session.execute(stmt)
         await self.session.flush()
         logger.info("plan_updated", plan_id=str(plan_id), fields=list(fields.keys()))
@@ -149,14 +150,15 @@ class PlanRepository(BaseRepository[Plan]):
         character_id: UUID,
         **fields: Any,
     ) -> bool:
-        """更新计划字段（限定归属角色）
+        """更新计划字段（限定归属角色），同步推进 updated_at 防保留期误判。
 
         LLM 决策可携带任意 planId，必须以 character_id 约束更新范围，
         防止跨角色篡改。返回是否命中目标计划。
         """
         if not fields:
             return False
-        stmt = update(Plan).where(Plan.id == plan_id, Plan.character_id == character_id).values(**fields)
+        values = {"updated_at": func.now(), **fields}
+        stmt = update(Plan).where(Plan.id == plan_id, Plan.character_id == character_id).values(**values)
         result = cast("CursorResult[Any]", await self.session.execute(stmt))
         if int(result.rowcount or 0) == 0:
             return False

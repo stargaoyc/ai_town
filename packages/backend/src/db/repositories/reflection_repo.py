@@ -84,6 +84,8 @@ class ReflectionRepository(BaseRepository[Reflection]):
         同一主题跨批次被反复再归纳正是待抑制目标。
         仅比 tier=1：元反思本就由既有反思派生，语义必然相近，不参与判定。
         """
+        if not embedding:
+            return False
         vec_str = "[" + ",".join(str(v) for v in embedding) + "]"
         distance_limit = 1.0 - similarity_threshold
         connection = await self.session.connection()
@@ -113,6 +115,8 @@ class ReflectionRepository(BaseRepository[Reflection]):
         - SET LOCAL hnsw.ef_search 提升召回质量（与 memory_repo.search_hybrid
           同一 raw-connection 模式；SET LOCAL 必须与查询在同一事务内）
         """
+        if not query_vec:
+            return []
         connection = await self.session.connection()
         raw_conn = await connection.get_raw_connection()
         dbapi_conn = raw_conn.driver_connection

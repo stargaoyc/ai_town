@@ -63,6 +63,7 @@ export function useDashboardSocket() {
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let pingTimer: ReturnType<typeof setInterval> | null = null;
     let disposed = false;
+    let authRejected = false;
 
     const clearRetryTimer = () => {
       if (retryTimer) {
@@ -122,6 +123,7 @@ export function useDashboardSocket() {
     };
 
     const connect = () => {
+      clearRetryTimer();
       if (disposed) return;
       const proto = window.location.protocol === "https:" ? "wss" : "ws";
       const url = `${proto}://${window.location.host}/ws/dashboard`;
@@ -160,6 +162,7 @@ export function useDashboardSocket() {
         if (disposed) return;
         // 1008 为服务端鉴权拒绝（token 过期/无效），停止重连风暴并清理过期鉴权态引导重新登录
         if (event.code === 1008) {
+          authRejected = true;
           try {
             handleUnauthorized();
           } catch {
@@ -175,10 +178,21 @@ export function useDashboardSocket() {
       };
     };
 
+    const handleOnline = () => {
+      if (disposed || authRejected) return;
+      if (!ws || ws.readyState === WebSocket.CLOSED) {
+        clearRetryTimer();
+        retryCount = 0;
+        connect();
+      }
+    };
+    window.addEventListener("online", handleOnline);
+
     connect();
 
     return () => {
       disposed = true;
+      window.removeEventListener("online", handleOnline);
       clearRetryTimer();
       clearPingTimer();
       if (ws) {

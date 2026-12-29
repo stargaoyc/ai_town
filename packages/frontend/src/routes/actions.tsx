@@ -249,7 +249,8 @@ function ActionsPage() {
               <option value="">— 请选择角色 —</option>
               {characters.map((char) => (
                 <option key={char.id} value={char.id}>
-                  {char.name}（{char.id}）
+                  {char.name}
+                  {char.occupation ? `（${char.occupation}）` : ""}
                 </option>
               ))}
             </select>

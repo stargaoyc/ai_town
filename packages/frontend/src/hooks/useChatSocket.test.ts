@@ -189,4 +189,35 @@ describe("useChatSocket", () => {
     });
     expect(ws.sent).toHaveLength(1);
   });
+
+  it("网络恢复 online 事件会立即重连（即使已耗尽退避重试），但 1008 鉴权拒绝后不重连", () => {
+    vi.useFakeTimers();
+    const qc = new QueryClient();
+    renderHook(() => useChatSocket("char-4"), { wrapper: createWrapper(qc) });
+
+    // 连续断连耗尽全部 10 次重试
+    for (let i = 0; i <= 10; i++) {
+      const current = MockWebSocket.instances[MockWebSocket.instances.length - 1]!;
+      act(() => current.emitClose(1006));
+      act(() => {
+        vi.advanceTimersByTime(30_000);
+      });
+    }
+    const countAfterExhausted = MockWebSocket.instances.length;
+    expect(countAfterExhausted).toBe(11);
+
+    // 触发浏览器 online 事件：应清空陈旧 timer 并立刻建立新连接
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+    expect(MockWebSocket.instances).toHaveLength(12);
+
+    // 若遭遇 1008 鉴权拒绝，再触发 online 也不得重连
+    const authWs = MockWebSocket.instances[11]!;
+    act(() => authWs.emitClose(1008));
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+    expect(MockWebSocket.instances).toHaveLength(12);
+  });
 });

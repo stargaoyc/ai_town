@@ -202,14 +202,14 @@ function EventCard({ ev }: { ev: WorldEventEntry }) {
 function EventsPage() {
   const [typeFilter, setTypeFilter] = useState<string>("all");
 
-  const { data, isLoading, error } = useWorldEventsRange({ limit: 100 });
-  const events = data?.data ?? [];
-
-  // 按类型过滤
-  const filteredEvents = useMemo(() => {
-    if (typeFilter === "all") return events;
-    return events.filter((e) => e.event_type === typeFilter);
-  }, [events, typeFilter]);
+  // 服务端按 event_type 下推过滤，防止高频 time/scene 事件占满最近 100 条把稀缺 bulletin/event/weather 挤出视野；
+  // 切换为 "all" 时与全局基线查询复用同一缓存键，零多余请求
+  const { data: allData } = useWorldEventsRange({ limit: 100 });
+  const { data, isLoading, error } = useWorldEventsRange(
+    typeFilter === "all" ? { limit: 100 } : { limit: 100, event_type: typeFilter },
+  );
+  const allEvents = allData?.data ?? [];
+  const filteredEvents = data?.data ?? [];
 
   // 按 tick_id 分组（降序），每个 Tick 下事件聚合
   const groupedByTick = useMemo(() => {
@@ -223,14 +223,17 @@ function EventsPage() {
     return Array.from(map.entries()).sort((a, b) => b[0] - a[0]);
   }, [filteredEvents]);
 
-  // 类型统计
+  // 类型统计（基于最近 100 条全局事件窗口，命中单类型查询时以实时返回数为准）
   const typeCounts = useMemo(() => {
     const counts: Record<string, number> = {};
-    for (const ev of events) {
+    for (const ev of allEvents) {
       counts[ev.event_type] = (counts[ev.event_type] ?? 0) + 1;
     }
+    if (typeFilter !== "all" && data !== undefined) {
+      counts[typeFilter] = filteredEvents.length;
+    }
     return counts;
-  }, [events]);
+  }, [allEvents, data, filteredEvents.length, typeFilter]);
 
   return (
     <div className="space-y-6 animate-fade-in-up">
@@ -244,9 +247,9 @@ function EventsPage() {
 
       {/* 顶部统计 */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <StatCard title="事件总数" value={events.length} icon="📊" color="sakura" />
+        <StatCard title="近期总事件" value={allEvents.length} icon="📊" color="sakura" />
         <StatCard title="Tick 数" value={groupedByTick.length} icon="⏱️" color="sky" />
-        <StatCard title="已筛选" value={filteredEvents.length} icon="🔍" color="twilight" />
+        <StatCard title="当前结果" value={filteredEvents.length} icon="🔍" color="twilight" />
         <StatCard title="类型数" value={Object.keys(typeCounts).length} icon="🏷️" color="sakura" />
       </div>
 
@@ -254,7 +257,7 @@ function EventsPage() {
       <GlassCard hover={false}>
         <div className="flex flex-wrap gap-2">
           {filterTabs.map((tab) => {
-            const count = tab.key === "all" ? events.length : (typeCounts[tab.key] ?? 0);
+            const count = tab.key === "all" ? allEvents.length : (typeCounts[tab.key] ?? 0);
             const active = typeFilter === tab.key;
             return (
               <button
@@ -284,11 +287,11 @@ function EventsPage() {
       {isLoading && <LoadingSpinner text="正在加载世界事件..." />}
       {error && <ErrorDisplay error={error} />}
 
-      {!isLoading && !error && events.length === 0 && (
+      {!isLoading && !error && typeFilter === "all" && filteredEvents.length === 0 && (
         <EmptyState icon="⏱️" title="暂无世界事件" subtitle="世界引擎运行后将在此产生事件记录" />
       )}
 
-      {!isLoading && !error && events.length > 0 && filteredEvents.length === 0 && (
+      {!isLoading && !error && typeFilter !== "all" && filteredEvents.length === 0 && (
         <EmptyState icon="🔍" title="该类型暂无事件" subtitle="尝试切换为「全部」查看" />
       )}
 
@@ -329,14 +332,14 @@ function EventsPage() {
       )}
 
       {/* 说明 */}
-      {!isLoading && events.length > 0 && (
+      {!isLoading && filteredEvents.length > 0 && (
         <GlassCard hover={false}>
           <div className="flex items-start gap-3 text-sm text-twilight-400">
             <Layers className="w-5 h-5 text-sakura-400 mt-0.5 shrink-0" />
             <div>
               <div className="font-medium text-twilight-500 mb-1">事件说明</div>
               <ul className="space-y-1">
-                <li>• 🕐时间 / 🌤️天气 / 📍场景 / 📦资源 / ✨事件 五类</li>
+                <li>• 🕐时间 / 🌤️天气 / 📍场景 / 📦资源 / ✨事件 / 📢公告 六类</li>
                 <li>• 事件按 Tick 分组聚合，相同 Tick 下的事件归并展示</li>
                 <li>• 使用上方标签可按事件类型筛选</li>
               </ul>

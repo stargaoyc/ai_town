@@ -48,6 +48,16 @@ const sourceTypeMap: Record<string, { label: string; color: string; emoji: strin
     color: "bg-twilight-100 text-twilight-500 border-twilight-200/50",
     emoji: "💭",
   },
+  gossip: {
+    label: "传闻",
+    color: "bg-amber-100 text-amber-700 border-amber-200/50",
+    emoji: "🗣️",
+  },
+  archive: {
+    label: "归档",
+    color: "bg-emerald-100 text-emerald-700 border-emerald-200/50",
+    emoji: "🗂️",
+  },
 };
 
 // 格式化时间（防御非法时间戳返回空串）
@@ -150,7 +160,8 @@ function VectorSearchPage() {
                   <option value={ALL_CHARACTERS}>🌐 全部角色（跨角色检索）</option>
                   {characters.map((char) => (
                     <option key={char.id} value={char.id}>
-                      {char.name}（{char.id}）
+                      {char.name}
+                      {char.occupation ? `（${char.occupation}）` : ""}
                     </option>
                   ))}
                 </select>

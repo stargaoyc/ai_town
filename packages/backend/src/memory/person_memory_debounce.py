@@ -78,23 +78,29 @@ def schedule_debounced_person_memory_update(
         prev_task.cancel()
 
     async def _flush_after_delay() -> None:
-        await asyncio.sleep(delay)
-        turns = _debounce_buffers.pop(key, [])
-        _debounce_tasks.pop(key, None)
-        if not turns:
-            return
-        merged_user = "\n".join(u for u, _r, _mid in turns)[-800:]
-        merged_reply = "\n".join(r for _u, r, _mid in turns)[-800:]
-        latest_msg_id = next((mid for _u, _r, mid in reversed(turns) if mid is not None), None)
-        await service.update_memory(
-            character_id=character_id,
-            character_name=character_name,
-            user_id=user_id,
-            platform=platform,
-            user_message=merged_user,
-            character_reply=merged_reply,
-            source_message_id=latest_msg_id,
-        )
+        current = asyncio.current_task()
+        try:
+            await asyncio.sleep(delay)
+            turns = _debounce_buffers.pop(key, [])
+            if _debounce_tasks.get(key) is current:
+                _debounce_tasks.pop(key, None)
+            if not turns:
+                return
+            merged_user = "\n".join(u for u, _r, _mid in turns)[-800:]
+            merged_reply = "\n".join(r for _u, r, _mid in turns)[-800:]
+            latest_msg_id = next((mid for _u, _r, mid in reversed(turns) if mid is not None), None)
+            await service.update_memory(
+                character_id=character_id,
+                character_name=character_name,
+                user_id=user_id,
+                platform=platform,
+                user_message=merged_user,
+                character_reply=merged_reply,
+                source_message_id=latest_msg_id,
+            )
+        finally:
+            if _debounce_tasks.get(key) is current:
+                _debounce_tasks.pop(key, None)
 
     task = spawn_background(_flush_after_delay(), name=f"person_memory_debounce:{character_id}:{user_id}")
     _debounce_tasks[key] = task

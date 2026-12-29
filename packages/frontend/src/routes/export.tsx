@@ -53,6 +53,13 @@ function formatTime(dateStr: string): string {
   });
 }
 
+const CQ_CODE_PATTERN = /\[CQ:[^\]]+\]/g;
+
+function cleanCQCodes(text: string): string {
+  if (!text) return "";
+  return text.replace(CQ_CODE_PATTERN, "").trim();
+}
+
 // 将消息列表转换为 Markdown 格式
 function toMarkdown(messages: Message[], characterName: string): string {
   const header = `# 聊天记录 — ${characterName}\n\n> 导出时间：${new Date().toLocaleString("zh-CN")}\n> 消息总数：${messages.length}\n\n---\n\n`;
@@ -60,7 +67,8 @@ function toMarkdown(messages: Message[], characterName: string): string {
     .map((m) => {
       const time = formatTime(m.created_at);
       const sender = senderLabel(m.sender);
-      return `**[${time}] ${sender}:** ${m.content}`;
+      const text = cleanCQCodes(m.content) || m.content;
+      return `**[${time}] ${sender}:** ${text}`;
     })
     .join("\n\n");
   return header + body + "\n";
@@ -169,7 +177,8 @@ function ExportPage() {
               <option value="">{charsLoading ? "加载角色中..." : "请选择角色"}</option>
               {characters.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.name}（{c.id}）
+                  {c.name}
+                  {c.occupation ? `（${c.occupation}）` : ""}
                 </option>
               ))}
             </select>
@@ -288,7 +297,7 @@ function ExportPage() {
                   <span className="font-semibold text-sakura-600">
                     [{formatTime(m.created_at)}] {senderLabel(m.sender)}:
                   </span>{" "}
-                  <span className="text-twilight-600">{m.content}</span>
+                  <span className="text-twilight-600">{cleanCQCodes(m.content) || m.content}</span>
                 </div>
               ))}
             </div>

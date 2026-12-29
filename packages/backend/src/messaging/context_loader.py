@@ -502,7 +502,16 @@ class ChatContextMixin:
             return
 
         if last_compressed_at is not None:
-            uncompressed = [m for m in all_recent if m.created_at and m.created_at > last_compressed_at]
+            last_cmp_filter = (
+                last_compressed_at if last_compressed_at.tzinfo is not None else last_compressed_at.replace(tzinfo=UTC)
+            )
+            uncompressed = [
+                m
+                for m in all_recent
+                if m.created_at
+                and (m.created_at if m.created_at.tzinfo is not None else m.created_at.replace(tzinfo=UTC))
+                > last_cmp_filter
+            ]
         else:
             uncompressed = list(all_recent)
 
@@ -525,10 +534,25 @@ class ChatContextMixin:
             and not (isinstance((extra := getattr(m, "extra_data", None)), dict) and extra.get("incognito"))
         ]
         if not lines:
-            # 待压缩段全为无痕或系统消息：仅推进水位线跳过，不把无痕内容写入长期摘要
+            # 待压缩段全为无痕或系统消息：仅推进水位线跳过，不把无痕内容写入长期摘要（同时守卫并发重置）
             compressed_times = [m.created_at for m in to_compress if getattr(m, "created_at", None) is not None]
             if compressed_times:
-                existing_context["compressed_at"] = max(compressed_times).isoformat()
+                skip_wm = max(compressed_times)
+                skip_wm_cmp = skip_wm if skip_wm.tzinfo is not None else skip_wm.replace(tzinfo=UTC)
+                if hasattr(self.conversation_repo, "get_by_id"):
+                    fresh_conv = await self.conversation_repo.get_by_id(conversation.id)
+                    fresh_ctx = getattr(fresh_conv, "context", None) if fresh_conv is not None else None
+                    raw_fresh_ts = fresh_ctx.get("compressed_at") if isinstance(fresh_ctx, dict) else None
+                    if isinstance(raw_fresh_ts, str) and raw_fresh_ts:
+                        try:
+                            fresh_dt = datetime.fromisoformat(raw_fresh_ts)
+                            fresh_cmp = fresh_dt if fresh_dt.tzinfo is not None else fresh_dt.replace(tzinfo=UTC)
+                            if fresh_cmp >= skip_wm_cmp:
+                                await self.conversation_repo.touch_last_message(conversation.id)
+                                return
+                        except ValueError:
+                            pass
+                existing_context["compressed_at"] = skip_wm.isoformat()
                 await self.conversation_repo.update_context(
                     conversation_id=conversation.id,
                     context=existing_context,

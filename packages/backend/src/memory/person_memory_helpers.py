@@ -418,8 +418,9 @@ async def reset_all_memory_in_db(
             existing_ctx = dict(conv.context) if isinstance(conv.context, dict) else {}
             had_summary = bool(existing_ctx.get("summary") or existing_ctx.get("compressed_count"))
             cleaned_ctx = {k: v for k, v in existing_ctx.items() if k not in ("summary", "compressed_count")}
-            # 将水位线锚定至重置时刻，确保重置前的历史聊天记录不会被下轮 _maybe_compress_context 重新摘要复活
+            # 将水位线锚定至重置时刻：compressed_at 防旧消息被重新压缩复活，reset_at 阻断旧历史直灌 LLM Prompt
             cleaned_ctx["compressed_at"] = now.isoformat()
+            cleaned_ctx["reset_at"] = now.isoformat()
             conv.context = cleaned_ctx
             if had_summary:
                 summaries_cleared += 1

@@ -528,6 +528,27 @@ class MessageService(ChatContextMixin):
                 for m in history
                 if not (isinstance((extra := getattr(m, "extra_data", None)), dict) and extra.get("incognito"))
             ]
+        # 若用户执行过「重新认识」重置记忆，排除重置时刻之前的历史消息进入 LLM Prompt（聊天记录本身仍保留在库中）
+        conv_ctx = getattr(conversation, "context", None)
+        raw_reset_at = conv_ctx.get("reset_at") if isinstance(conv_ctx, dict) else None
+        if isinstance(raw_reset_at, str) and raw_reset_at.strip():
+            from datetime import UTC, datetime
+
+            try:
+                reset_dt = datetime.fromisoformat(raw_reset_at.strip())
+                if reset_dt.tzinfo is None:
+                    reset_dt = reset_dt.replace(tzinfo=UTC)
+                filtered_history = []
+                for m in history:
+                    msg_ts = getattr(m, "created_at", None)
+                    if msg_ts is None:
+                        continue
+                    cmp_ts = msg_ts.replace(tzinfo=UTC) if msg_ts.tzinfo is None else msg_ts
+                    if cmp_ts > reset_dt:
+                        filtered_history.append(m)
+                history = filtered_history
+            except ValueError:
+                pass
         history = history[-DEFAULT_HISTORY_LIMIT:]
 
         context = await self._build_context(

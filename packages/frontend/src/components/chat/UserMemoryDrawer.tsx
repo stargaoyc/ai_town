@@ -253,24 +253,35 @@ export function UserMemoryDrawer({ open, characterId, userId, onClose }: UserMem
           <div className="space-y-1 max-h-28 overflow-y-auto pr-1">
             {commitments.map((c) => {
               const done = c.status === "completed";
+              const expired = c.status === "expired";
+              const abandoned = c.status === "abandoned";
+              const muted = done || expired || abandoned;
+              const statusLabel = done
+                ? "已兑现"
+                : expired
+                  ? "已过期"
+                  : abandoned
+                    ? "已取消"
+                    : `进行中 ${c.progress}%`;
+              const statusClass = done
+                ? "bg-emerald-50 text-emerald-600 border-emerald-200/70"
+                : expired || abandoned
+                  ? "bg-twilight-50 text-twilight-400 border-twilight-200/70"
+                  : "bg-amber-50 text-amber-700 border-amber-200/70";
               return (
                 <div
                   key={c.id}
                   className="flex items-center justify-between gap-2 rounded-lg bg-white/75 px-2.5 py-1.5 border border-white/70"
                 >
                   <span
-                    className={`truncate ${done ? "line-through text-twilight-400" : "text-twilight-600 font-medium"}`}
+                    className={`truncate ${muted ? "line-through text-twilight-400" : "text-twilight-600 font-medium"}`}
                   >
                     {c.title}
                   </span>
                   <span
-                    className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] border ${
-                      done
-                        ? "bg-emerald-50 text-emerald-600 border-emerald-200/70"
-                        : "bg-amber-50 text-amber-700 border-amber-200/70"
-                    }`}
+                    className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] border ${statusClass}`}
                   >
-                    {done ? "已兑现" : `进行中 ${c.progress}%`}
+                    {statusLabel}
                   </span>
                 </div>
               );

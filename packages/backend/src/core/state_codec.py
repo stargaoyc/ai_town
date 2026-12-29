@@ -64,10 +64,16 @@ def decode_state_value(key: str, value: bytes | str) -> Any:
             return 0.0 if key == "mood_valence" else 0.35
     if key in _COMPOSITE_KEYS:
         try:
-            return json.loads(text)
+            parsed = json.loads(text)
         except (json.JSONDecodeError, ValueError):
             logger.warning("state_decode_failed", key=key, raw=text[:200])
             return {} if key == "inventory" else None
+        if isinstance(parsed, dict):
+            return parsed
+        if parsed is None and key == "current_action":
+            return None
+        logger.warning("state_decode_non_dict", key=key, raw=text[:200])
+        return {} if key == "inventory" else None
     stripped = text.strip()
     if len(stripped) >= 2 and stripped.startswith('"') and stripped.endswith('"'):
         try:

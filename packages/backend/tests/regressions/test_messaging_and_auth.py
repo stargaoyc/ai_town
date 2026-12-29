@@ -1719,3 +1719,193 @@ class TestMessagingNotificationsAndEventBusRegressions:
         pairs = await loops_mod.run_person_memory_compaction(session_factory=_compaction_factory)
         assert pairs == 0
         assert write_execs == []
+
+    async def test_reset_at_history_filter_debounce_cleanup_plan_updated_at_empty_vec_state_codec_and_api_key_roles(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from datetime import UTC, datetime, timedelta
+
+        import src.memory.person_memory_debounce as debounce_mod
+        from src.auth.api_keys import APIKeyManager
+        from src.core.state_codec import decode_state_value
+        from src.db.repositories.plan_repo import PlanRepository
+        from src.db.repositories.reflection_repo import ReflectionRepository
+        from src.messaging.context_loader import CONTEXT_COMPRESS_THRESHOLD, ChatContextMixin
+        from src.messaging.service import MessageService
+
+        # 1. PlanRepository.update_plan / update_plan_scoped 显式推进 updated_at
+        plan_sqls: list[str] = []
+
+        class _PlanSess:
+            async def execute(self, stmt: Any) -> Any:
+                plan_sqls.append(str(stmt))
+                return SimpleNamespace(rowcount=1)
+
+            async def flush(self) -> None:
+                return None
+
+        p_repo = PlanRepository(cast(Any, _PlanSess()))
+        await p_repo.update_plan(UUID(int=1), progress=50)
+        assert await p_repo.update_plan_scoped(UUID(int=1), CHAR_ID, status="completed") is True
+        assert len(plan_sqls) == 2 and all("updated_at" in sql for sql in plan_sqls)
+
+        # 2. ReflectionRepository 空向量安全返回，不拼接无效 '[]'::halfvec
+        r_repo = ReflectionRepository(cast(Any, SimpleNamespace()))
+        assert await r_repo.find_paraphrase_duplicate(CHAR_ID, []) is False
+        assert await r_repo.search_semantic(CHAR_ID, []) == []
+
+        # 3. person_memory_debounce 异常退出时安全释放 _debounce_tasks 映射，不误删后来者
+        debounce_mod._debounce_buffers.clear()
+        debounce_mod._debounce_tasks.clear()
+
+        class _BoomPMService:
+            async def update_memory(self, **_kw: Any) -> None:
+                raise RuntimeError("pm_boom")
+
+        monkeypatch.setattr("src.config.settings.person_memory_debounce_seconds", 0.01)
+        debounce_mod.schedule_debounced_person_memory_update(
+            service=cast(Any, _BoomPMService()),
+            character_id=CHAR_ID,
+            character_name="林汐",
+            user_id="resident",
+            platform="web",
+            user_message="hi",
+            character_reply="hello",
+        )
+        await asyncio.sleep(0.05)
+        assert (CHAR_ID, "resident") not in debounce_mod._debounce_tasks
+
+        # 4. MessageService 在 conversation.context.reset_at 存在时过滤重置前旧消息不入 Prompt
+        reset_time = datetime(2026, 12, 28, 12, 0, tzinfo=UTC)
+        old_msg = SimpleNamespace(
+            id=UUID(int=10), sender="user", content="重置前秘密", created_at=reset_time - timedelta(minutes=5)
+        )
+        new_msg = SimpleNamespace(
+            id=UUID(int=11), sender="user", content="重置后问候", created_at=reset_time + timedelta(minutes=1)
+        )
+        cur_msg = SimpleNamespace(
+            id=UUID(int=12), sender="user", content="你好呀", created_at=reset_time + timedelta(minutes=2)
+        )
+        seen_history: list[Any] = []
+
+        class _ResetConvRepo:
+            async def get_or_create(self, **_kw: Any) -> Any:
+                return SimpleNamespace(
+                    id=UUID(int=99),
+                    user_id="resident",
+                    character_id=CHAR_ID,
+                    context={"reset_at": reset_time.isoformat(), "compressed_at": reset_time.isoformat()},
+                )
+
+            async def touch_last_message(self, _cid: UUID) -> None:
+                return None
+
+        class _ResetMsgRepo:
+            async def add(self, **kw: Any) -> Any:
+                return cur_msg if kw.get("sender") == "user" else SimpleNamespace(id=UUID(int=13))
+
+            async def list_recent(self, **_kw: Any) -> list[Any]:
+                return [old_msg, new_msg, cur_msg]
+
+            async def list_by_conversation(self, **_kw: Any) -> list[Any]:
+                return []
+
+        class _ResetCharRepo:
+            async def get_character_with_state(self, _cid: UUID) -> Any:
+                return (
+                    SimpleNamespace(id=CHAR_ID, name="林汐", traits={}, backstory=""),
+                    SimpleNamespace(location="home"),
+                )
+
+        class _DummySess:
+            async def commit(self) -> None:
+                return None
+
+        svc = MessageService(
+            session=cast(Any, _DummySess()),
+            llm=cast(Any, SimpleNamespace()),
+            prompts=cast(Any, SimpleNamespace()),
+            redis=None,
+        )
+        svc.conversation_repo = cast(Any, _ResetConvRepo())
+        svc.message_repo = cast(Any, _ResetMsgRepo())
+        svc.character_repo = cast(Any, _ResetCharRepo())
+
+        async def _fake_build_context(**kw: Any) -> dict[str, Any]:
+            seen_history.extend(kw["history"])
+            return {"name": "林汐"}
+
+        async def _fake_gen_reply(**_kw: Any) -> tuple[str, int, float, str | None]:
+            return ("你好，很高兴认识你！", 10, 0.0, None)
+
+        monkeypatch.setattr(svc, "_build_context", _fake_build_context)
+        monkeypatch.setattr(svc, "_generate_reply", _fake_gen_reply)
+        await svc.handle_user_message(CHAR_ID, "resident", "web", "你好呀", incognito=True)
+        assert [m.content for m in seen_history] == ["重置后问候"]
+
+        # 5. ChatContextMixin._maybe_compress_context 兼容 naive/aware 时间比较，且全无痕分支守卫并发重置
+        touched: list[UUID] = []
+        updated_ctxs: list[dict[str, Any]] = []
+
+        async def _touch_msg(cid: UUID) -> None:
+            touched.append(cid)
+
+        async def _update_ctx(**kw: Any) -> None:
+            updated_ctxs.append(kw["context"])
+
+        class _CompressHost(ChatContextMixin):
+            def __init__(self) -> None:
+                self.session = cast(Any, _DummySess())
+                self.llm = cast(Any, SimpleNamespace())
+                self.prompts = cast(Any, SimpleNamespace())
+                self.redis = None
+                self.conversation_repo = cast(
+                    Any,
+                    SimpleNamespace(
+                        get_by_id=lambda _id: async_val(
+                            SimpleNamespace(context={"compressed_at": (reset_time + timedelta(hours=1)).isoformat()})
+                        ),
+                        touch_last_message=_touch_msg,
+                        update_context=_update_ctx,
+                    ),
+                )
+                self.message_repo = cast(
+                    Any,
+                    SimpleNamespace(
+                        list_by_conversation=lambda **_kw: async_val(
+                            [
+                                SimpleNamespace(
+                                    sender="user",
+                                    content="无痕内容",
+                                    extra_data={"incognito": True},
+                                    created_at=reset_time + timedelta(seconds=i),
+                                )
+                                for i in range(1, CONTEXT_COMPRESS_THRESHOLD + 2)
+                            ]
+                        )
+                    ),
+                )
+
+        conv_naive_wm = SimpleNamespace(
+            id=UUID(int=77),
+            context={"compressed_at": (reset_time - timedelta(minutes=1)).replace(tzinfo=None).isoformat()},
+        )
+        await _CompressHost()._maybe_compress_context(cast(Any, conv_naive_wm), cast(Any, SimpleNamespace(name="林汐")))
+        assert updated_ctxs == [] and touched == [UUID(int=77)]
+
+        # 6. state_codec 拦截非字典 JSON 损坏值 + APIKeyManager 兼容 bytearray 与角色白名单归一化
+        assert decode_state_value("inventory", "null") == {}
+        assert decode_state_value("inventory", "123") == {}
+        assert decode_state_value("current_action", '"not-a-dict"') is None
+        assert decode_state_value("current_action", "null") is None
+
+        km = APIKeyManager()
+        bad_role_key = km.generate_key("u1", role="SUPERADMIN")
+        assert (km.validate_key(bad_role_key) or {})["role"] == "viewer"
+
+        class _BytearrayKeyRedis:
+            async def hget(self, _k: str, _f: str) -> bytearray:
+                return bytearray(json.dumps({"user_id": "bot", "role": "ADMIN"}).encode("utf-8"))
+
+        validated = await km.validate_key_async("sk-remote", redis=_BytearrayKeyRedis())
+        assert validated is not None and validated["role"] == "admin"

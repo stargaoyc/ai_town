@@ -28,7 +28,7 @@ const item = {
 
 function WorldPage() {
   const { data: world, isLoading, error } = useWorld();
-  const { data: actionsData } = useActions();
+  const { data: actionsData, isLoading: actionsLoading, error: actionsError } = useActions();
 
   return (
     <div className="space-y-6 animate-fade-in-up">
@@ -79,26 +79,32 @@ function WorldPage() {
             <h3 className="font-semibold text-sakura-600 mb-4 flex items-center gap-2 text-lg">
               <Target className="w-5 h-5" /> 可用 Action
             </h3>
-            {actionsData?.data?.length === 0 && <EmptyState icon="🎯" title="暂无 Action" />}
-            <div className="grid md:grid-cols-2 gap-3">
-              {actionsData?.data?.map((action) => (
-                <motion.div
-                  key={action.id}
-                  whileHover={{ scale: 1.02, y: -2 }}
-                  className="p-4 rounded-2xl bg-white/30 border border-white/20 hover:bg-white/50 hover:shadow-soft transition-all cursor-default"
-                >
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="font-semibold text-sakura-600">{action.name}</span>
-                    <span className="px-2.5 py-0.5 rounded-full text-xs bg-twilight-100 text-twilight-500 font-medium">
-                      {action.category}
-                    </span>
-                  </div>
-                  {action.description && (
-                    <p className="text-sm text-twilight-400 mt-1">{action.description}</p>
-                  )}
-                </motion.div>
-              )) ?? <p className="text-sm text-twilight-400">加载中...</p>}
-            </div>
+            {actionsLoading && <SkeletonList count={1} />}
+            {actionsError && <ErrorDisplay error={actionsError} />}
+            {!actionsLoading && !actionsError && actionsData?.data?.length === 0 && (
+              <EmptyState icon="🎯" title="暂无 Action" />
+            )}
+            {actionsData && actionsData.data.length > 0 && (
+              <div className="grid md:grid-cols-2 gap-3">
+                {actionsData.data.map((action) => (
+                  <motion.div
+                    key={action.id}
+                    whileHover={{ scale: 1.02, y: -2 }}
+                    className="p-4 rounded-2xl bg-white/30 border border-white/20 hover:bg-white/50 hover:shadow-soft transition-all cursor-default"
+                  >
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="font-semibold text-sakura-600">{action.name}</span>
+                      <span className="px-2.5 py-0.5 rounded-full text-xs bg-twilight-100 text-twilight-500 font-medium">
+                        {action.category}
+                      </span>
+                    </div>
+                    {action.description && (
+                      <p className="text-sm text-twilight-400 mt-1">{action.description}</p>
+                    )}
+                  </motion.div>
+                ))}
+              </div>
+            )}
           </GlassCard>
         </motion.div>
       </motion.div>

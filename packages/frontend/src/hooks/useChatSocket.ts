@@ -86,6 +86,7 @@ export function useChatSocket(
     }
 
     let disposed = false;
+    let authRejected = false;
     let retryCount = 0;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let pingTimer: ReturnType<typeof setInterval> | null = null;
@@ -106,6 +107,7 @@ export function useChatSocket(
     };
 
     const connect = () => {
+      clearRetryTimer();
       if (disposed) return;
       setStatus("connecting");
       const proto = window.location.protocol === "https:" ? "wss" : "ws";
@@ -172,6 +174,7 @@ export function useChatSocket(
         optionsRef.current?.onSettled?.();
         // 1008（策略/鉴权拒绝）属于确定性凭证失效，停止指数重连风暴
         if (event.code === 1008) {
+          authRejected = true;
           optionsRef.current?.onError?.("会话鉴权已失效，请重新登录");
           return;
         }
@@ -183,10 +186,21 @@ export function useChatSocket(
       };
     };
 
+    const handleOnline = () => {
+      if (disposed || authRejected) return;
+      if (!ws || ws.readyState === WebSocket.CLOSED) {
+        clearRetryTimer();
+        retryCount = 0;
+        connect();
+      }
+    };
+    window.addEventListener("online", handleOnline);
+
     connect();
 
     return () => {
       disposed = true;
+      window.removeEventListener("online", handleOnline);
       clearRetryTimer();
       clearPingTimer();
       if (ws) {
