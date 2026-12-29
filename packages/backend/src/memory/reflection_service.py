@@ -243,9 +243,10 @@ class ReflectionService:
                 },
             },
         )
+        raw_metas = result.get("metas") if isinstance(result, dict) else None
         metas = [
             m
-            for m in result.get("metas", [])
+            for m in (raw_metas if isinstance(raw_metas, list) else [])
             if isinstance(m, dict) and isinstance(m.get("meta_summary"), str) and m["meta_summary"].strip()
         ]
         if not metas:
@@ -329,7 +330,8 @@ class ReflectionService:
         """解析主题输出：过滤非法条目，memory_ids 收敛到 [1, total] 且去重"""
         themes: list[dict[str, Any]] = []
         seen_summaries: set[str] = set()
-        for item in result.get("reflections", []):
+        raw_reflections = result.get("reflections") if isinstance(result, dict) else None
+        for item in raw_reflections if isinstance(raw_reflections, list) else []:
             if not isinstance(item, dict):
                 continue
             summary = item.get("summary")
@@ -553,9 +555,10 @@ class ReflectionService:
                 },
             },
         )
+        raw_metas = result.get("metas") if isinstance(result, dict) else None
         metas = [
             m
-            for m in result.get("metas", [])
+            for m in (raw_metas if isinstance(raw_metas, list) else [])
             if isinstance(m, dict) and isinstance(m.get("meta_summary"), str) and m["meta_summary"].strip()
         ]
         if not metas:

@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-import asyncio
+import time
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -15,114 +15,44 @@ from uuid import UUID
 from sqlalchemy import select, update
 from structlog import get_logger
 
-from src.config import settings
 from src.db.models import PersonMemory, PersonMemoryEntry
 from src.memory.admission import TrustLevel, admit_memory_text, classify_user_fact_trust
+from src.memory.person_memory_debounce import (
+    _debounce_buffers as _debounce_buffers,
+)
+from src.memory.person_memory_debounce import (
+    _debounce_tasks as _debounce_tasks,
+)
+from src.memory.person_memory_debounce import (
+    cancel_character_person_memory_debounces as cancel_character_person_memory_debounces,
+)
+from src.memory.person_memory_debounce import (
+    cancel_pending_person_memory_debounce as cancel_pending_person_memory_debounce,
+)
+from src.memory.person_memory_debounce import (
+    schedule_debounced_person_memory_update as schedule_debounced_person_memory_update,
+)
 from src.memory.person_memory_helpers import (
     bigram_select,
     build_source_quote,
     char_bigrams,
     cosine_similarity,
     describe_intimacy_stage,
+    extract_source_quote,
     get_top_users_context_in_db,
     invalidate_derived_summaries_in_db,
     materialize_commitments_in_db,
     parse_memory_response_v3,
+    record_memory_reset_watermark,
     reset_all_memory_in_db,
     resolve_commitment_deadline,
     resolve_invalidate_ids,
     upsert_person_memory_in_db,
+    was_memory_reset_since,
 )
 from src.runtime import get_llm
 
 logger = get_logger(__name__)
-
-
-# 会话轮次防抖缓冲：按 (character_id, user_id) 合并短时间连发的多轮消息，降低重复 LLM 抽取与写竞争
-_debounce_buffers: dict[tuple[UUID, str], list[tuple[str, str, UUID | None]]] = {}
-_debounce_tasks: dict[tuple[UUID, str], asyncio.Task[Any]] = {}
-
-
-def cancel_pending_person_memory_debounce(character_id: UUID, user_id: str) -> bool:
-    """取消并清空指定 (character_id, user_id) 尚未落盘的防抖缓冲，防重置记忆后旧对话延迟回写复活。"""
-    key = (character_id, user_id)
-    had_pending = bool(_debounce_buffers.pop(key, None))
-    prev_task = _debounce_tasks.pop(key, None)
-    if prev_task is not None and not prev_task.done():
-        prev_task.cancel()
-        had_pending = True
-    return had_pending
-
-
-def cancel_character_person_memory_debounces(character_id: UUID) -> int:
-    """删除角色时清空该角色名下所有尚未刷盘的防抖缓冲，避免 2 秒后触发孤立外键写入告警。"""
-    target_keys = [k for k in set(_debounce_buffers) | set(_debounce_tasks) if k[0] == character_id]
-    cancelled = 0
-    for cid, uid in target_keys:
-        if cancel_pending_person_memory_debounce(cid, uid):
-            cancelled += 1
-    return cancelled
-
-
-def schedule_debounced_person_memory_update(
-    *,
-    service: PersonMemoryService,
-    character_id: UUID,
-    character_name: str,
-    user_id: str,
-    platform: str,
-    user_message: str,
-    character_reply: str,
-    source_message_id: UUID | None = None,
-    debounce_seconds: float | None = None,
-) -> asyncio.Task[Any]:
-    """按配置窗口防抖合并同一用户的连续对话后统一抽取 Person Memory（0 秒时退化为立即异步执行）。"""
-    from src.core.background import spawn_background
-
-    delay = settings.person_memory_debounce_seconds if debounce_seconds is None else debounce_seconds
-    if delay <= 0:
-        return spawn_background(
-            service.update_memory(
-                character_id=character_id,
-                character_name=character_name,
-                user_id=user_id,
-                platform=platform,
-                user_message=user_message,
-                character_reply=character_reply,
-                source_message_id=source_message_id,
-            ),
-            name=f"person_memory_update:{character_id}",
-        )
-
-    key = (character_id, user_id)
-    _debounce_buffers.setdefault(key, []).append((user_message, character_reply, source_message_id))
-    prev_task = _debounce_tasks.get(key)
-    if prev_task is not None and not prev_task.done():
-        prev_task.cancel()
-
-    async def _flush_after_delay() -> None:
-        await asyncio.sleep(delay)
-        turns = _debounce_buffers.pop(key, [])
-        _debounce_tasks.pop(key, None)
-        if not turns:
-            return
-        merged_user = "\n".join(u for u, _r, _mid in turns)[-800:]
-        merged_reply = "\n".join(r for _u, r, _mid in turns)[-800:]
-        latest_msg_id = next((mid for _u, _r, mid in reversed(turns) if mid is not None), None)
-        await service.update_memory(
-            character_id=character_id,
-            character_name=character_name,
-            user_id=user_id,
-            platform=platform,
-            user_message=merged_user,
-            character_reply=merged_reply,
-            source_message_id=latest_msg_id,
-        )
-
-    task = spawn_background(_flush_after_delay(), name=f"person_memory_debounce:{character_id}:{user_id}")
-    _debounce_tasks[key] = task
-    return task
-
 
 _char_bigrams = char_bigrams
 
@@ -255,8 +185,9 @@ class PersonMemoryService:
         character_id: UUID,
         user_id: str,
     ) -> dict[str, int]:
-        """「重新认识」三层记忆一键清空：取消待刷新防抖缓冲并委托数据库三层清理（保留聊天记录）。"""
+        """「重新认识」三层记忆一键清空：取消待刷新防抖缓冲、记录重置水位线防在途写入复活并清空三层存储。"""
         cancel_pending_person_memory_debounce(character_id, user_id)
+        await record_memory_reset_watermark(character_id, user_id)
         return await reset_all_memory_in_db(self.session_factory, character_id, user_id)
 
     async def confirm_entry(
@@ -334,7 +265,7 @@ class PersonMemoryService:
             session.add(new_entry)
             await session.flush()
 
-            await session.execute(
+            upd_res = await session.execute(
                 update(PersonMemoryEntry)
                 .where(
                     PersonMemoryEntry.id == entry_id,
@@ -344,6 +275,11 @@ class PersonMemoryService:
                 )
                 .values(invalidated_at=now, superseded_by=new_entry.id)
             )
+            # 并发防重复纠正：若旧条目已被另一请求抢先失效，则回滚新建条目避免产生双份记录
+            if getattr(upd_res, "rowcount", None) == 0:
+                if hasattr(session, "rollback"):
+                    await session.rollback()
+                return None
             await session.commit()
 
             result = {
@@ -410,6 +346,8 @@ class PersonMemoryService:
         llm = self._llm or get_llm()
         if not llm:
             return None
+        started_mono = time.monotonic()
+        started_wall = time.time()
 
         existing = await self.get_memory(character_id, user_id)
         existing_content = existing.get("content", "") if existing else "（初次交流）"
@@ -482,9 +420,14 @@ class PersonMemoryService:
                 logger.info("person_memory_all_facts_rejected", character_id=str(character_id), user_id=user_id)
                 return {"appended": 0, "invalidated": 0, "commitments": 0}
 
+            if await was_memory_reset_since(character_id, user_id, started_mono, started_wall):
+                logger.info("person_memory_update_aborted_by_reset", character_id=str(character_id), user_id=user_id)
+                return {"appended": 0, "invalidated": 0, "commitments": 0}
+
             all_tentative = all(t == TrustLevel.USER_TENTATIVE.value for t in fact_trust_levels)
             invalidate_uuids = [] if all_tentative else self._resolve_invalidate_ids(raw_invalidate, active_entries)
-            source_quote = build_source_quote(user_message)
+            fallback_quote = build_source_quote(user_message)
+            fact_quotes = [extract_source_quote(f, user_message) or fallback_quote for f in admitted_facts]
             try:
                 created_ids = await self._append_entries(
                     character_id,
@@ -494,7 +437,9 @@ class PersonMemoryService:
                     invalidate_ids=invalidate_uuids,
                     trust_levels=fact_trust_levels,
                     source_message_id=source_message_id,
-                    source_quote=source_quote,
+                    source_quote=fallback_quote,
+                    source_quotes=fact_quotes,
+                    reset_started=(started_mono, started_wall),
                 )
             except TypeError:
                 created_ids = await self._append_entries(
@@ -505,6 +450,10 @@ class PersonMemoryService:
                     invalidate_ids=invalidate_uuids,
                     trust_levels=fact_trust_levels,
                 )
+            # 若在逐条向量化期间用户触发了「重新认识」，中止后续主档 upsert 与承诺物化，杜绝记忆复活
+            if await was_memory_reset_since(character_id, user_id, started_mono, started_wall):
+                logger.info("person_memory_update_aborted_by_reset", character_id=str(character_id), user_id=user_id)
+                return {"appended": 0, "invalidated": 0, "commitments": 0}
             # 若本轮全为情绪化待确认事实，仅累加互动热度，不覆盖既有结构化 preferences
             await self._upsert_memory(
                 character_id,
@@ -601,9 +550,15 @@ class PersonMemoryService:
         trust_levels: list[str] | None = None,
         source_message_id: UUID | None = None,
         source_quote: str | None = None,
+        source_quotes: list[str | None] | None = None,
+        reset_started: tuple[float, float] | None = None,
     ) -> list[UUID]:
-        """追加事实条目并在同事务内将冲突旧条目标记失效（附带不可变原文锚定 source_message_id / source_quote）。"""
+        """追加事实条目并在同事务内将冲突旧条目标记失效（附带逐条不可变原文锚定 source_message_id / source_quote）。"""
         embedded: list[tuple[str, list[float] | None]] = [(fact, await self._embed_fact(fact)) for fact in facts]
+        if reset_started is not None and await was_memory_reset_since(
+            character_id, user_id, reset_started[0], reset_started[1]
+        ):
+            return []
         now = datetime.now(UTC)
         created_entries: list[PersonMemoryEntry] = []
         async with self.session_factory() as session:
@@ -612,6 +567,9 @@ class PersonMemoryService:
                     trust_levels[idx]
                     if trust_levels is not None and idx < len(trust_levels)
                     else TrustLevel.USER_CLAIMED.value
+                )
+                entry_quote = (
+                    source_quotes[idx] if source_quotes is not None and idx < len(source_quotes) else source_quote
                 )
                 entry = PersonMemoryEntry(
                     character_id=character_id,
@@ -622,7 +580,7 @@ class PersonMemoryService:
                     valid_from=now,
                     trust_level=entry_trust,
                     source_message_id=source_message_id,
-                    source_quote=source_quote,
+                    source_quote=entry_quote,
                 )
                 session.add(entry)
                 created_entries.append(entry)

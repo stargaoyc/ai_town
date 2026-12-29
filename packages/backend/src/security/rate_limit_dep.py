@@ -44,7 +44,8 @@ def rate_limit(
 
             try:
                 payload = decode_token(auth_parts[1].strip())
-                user_id = payload.get("sub", client_ip)
+                sub = str(payload.get("sub") or "").strip()
+                user_id = sub or client_ip
             except Exception:
                 user_id = client_ip
         else:

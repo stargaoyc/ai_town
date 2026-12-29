@@ -48,7 +48,13 @@ class DailyPlanService:
                         continue
                 elif await plan_repo.has_daily_plan_on(char.id, day_key):
                     continue
-                personality = ", ".join((char.traits or {}).get("personality", [])) or "无"
+                raw_pers = (char.traits or {}).get("personality")
+                if isinstance(raw_pers, list):
+                    personality = ", ".join(str(p).strip() for p in raw_pers if p and str(p).strip()) or "无"
+                elif isinstance(raw_pers, str) and raw_pers.strip():
+                    personality = raw_pers.strip()
+                else:
+                    personality = "无"
                 pending_chars.append((char.id, char.name, personality, char.backstory or "无"))
 
         # 阶段二：在数据库事务外调用 LLM 生成计划，成功后逐角色短会话落库
@@ -162,7 +168,8 @@ class DailyPlanService:
 
         items: list[dict[str, Any]] = []
         seen_titles: set[str] = set()
-        for item in result.get("plans", []):
+        raw_plans = result.get("plans") if isinstance(result, dict) else None
+        for item in raw_plans if isinstance(raw_plans, list) else []:
             if len(items) >= _DAILY_PLAN_MAX_PER_CHARACTER:
                 break
             if not isinstance(item, dict):

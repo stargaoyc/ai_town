@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useMemo } from "react";
 import { motion } from "framer-motion";
 import { MessageCircle, User, Bot, Clock } from "lucide-react";
 import {
@@ -11,7 +12,7 @@ import {
   StatusBadge,
 } from "@/components/ui";
 import { ObservabilityHubNav } from "@/components/monitoring/EmergencePanel";
-import { useOnebotMessages } from "@/lib/queries";
+import { useCharacters, useOnebotMessages } from "@/lib/queries";
 import { formatRelativeTime } from "@/lib/format";
 
 export const Route = createFileRoute("/qq-monitor")({
@@ -39,6 +40,14 @@ function cleanCQCodes(text: string): string {
 function QqMonitorPage() {
   // 获取最近 100 条 QQ 消息，hook 内部已设置 30 秒自动刷新
   const { data, isLoading, error } = useOnebotMessages(100);
+  const { data: charactersData } = useCharacters();
+  const characterNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of charactersData?.data ?? []) {
+      map.set(c.id, c.name);
+    }
+    return map;
+  }, [charactersData?.data]);
 
   const messages = data?.data ?? [];
   // 统计用户消息数与角色消息数
@@ -132,7 +141,7 @@ function QqMonitorPage() {
                         </span>
                         {msg.character_id && !isUser && (
                           <span className="text-xs text-twilight-400 px-1.5 py-0.5 rounded-lg bg-white/50">
-                            {msg.character_id}
+                            {characterNameMap.get(msg.character_id) ?? msg.character_id.slice(0, 8)}
                           </span>
                         )}
                         {msg.user_id && isUser && (

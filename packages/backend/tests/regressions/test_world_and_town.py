@@ -5401,3 +5401,204 @@ class TestTownEndpointsRegressions:
         with pytest.raises(ValueError, match="empty data"):
             await llm_client.embed_batch(["hello"])
         await llm_client.close()
+
+    async def test_person_memory_reset_watermark_correct_race_per_fact_quote_null_plans_reflections_rate_sub_and_tts(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from datetime import UTC
+
+        import src.memory.person_memory_debounce as pm_deb_mod
+        import src.memory.person_memory_service as pm_svc_mod
+        import src.security.rate_limit_dep as rl_dep_mod
+        import src.voice.tts as tts_mod
+        from src.auth.jwt_handler import create_token
+        from src.memory.daily_plan_service import DailyPlanService
+        from src.memory.person_memory_helpers import record_memory_reset_watermark
+        from src.memory.person_memory_service import PersonMemoryService
+        from src.memory.reflection_service import ReflectionService
+        from src.voice.tts import OpenAICompatibleTTSProvider
+
+        # 1. person_memory_debounce 抽离后与 person_memory_service 共享同一缓冲字典实例
+        assert pm_svc_mod._debounce_buffers is pm_deb_mod._debounce_buffers
+        assert pm_svc_mod._debounce_tasks is pm_deb_mod._debounce_tasks
+
+        # 2. PersonMemoryService: 逐条向量化期间发生「重新认识」重置时彻底中止落库（不写条目/不 upsert/不建承诺）
+        db_writes = 0
+        upserts = 0
+
+        class _NoWriteSess:
+            def add(self, _o: Any) -> None:
+                nonlocal db_writes
+                db_writes += 1
+
+            async def execute(self, _stmt: Any) -> Any:
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(first=lambda: None), all=lambda: [])
+
+            async def commit(self) -> None:
+                nonlocal db_writes
+                db_writes += 1
+
+        @asynccontextmanager
+        async def _nowrite_sf() -> Any:
+            yield _NoWriteSess()
+
+        class _TwoFactLLM:
+            async def chat(self, *_a: Any, **_kw: Any) -> str:
+                return json.dumps(
+                    {"facts": ["用户喜欢乌龙茶", "用户养了一只三花猫"], "preferences": {"饮品": "乌龙茶"}},
+                    ensure_ascii=False,
+                )
+
+            async def embed(self, _text: str) -> list[float]:
+                # 模拟用户恰好在 embedding I/O 期间点击「重新认识」
+                await record_memory_reset_watermark(CHAR_ID, "reset_user")
+                return [0.1, 0.2]
+
+        stub_prompts = SimpleNamespace(render=lambda *_a, **_kw: "prompt")
+        pm_svc = PersonMemoryService(session_factory=_nowrite_sf, llm_client=_TwoFactLLM(), prompts=stub_prompts)
+
+        async def _spy_upsert(*_a: Any, **_kw: Any) -> None:
+            nonlocal upserts
+            upserts += 1
+
+        monkeypatch.setattr(pm_svc, "_upsert_memory", _spy_upsert)
+        res_aborted = await pm_svc.update_memory(
+            character_id=CHAR_ID,
+            character_name="林汐",
+            user_id="reset_user",
+            platform="web",
+            user_message="我最爱喝乌龙茶。家里还养了一只三花猫。",
+            character_reply="好温馨呀！",
+        )
+        assert res_aborted == {"appended": 0, "invalidated": 0, "commitments": 0}
+        assert db_writes == 0 and upserts == 0
+
+        # 3. 逐条独立原文锚定：两句话抽取两条事实时各自匹配对应原句
+        captured_quotes: list[str | None] = []
+
+        class _QuoteSess:
+            def add(self, obj: Any) -> None:
+                if hasattr(obj, "source_quote"):
+                    captured_quotes.append(obj.source_quote)
+
+            async def execute(self, _stmt: Any) -> Any:
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(first=lambda: None), all=lambda: [])
+
+            async def commit(self) -> None:
+                return None
+
+        @asynccontextmanager
+        async def _quote_sf() -> Any:
+            yield _QuoteSess()
+
+        class _CleanEmbedLLM:
+            async def chat(self, *_a: Any, **_kw: Any) -> str:
+                return json.dumps(
+                    {"facts": ["用户喜欢乌龙茶", "用户养了一只三花猫"], "preferences": {}},
+                    ensure_ascii=False,
+                )
+
+            async def embed(self, _text: str) -> list[float]:
+                return [0.1, 0.2]
+
+        pm_q = PersonMemoryService(session_factory=_quote_sf, llm_client=_CleanEmbedLLM(), prompts=stub_prompts)
+        monkeypatch.setattr(pm_q, "_upsert_memory", lambda *_a, **_kw: async_val(None))
+        await pm_q.update_memory(
+            character_id=CHAR_ID,
+            character_name="林汐",
+            user_id="quote_user",
+            platform="web",
+            user_message="我最爱喝乌龙茶。家里还养了一只三花猫。",
+            character_reply="记住了！",
+        )
+        assert len(captured_quotes) == 2
+        assert "乌龙茶" in (captured_quotes[0] or "") and "三花猫" not in (captured_quotes[0] or "")
+        assert "三花猫" in (captured_quotes[1] or "") and "乌龙茶" not in (captured_quotes[1] or "")
+
+        # 4. correct_entry 并发 rowcount == 0 时回滚并返回 None，防重复纠正
+        rolled_back = False
+
+        class _RaceCorrectSess:
+            def add(self, _o: Any) -> None:
+                return None
+
+            async def flush(self) -> None:
+                return None
+
+            async def rollback(self) -> None:
+                nonlocal rolled_back
+                rolled_back = True
+
+            async def commit(self) -> None:
+                raise AssertionError("should not commit when concurrent update matched 0 rows")
+
+            async def execute(self, stmt: Any) -> Any:
+                sql = str(stmt)
+                if sql.lstrip().upper().startswith("SELECT"):
+                    return SimpleNamespace(
+                        scalar_one_or_none=lambda: SimpleNamespace(id=UUID(int=77), content="旧事实", platform="web")
+                    )
+                return SimpleNamespace(rowcount=0)
+
+        @asynccontextmanager
+        async def _race_sf() -> Any:
+            yield _RaceCorrectSess()
+
+        race_svc = PersonMemoryService(session_factory=_race_sf, llm_client=None)
+        monkeypatch.setattr(race_svc, "_embed_fact", lambda _f: async_val(None))
+        race_out = await race_svc.correct_entry(CHAR_ID, "resident", UUID(int=77), "改喝红茶了")
+        assert race_out is None and rolled_back is True
+
+        # 5. DailyPlanService 与 ReflectionService 对 null 列表与字符串 personality 容错
+        class _NullStructuredLLM:
+            async def structured_output(self, *_a: Any, **_kw: Any) -> dict[str, Any]:
+                return {"plans": None, "reflections": None, "metas": None}
+
+        dp_svc = DailyPlanService(
+            session_factory=lambda: None,
+            llm=_NullStructuredLLM(),
+            prompts=cast(Any, stub_prompts),
+        )
+        assert (
+            await dp_svc._request_daily_plans(
+                char_id=CHAR_ID,
+                char_name="林汐",
+                personality="温柔",
+                backstory="咖啡店店员",
+                world_now=datetime(2026, 12, 28, 7, 0, tzinfo=UTC),
+            )
+            == []
+        )
+        refl_svc = ReflectionService(cast(Any, None), cast(Any, None), cast(Any, None))
+        assert refl_svc._parse_themes({"reflections": None}, total=5) == []
+
+        # 6. rate_limit 遇到空白 sub JWT 回退 client_ip，不共享空桶
+        checked_keys: list[str] = []
+
+        class _SpyLimiter:
+            async def check(self, key: str, _max_req: int, _win: int) -> bool:
+                checked_keys.append(key)
+                return True
+
+        monkeypatch.setattr(rl_dep_mod, "get_rate_limiter", lambda: _SpyLimiter())
+        dep = rl_dep_mod.rate_limit("msg_send", 10, 60)
+        fake_req = SimpleNamespace(
+            client=SimpleNamespace(host="10.0.0.9"),
+            headers={"authorization": f"Bearer {create_token('   ')}"},
+        )
+        await dep(cast(Any, fake_req))
+        assert checked_keys == ["msg_send:10.0.0.9"]
+
+        # 7. OpenAICompatibleTTSProvider 拒绝上游 HTTP 200 application/json 假音频响应
+        class _FakeJsonTTSClient:
+            async def post(self, *_a: Any, **_kw: Any) -> Any:
+                return SimpleNamespace(
+                    content=b'{"error":"bad voice"}',
+                    headers={"content-type": "application/json"},
+                    raise_for_status=lambda: None,
+                )
+
+        monkeypatch.setattr(tts_mod, "_get_shared_http_client", lambda: _FakeJsonTTSClient())
+        tts_provider = OpenAICompatibleTTSProvider(base_url="https://tts.example.com/v1", api_key="sk-test")
+        with pytest.raises(RuntimeError, match="non-audio response"):
+            await tts_provider.synthesize("你好世界")

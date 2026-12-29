@@ -86,7 +86,7 @@ function PersonMemoryPage() {
     return memories.filter(
       (m) =>
         m.user_id.toLowerCase().includes(q) ||
-        m.content.toLowerCase().includes(q) ||
+        (m.content || "").toLowerCase().includes(q) ||
         (m.platform || "").toLowerCase().includes(q),
     );
   }, [memories, searchQuery]);
@@ -208,8 +208,12 @@ function PersonMemoryPage() {
 
                   <div className="flex items-start gap-2">
                     <Heart className="w-4 h-4 text-sakura-400 mt-0.5 shrink-0" />
-                    <p className="text-sm text-twilight-700 leading-relaxed whitespace-pre-wrap flex-1">
-                      {memory.content}
+                    <p
+                      className={`text-sm leading-relaxed whitespace-pre-wrap flex-1 ${
+                        memory.content ? "text-twilight-700" : "text-twilight-400 italic"
+                      }`}
+                    >
+                      {memory.content || "（长期印象尚未压缩生成，近期事实保存在逐条记忆中）"}
                     </p>
                   </div>
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import math
 import re
+import time
+from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -18,6 +20,60 @@ from src.config import settings
 from src.db.models import Conversation, PersonMemory, PersonMemoryEntry
 
 logger = get_logger(__name__)
+
+# 「重新认识」并发防复活水位线（进程内有界 LRU + 可选 Redis 跨副本 TTL 键），
+# 阻断重置瞬间已在途等待 LLM 返回的 update_memory() 回写旧记忆。
+_RESET_WATERMARK_MAX = 2048
+_RESET_WATERMARK_TTL_SECONDS = 300
+_reset_watermarks: OrderedDict[tuple[UUID, str], float] = OrderedDict()
+
+
+def _reset_ts_key(character_id: UUID, user_id: str) -> str:
+    return f"person_memory:reset_ts:{character_id}:{user_id}"
+
+
+async def record_memory_reset_watermark(character_id: UUID, user_id: str) -> None:
+    """记录指定 (character_id, user_id) 的记忆重置水位线（本进程 + 可选 Redis 跨副本）。"""
+    key = (character_id, user_id)
+    _reset_watermarks[key] = time.monotonic()
+    _reset_watermarks.move_to_end(key)
+    while len(_reset_watermarks) > _RESET_WATERMARK_MAX:
+        _reset_watermarks.popitem(last=False)
+
+    from src.runtime import get_redis
+
+    redis = get_redis()
+    if redis is not None and hasattr(redis, "set"):
+        try:
+            await redis.set(_reset_ts_key(character_id, user_id), f"{time.time():.6f}", ex=_RESET_WATERMARK_TTL_SECONDS)
+        except Exception as exc:
+            logger.debug("person_memory_reset_watermark_redis_failed", error=str(exc))
+
+
+async def was_memory_reset_since(
+    character_id: UUID,
+    user_id: str,
+    started_monotonic: float,
+    started_wall_ts: float,
+) -> bool:
+    """判断自 update_memory() 启动以来该用户是否触发过「重新认识」重置。"""
+    local_ts = _reset_watermarks.get((character_id, user_id))
+    if local_ts is not None and local_ts >= started_monotonic:
+        return True
+
+    from src.runtime import get_redis
+
+    redis = get_redis()
+    if redis is not None and hasattr(redis, "get"):
+        try:
+            raw = await redis.get(_reset_ts_key(character_id, user_id))
+            if raw is not None:
+                text_val = (raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)).strip().strip('"')
+                if float(text_val) >= started_wall_ts:
+                    return True
+        except Exception:
+            pass
+    return False
 
 
 def describe_intimacy_stage(heat: int) -> tuple[str, str]:

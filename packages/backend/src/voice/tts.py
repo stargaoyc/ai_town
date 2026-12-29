@@ -121,7 +121,9 @@ class OpenAICompatibleTTSProvider:
         resp.raise_for_status()
         if not resp.content:
             raise RuntimeError("TTS upstream returned empty audio payload")
-        content_type = resp.headers.get("content-type") or f"audio/{'mpeg' if fmt == 'mp3' else fmt}"
+        content_type = (resp.headers.get("content-type") or f"audio/{'mpeg' if fmt == 'mp3' else fmt}").strip()
+        if content_type.lower().startswith(("application/json", "text/")):
+            raise RuntimeError(f"TTS upstream returned non-audio response ({content_type})")
         logger.info(
             "tts_synthesized",
             provider=self.name,

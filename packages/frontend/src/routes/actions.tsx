@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Clock, ChevronDown, Activity, Hash, Users } from "lucide-react";
 import {
@@ -69,6 +69,7 @@ function ActionLogItem({
   result,
   reason,
   relatedCharacters,
+  characterNameMap,
   createdAt,
 }: {
   actionId: string;
@@ -78,6 +79,7 @@ function ActionLogItem({
   result?: string | Record<string, unknown>;
   reason?: string;
   relatedCharacters?: string[];
+  characterNameMap: Map<string, string>;
   createdAt: string;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -139,9 +141,10 @@ function ActionLogItem({
             {relatedCharacters.map((cid) => (
               <span
                 key={cid}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sakura-50/60 border border-sakura-200/50 text-sakura-600 font-mono"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sakura-50/60 border border-sakura-200/50 text-sakura-600"
+                title={cid}
               >
-                {cid.slice(0, 8)}…
+                {characterNameMap.get(cid) ?? `${cid.slice(0, 8)}…`}
               </span>
             ))}
           </div>
@@ -200,6 +203,13 @@ function ActionsPage() {
 
   const { data: charactersData, isLoading: charsLoading } = useCharacters();
   const characters = charactersData?.data ?? [];
+  const characterNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of characters) {
+      map.set(c.id, c.name);
+    }
+    return map;
+  }, [characters]);
 
   const { data: actionsData, isLoading, error } = useCharacterActions(selectedCharacter, 100);
   const actions = actionsData?.data ?? [];
@@ -289,6 +299,7 @@ function ActionsPage() {
               action.related_characters.length > 0
                 ? { relatedCharacters: action.related_characters.map((c) => String(c)) }
                 : {})}
+              characterNameMap={characterNameMap}
               createdAt={action.timestamp ?? ""}
             />
           ))}
