@@ -38,6 +38,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from src.actions.world_pack import load_actions_from_yaml, resolve_world_pack_paths  # noqa: E402
+from src.core.world.evolutions.event_evolution import _load_festival_calendar  # noqa: E402
 from src.core.world.evolutions.resource_evolution import _load_goods_config  # noqa: E402
 from src.llm.prompts import PromptTemplates  # noqa: E402
 from src.modules.character.schema import CharacterCard  # noqa: E402
@@ -124,11 +125,6 @@ def validate_world_pack(pack_dir: str | Path | None = None) -> ValidationReport:
                         report.errors.append(
                             f"actions.yaml 动作 '{act.id}' 的 scene_tags='{tag}' 未匹配 scenes.yaml 中任何场景"
                         )
-            for tag in getattr(act, "scene_tags", ()) or ():
-                if scene_ids and not loader.get_scene_ids_by_tag(tag):
-                    report.errors.append(
-                        f"actions.yaml 动作 '{act.id}' 的 scene_tags '{tag}' 未命中 scenes.yaml 中的任何场景"
-                    )
     except Exception as exc:
         report.errors.append(f"actions.yaml 校验失败: {exc}")
 
@@ -139,17 +135,27 @@ def validate_world_pack(pack_dir: str | Path | None = None) -> ValidationReport:
     except Exception as exc:
         report.errors.append(f"prompts/ 校验失败: {exc}")
 
-    # 4. resources.yaml
+    # 4. resources.yaml + events.yaml
     try:
         goods = _load_goods_config(paths.resources_yaml)
         report.stats["resources"] = len(goods)
     except Exception as exc:
         report.errors.append(f"resources.yaml 校验失败: {exc}")
 
-    # 5. characters/*.yaml
+    if paths.events_yaml.is_file():
+        try:
+            festivals = _load_festival_calendar(paths.events_yaml)
+            report.stats["festivals"] = len(festivals)
+        except Exception as exc:
+            report.errors.append(f"events.yaml 校验失败: {exc}")
+
+    # 5. characters/*.yaml & *.yml
     char_names: set[str] = set()
     if paths.characters_dir.is_dir():
-        yaml_files = sorted(paths.characters_dir.glob("*.yaml"))
+        yaml_files = sorted(
+            [*paths.characters_dir.glob("*.yaml"), *paths.characters_dir.glob("*.yml")],
+            key=lambda p: p.name,
+        )
         report.stats["characters"] = len(yaml_files)
         if not yaml_files:
             report.warnings.append(f"characters/ 目录下未发现任何角色卡 YAML: {paths.characters_dir}")
@@ -206,24 +212,6 @@ def validate_world_pack(pack_dir: str | Path | None = None) -> ValidationReport:
                 loc = str(mem.get("location") or "")
                 if scene_ids and loc and loc not in scene_ids:
                     report.errors.append(f"seed_lore.yaml 记忆引用了不存在的场景: '{loc}'")
-            for diary in raw_lore.get("diaries") or []:
-                if not isinstance(diary, dict):
-                    continue
-                owner = str(diary.get("character") or "")
-                if char_names and owner and owner not in char_names:
-                    report.errors.append(f"seed_lore.yaml 日记引用了未知角色: '{owner}'")
-            for snap in raw_lore.get("history_snapshots") or []:
-                if not isinstance(snap, dict):
-                    continue
-                for entry in snap.get("entries") or []:
-                    if not isinstance(entry, dict):
-                        continue
-                    owner = str(entry.get("character") or "")
-                    if char_names and owner and owner not in char_names:
-                        report.errors.append(f"seed_lore.yaml 历史快照引用了未知角色: '{owner}'")
-                    loc = str(entry.get("location") or "")
-                    if scene_ids and loc and loc not in scene_ids:
-                        report.errors.append(f"seed_lore.yaml 历史快照引用了不存在的场景: '{loc}'")
             for diary in raw_lore.get("diaries") or []:
                 if not isinstance(diary, dict):
                     continue

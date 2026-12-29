@@ -43,6 +43,13 @@ export function RuntimeConfigCard({ isAdmin }: RuntimeConfigCardProps) {
     }
   }, [configItems, hasEdits]);
 
+  const hasActualChanges = configItems.some((cfg) => {
+    if (!(cfg.key in editValues)) return false;
+    return cfg.type === "int" || cfg.type === "float"
+      ? String(editValues[cfg.key] ?? "") !== String(cfg.current ?? "")
+      : editValues[cfg.key] !== cfg.current;
+  });
+
   const handleSaveConfig = () => {
     const updates: Record<string, unknown> = {};
     for (const item of configItems) {
@@ -85,9 +92,10 @@ export function RuntimeConfigCard({ isAdmin }: RuntimeConfigCardProps) {
     resetConfig.mutate(key, {
       onSuccess: () => {
         setHasEdits(false);
+        toast.success("已重置为默认值");
       },
-      onError: () => {
-        toast.error("重置配置失败");
+      onError: (err) => {
+        toast.error(err instanceof Error ? err.message : "重置配置失败");
       },
     });
   };
@@ -101,7 +109,7 @@ export function RuntimeConfigCard({ isAdmin }: RuntimeConfigCardProps) {
             运行时配置
           </h3>
           <div className="flex items-center gap-2">
-            {hasEdits && (
+            {hasActualChanges && (
               <span className="text-xs text-amber-600 flex items-center gap-1">
                 <Activity className="w-3 h-3" />
                 有未保存的修改
@@ -110,9 +118,9 @@ export function RuntimeConfigCard({ isAdmin }: RuntimeConfigCardProps) {
             <button
               type="button"
               onClick={handleSaveConfig}
-              disabled={!isAdmin || !hasEdits || updateConfig.isPending}
+              disabled={!isAdmin || !hasActualChanges || updateConfig.isPending}
               className={`px-4 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-all ${
-                isAdmin && hasEdits && !updateConfig.isPending
+                isAdmin && hasActualChanges && !updateConfig.isPending
                   ? "bg-sakura-100 text-sakura-600 hover:bg-sakura-200 shadow-sm"
                   : "bg-gray-100 text-gray-400 cursor-not-allowed"
               }`}

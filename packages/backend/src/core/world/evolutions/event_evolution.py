@@ -49,13 +49,19 @@ def _load_festival_calendar(path: Path | None = None) -> dict[tuple[int, int], d
 
     calendar: dict[tuple[int, int], dict[str, Any]] = {}
     for entry in data.get("events", []):
+        if not isinstance(entry, dict):
+            raise ValueError(f"events.yaml 节日条目必须为对象: {entry!r}")
         event_id = entry.get("id")
         name = entry.get("name")
         raw_date = str(entry.get("date", ""))
         try:
-            month, day = (int(x) for x in raw_date.split("-"))
-            assert 1 <= month <= 12 and 1 <= day <= 31
-        except (ValueError, AssertionError) as e:
+            parts = raw_date.split("-")
+            if len(parts) != 2:
+                raise ValueError("expected MM-DD")
+            month, day = int(parts[0]), int(parts[1])
+            if not (1 <= month <= 12 and 1 <= day <= 31):
+                raise ValueError("month/day out of range")
+        except ValueError as e:
             raise ValueError(f"events.yaml 节日 {event_id!r} 的 date 非法: {raw_date!r}") from e
         duration = int(entry.get("duration_days", 1))
         if duration < 1:

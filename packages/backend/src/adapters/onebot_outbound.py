@@ -9,7 +9,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
-from fastapi import WebSocket
+from fastapi import WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 from structlog import get_logger
 
@@ -156,7 +156,7 @@ class OneBotOutboundMixin:
                 continue
             try:
                 await self._send_json(ws, build_payload_fn())
-            except (RuntimeError, TimeoutError) as e:
+            except (RuntimeError, TimeoutError, OSError, WebSocketDisconnect) as e:
                 last_error = e
                 logger.warning("onebot_send_failover_try_next", error=str(e))
                 await self._evict_connection(ws, f"send_failed:{type(e).__name__}")

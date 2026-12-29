@@ -6,6 +6,7 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 from uuid import UUID
@@ -2201,3 +2202,150 @@ class TestMessagingNotificationsAndEventBusRegressions:
             s_ctx,
         )
         assert transcript is not None and s_ctx["last_relation_delta"] == 10 and nested_entered == 1
+
+    async def test_onebot_failover_early_dedup_event_queue_bytes_social_conv_and_world_pack_validator(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from fastapi import WebSocketDisconnect
+        from starlette.websockets import WebSocketState
+
+        import scripts.validate_world_pack as vwp_mod
+        import src.adapters.onebot as onebot_mod
+        from src.adapters.onebot import OneBotAdapter
+        from src.config import settings as app_settings
+        from src.core.world.evolutions.event_evolution import _load_festival_calendar
+        from src.memory.social_conversation import SocialConversation
+        from src.messaging.event_queue import EventQueue
+
+        # 1. OneBot _send_with_failover 捕获 WebSocketDisconnect 与 OSError 并故障转移至健康连接
+        adapter = OneBotAdapter()
+        sent_frames: list[str] = []
+
+        class _BrokenDisconnectWs:
+            client_state = WebSocketState.CONNECTED
+
+            async def send_text(self, _data: str) -> None:
+                raise WebSocketDisconnect(code=1006)
+
+        class _BrokenOsWs:
+            client_state = WebSocketState.CONNECTED
+
+            async def send_text(self, _data: str) -> None:
+                raise ConnectionResetError("peer reset")
+
+        class _HealthyWs:
+            client_state = WebSocketState.CONNECTED
+
+            async def send_text(self, data: str) -> None:
+                sent_frames.append(data)
+
+        ws_disc = _BrokenDisconnectWs()
+        ws_os = _BrokenOsWs()
+        ws_ok = _HealthyWs()
+        adapter._connections = {cast(Any, ws_disc), cast(Any, ws_os), cast(Any, ws_ok)}
+        await adapter._send_with_failover(cast(Any, ws_disc), lambda: {"action": "send_private_msg"})
+        assert len(sent_frames) == 1
+        assert cast(Any, ws_disc) not in adapter._connections
+        assert cast(Any, ws_ok) in adapter._connections
+
+        # stop() 同步清理 _last_heartbeat 与 _conn_self_id
+        adapter._last_heartbeat[cast(Any, ws_ok)] = 1.0
+        adapter._conn_self_id[cast(Any, ws_ok)] = "10001"
+        await adapter.stop()
+        assert adapter._last_heartbeat == {} and adapter._conn_self_id == {}
+
+        # 2. _get_group_character_map 拦截非 dict JSON + _is_already_replied 在 LLM 前早退 + _release_reply_slot 容错
+        monkeypatch.setattr(onebot_mod, "_group_map_cache", None)
+        monkeypatch.setattr(app_settings, "onebot_group_character_map", '["not-a-dict"]')
+        assert onebot_mod._get_group_character_map() == {}
+
+        class _DedupRedis:
+            async def eval(self, *_a: Any, **_kw: Any) -> int:
+                return 1
+
+            async def exists(self, _k: str) -> int:
+                return 1
+
+            async def delete(self, _k: str) -> None:
+                raise RuntimeError("redis_down")
+
+        cid_ob = UUID("01964000-0000-7000-8000-000000000505")
+        monkeypatch.setattr(onebot_mod, "_resolve_character_id", lambda *_a, **_kw: cid_ob)
+        monkeypatch.setattr(
+            onebot_mod, "_get_llm_globals", lambda: (SimpleNamespace(), SimpleNamespace(), _DedupRedis())
+        )
+        monkeypatch.setattr("src.runtime.get_redis", lambda: _DedupRedis())
+        msg_svc_called = False
+
+        def _should_not_call_msg_svc(*_a: Any, **_kw: Any) -> Any:
+            nonlocal msg_svc_called
+            msg_svc_called = True
+            raise AssertionError("should have short-circuited before MessageService")
+
+        monkeypatch.setattr(onebot_mod, "MessageService", _should_not_call_msg_svc)
+        await adapter._handle_message_event(
+            {
+                "post_type": "message",
+                "message_type": "private",
+                "user_id": 999,
+                "self_id": 10001,
+                "message_id": "dup-msg-1",
+                "raw_message": "你好呀",
+            },
+            cast(Any, ws_ok),
+        )
+        assert msg_svc_called is False
+        await adapter._release_reply_slot("10001", cid_ob, "dup-msg-1")
+
+        # 3. EventQueue.enqueue 兼容 bytes 条目 ID
+        class _BytesXaddRedis:
+            async def xadd(self, *_a: Any, **_kw: Any) -> bytes:
+                return b"1735430000000-0"
+
+        eq = EventQueue(cast(Any, _BytesXaddRedis()))
+        entry_id = await eq.enqueue({"post_type": "message"})
+        assert entry_id == "1735430000000-0"
+
+        # 4. SocialConversation.from_redis 容忍空串与引号数值
+        sc = SocialConversation.from_redis(
+            {"id": "c1", "char_a": "a", "char_b": "b", "turn_count": '"3"', "last_turn_at": ""}
+        )
+        assert sc.turn_count == 3 and sc.last_turn_at == 0.0
+
+        # 5. _load_festival_calendar 显式校验日期越界（不依赖 assert）
+        bad_events = tmp_path / "events.yaml"
+        bad_events.write_text('events:\n  - id: bad\n    name: 越界节\n    date: "13-40"\n', encoding="utf-8")
+        with pytest.raises(ValueError, match="date 非法"):
+            _load_festival_calendar(bad_events)
+
+        # 6. validate_world_pack 通过内置 configs/ 且对错误配置不产生重复报错
+        builtin_report = vwp_mod.validate_world_pack()
+        assert builtin_report.ok, builtin_report.errors
+        assert builtin_report.stats.get("festivals", 0) >= 1
+
+        bad_pack = tmp_path / "pack"
+        bad_pack.mkdir()
+        (bad_pack / "scenes.yaml").write_text(
+            "scenes:\n  - id: home\n    name: 家\n    type: indoor\n    open_hours: [0, 24]\n    capacity: 10\n",
+            encoding="utf-8",
+        )
+        (bad_pack / "world-map.yaml").write_text("adjacency:\n  home: {}\n", encoding="utf-8")
+        (bad_pack / "actions.yaml").write_text(
+            "actions:\n  - id: a1\n    name: 测试\n    category: life\n    scene_tags: [missing_tag]\n",
+            encoding="utf-8",
+        )
+        (bad_pack / "resources.yaml").write_text("goods: []\n", encoding="utf-8")
+        (bad_pack / "prompts").mkdir()
+        (bad_pack / "characters").mkdir()
+        (bad_pack / "characters" / "c1.yml").write_text(
+            "name: 测试角色\nage: 18\noccupation: 学生\nbackstory: 测试\ninitial_state:\n  location: home\n",
+            encoding="utf-8",
+        )
+        (bad_pack / "seed_lore.yaml").write_text(
+            "diaries:\n  - character: 不存在的角色\n    title: t\n    content: c\n",
+            encoding="utf-8",
+        )
+        bad_report = vwp_mod.validate_world_pack(bad_pack)
+        assert bad_report.stats.get("characters") == 1
+        assert sum(1 for e in bad_report.errors if "missing_tag" in e) == 1
+        assert sum(1 for e in bad_report.errors if "不存在的角色" in e) == 1

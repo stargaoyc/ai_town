@@ -187,7 +187,9 @@ def _get_group_character_map() -> dict[str, UUID]:
     raw = settings.onebot_group_character_map or "{}"
     try:
         mapping = json.loads(raw)
-    except json.JSONDecodeError:
+        if not isinstance(mapping, dict):
+            raise ValueError("mapping must be a JSON object")
+    except (json.JSONDecodeError, ValueError):
         logger.warning("onebot_group_character_map_invalid", value=raw)
         result: dict[str, UUID] = {}
     else:
@@ -335,6 +337,8 @@ class OneBotAdapter(OneBotDispatchMixin, OneBotOutboundMixin, OneBotGroupMixin):
         async with self._lock:
             conns = list(self._connections)
             self._connections.clear()
+            self._last_heartbeat.clear()
+            self._conn_self_id.clear()
 
         for ws in conns:
             try:
@@ -518,6 +522,16 @@ class OneBotAdapter(OneBotDispatchMixin, OneBotOutboundMixin, OneBotGroupMixin):
         # 映射到内部用户标识
         internal_user_id = f"qq_{user_id}" if user_id is not None else "qq_unknown"
 
+        # 写库与 LLM 调用前只读快检：若该 message_id 已被先前成功发送占用去重槽位，
+        # 直接跳过，避免重放/重复投递造成重复入库与白烧 LLM Token（发送前仍保留原子 SETNX）
+        if message_id and await self._is_already_replied(self_id, character_id, message_id):
+            logger.info(
+                "onebot_duplicate_reply_skipped_early",
+                message_id=message_id,
+                user_id=internal_user_id,
+            )
+            return
+
         from src.core.idle_monitor import record_human_activity
 
         await record_human_activity(redis_client)
@@ -597,6 +611,19 @@ class OneBotAdapter(OneBotDispatchMixin, OneBotOutboundMixin, OneBotGroupMixin):
             )
             raise
 
+    async def _is_already_replied(self, self_id: str | None, character_id: UUID, message_id: str) -> bool:
+        """只读快检回复去重键是否已存在；Redis 异常或不支持 exists 时返回 False 交由下游 SETNX 仲裁。"""
+        from src.runtime import get_redis
+
+        redis_client = get_redis()
+        if redis_client is None or not hasattr(redis_client, "exists"):
+            return False
+        try:
+            return bool(await redis_client.exists(_reply_dedup_key(self_id, character_id, message_id)))
+        except Exception as exc:
+            logger.debug("onebot_reply_dedup_check_failed", error=str(exc))
+            return False
+
     async def _claim_reply_slot(self, self_id: str | None, character_id: UUID, message_id: str) -> bool:
         """认领回复槽位：SETNX 成功者才获得发送资格
 
@@ -615,13 +642,16 @@ class OneBotAdapter(OneBotDispatchMixin, OneBotOutboundMixin, OneBotGroupMixin):
         return bool(await redis_client.set(key, "1", ex=_REPLY_DEDUP_TTL_SECONDS, nx=True))
 
     async def _release_reply_slot(self, self_id: str | None, character_id: UUID, message_id: str) -> None:
-        """释放回复槽位：发送失败后调用，让重放路径可以重试发送"""
+        """释放回复槽位：发送失败后调用，让重放路径可以重试发送（Redis 异常仅告警，不掩盖发送错误）。"""
         from src.runtime import get_redis
 
         redis_client = get_redis()
         if redis_client is None:
             return
-        await redis_client.delete(_reply_dedup_key(self_id, character_id, message_id))
+        try:
+            await redis_client.delete(_reply_dedup_key(self_id, character_id, message_id))
+        except Exception as exc:
+            logger.warning("onebot_release_reply_slot_failed", message_id=message_id, error=str(exc))
 
     async def _handle_meta_event(self, event: dict[str, Any], onebot_ws: WebSocket) -> None:
         """处理 OneBot 元事件（心跳 / 生命周期），记录连接心跳时间与账号归属。"""

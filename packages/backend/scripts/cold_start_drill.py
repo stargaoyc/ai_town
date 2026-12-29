@@ -1,16 +1,14 @@
-"""冷启动恢复演练 - 验证「清空 Redis -> PG 回灌」端到端闭环
+"""冷启动恢复演练：验证「清空 Redis -> PG 单一真相源回灌」端到端闭环。
 
-模拟真实事故：删除世界状态与角色实时状态键，执行与 main.py 启动路径
-完全一致的 rehydrate_states()，校验：
-  1. world:state 从最新 world_snapshots 恢复（tick_id/weather 一致）
-  2. 全部角色 char:{id}:state 从 PG 镜像回灌（数量一致）
+模拟 Redis 清空故障：删除世界与角色热缓存键后执行与启动路径一致的 `rehydrate_states()`，校验：
+  1. `world:state` 从最新 `world_snapshots` 恢复（`tick_id` / `weather` 一致）；
+  2. 全部角色 `char:{id}:state` 从 PostgreSQL `character_states` 权威表完整回灌。
 
-⚠️ 会清除本机 Redis 的世界/角色状态键并从 PG 镜像重建——
-镜像存在最长一个对账周期（10 分钟）的滞后，属演练预期语义。
+注意：本脚本会清除当前 Redis 的世界与角色热缓存键并从 PG 重建，仅建议在测试或演练环境运行。
 
 用法：
     cd packages/backend
-    uv run python scripts/cold_start_drill.py            # 演练世界+角色
+    uv run python scripts/cold_start_drill.py               # 演练世界 + 角色
     uv run python scripts/cold_start_drill.py --world-only  # 仅世界状态
 """
 

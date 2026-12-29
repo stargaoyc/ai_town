@@ -102,6 +102,14 @@ class SocialConversation:
                     transcript = [str(item) for item in parsed]
             except (json.JSONDecodeError, TypeError):
                 transcript = []
+        try:
+            turn_count = int(str(data.get("turn_count", "0") or "0").strip().strip('"'))
+        except (TypeError, ValueError):
+            turn_count = 0
+        try:
+            last_turn_at = float(str(data.get("last_turn_at", "0") or "0").strip().strip('"'))
+        except (TypeError, ValueError):
+            last_turn_at = 0.0
         return cls(
             id=data.get("id", ""),
             char_a=data.get("char_a", ""),
@@ -109,8 +117,8 @@ class SocialConversation:
             scene=data.get("scene", ""),
             status=data.get("status", "pending"),
             topic=data.get("topic", ""),
-            turn_count=int(data.get("turn_count", "0")),
-            last_turn_at=float(data.get("last_turn_at", "0")),
+            turn_count=turn_count,
+            last_turn_at=last_turn_at,
             last_speaker=data.get("last_speaker", ""),
             ended_reason=data.get("ended_reason") or None,
             transcript=transcript,
@@ -139,7 +147,11 @@ class SocialConversationService:
         pkey = _pair_key(char_a, char_b)
         existing_id = await redis.get(pkey)
         if existing_id:
-            conv_id = existing_id.decode("utf-8") if isinstance(existing_id, (bytes, bytearray)) else str(existing_id)
+            conv_id = (
+                (existing_id.decode("utf-8") if isinstance(existing_id, (bytes, bytearray)) else str(existing_id))
+                .strip()
+                .strip('"')
+            )
             conv = await self.get(conv_id)
             if conv is not None and conv.status != "ended":
                 conv.status = "active"
@@ -160,7 +172,11 @@ class SocialConversationService:
         if not claimed:
             winner_id = await redis.get(pkey)
             if winner_id:
-                winner_str = winner_id.decode("utf-8") if isinstance(winner_id, (bytes, bytearray)) else str(winner_id)
+                winner_str = (
+                    (winner_id.decode("utf-8") if isinstance(winner_id, (bytes, bytearray)) else str(winner_id))
+                    .strip()
+                    .strip('"')
+                )
                 winner = await self.get(winner_str)
                 if winner is not None and winner.status != "ended":
                     if hasattr(redis, "delete"):

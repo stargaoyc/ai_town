@@ -34,11 +34,20 @@ class OneBotGroupMixin:
         if redis_client is None:
             return True
         limiter = RateLimiter(redis_client, key_prefix=f"onebot:rl:{chat_kind}")
-        allowed = await limiter.check(
-            str(chat_id),
-            max_requests=limit,
-            window_seconds=onebot_mod._RATE_LIMIT_WINDOW_SECONDS,
-        )
+        try:
+            allowed = await limiter.check(
+                str(chat_id),
+                max_requests=limit,
+                window_seconds=onebot_mod._RATE_LIMIT_WINDOW_SECONDS,
+            )
+        except Exception as exc:
+            logger.warning(
+                "onebot_rate_limit_check_failed_open",
+                chat_kind=chat_kind,
+                chat_id=str(chat_id),
+                error=str(exc),
+            )
+            return True
         if not allowed:
             logger.warning(
                 "onebot_rate_limited",

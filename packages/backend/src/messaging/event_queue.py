@@ -70,7 +70,7 @@ class EventQueue:
         """持久化一条事件，返回流内条目 ID（maxlen 防止流无限增长）"""
         from src.config import settings
 
-        return str(
+        return _decode_text(
             await self.redis.xadd(
                 STREAM,
                 {"event": json.dumps(event, ensure_ascii=False)},
