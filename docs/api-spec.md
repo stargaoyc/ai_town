@@ -80,7 +80,7 @@
 | --- | --- | --- |
 | `POST /api/v1/messages/send` | 登录（限流） | 同步发送消息并获取回复；支持 `incognito: true` 开启本轮无痕模式 |
 | `POST /api/v1/messages/send/stream` | 登录（限流） | SSE 流式发送消息（`event: delta` / `done` / `error`），支持 `incognito` |
-| `GET /api/v1/messages/history` | 登录（归属校验） | 按 `conversation_id` 与 `(before, before_id)` 游标分页拉取历史 |
+| `GET /api/v1/messages/history` | 登录（归属校验） | 按 `conversation_id` 与可选 `before`（ISO 8601 时间游标）分页拉取历史 |
 | `GET /api/v1/conversations` | 登录 | 查询当前用户的活跃会话列表 |
 | `GET /api/v1/messages/stats` | `operator` / `admin` | 按角色与日期统计消息数、Token 与成本 |
 | `GET /api/v1/voice/status` | 公开 | 查询可插拔 TTS 适配器就绪状态 |
@@ -105,7 +105,7 @@
 | `POST /api/v1/admin/characters/import` / `import-batch` | `admin`（限流） | 导入或批量导入 YAML 角色卡（同名默认仅热更档案，传 `reset_state: true` 重置状态） |
 | `DELETE /api/v1/admin/characters/{id}` | `admin` | 级联删除角色及清理 Redis 热缓存 |
 | `POST /api/v1/admin/vector-search` | `operator` / `admin` | 调试单角色或跨角色 pgvector 混合检索 |
-| `GET /api/v1/admin/logs` / `metrics/detail` / `emergence` | `operator` / `admin` | 后端结构化日志、Prometheus 快照与群体涌现指标（动作熵、场景基尼系数） |
+| `GET /api/v1/admin/logs` / `metrics-detail` / `metrics-prometheus` | `operator` / `admin` | 后端结构化日志、Prometheus 聚合快照（含动作熵/场景基尼等涌现指标）与原始文本指标 |
 | `GET /api/v1/admin/onebot/messages` / `proactive-shares` / `world/snapshots` | `operator` / `admin` | QQ 消息流、主动分享历史与世界快照列表 |
 | `GET /api/v1/tools/servers` / `servers/health` / `tools` | `operator` / `admin` | 列出本地工具命名空间与启用清单 |
 | `PUT /api/v1/tools/servers/{name}/enabled` | `admin` | 动态启停整个工具命名空间并跨副本广播失效缓存 |

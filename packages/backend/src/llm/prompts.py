@@ -90,15 +90,21 @@ class PromptTemplates:
             try:
                 with yaml_file.open(encoding="utf-8") as f:
                     data = yaml.safe_load(f)
-                    if data and isinstance(data, dict) and data.get("name") and data.get("template"):
-                        new_templates[data["name"]] = data["template"]
-                        if data.get("system_template"):
-                            new_system_templates[data["name"]] = data["system_template"]
+                    if not isinstance(data, dict):
+                        continue
+                    tpl_name = data.get("name")
+                    tpl_body = data.get("template")
+                    if isinstance(tpl_name, str) and tpl_name.strip() and isinstance(tpl_body, str) and tpl_body:
+                        clean_name = tpl_name.strip()
+                        new_templates[clean_name] = tpl_body
+                        sys_tpl = data.get("system_template")
+                        if isinstance(sys_tpl, str) and sys_tpl:
+                            new_system_templates[clean_name] = sys_tpl
                         logger.debug(
                             "template_loaded",
-                            name=data["name"],
+                            name=clean_name,
                             file=str(yaml_file),
-                            has_system=bool(data.get("system_template")),
+                            has_system=isinstance(sys_tpl, str) and bool(sys_tpl),
                         )
             except Exception as e:
                 logger.error("template_load_error", file=str(yaml_file), error=str(e))

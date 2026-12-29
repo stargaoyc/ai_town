@@ -192,6 +192,8 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         similarity_threshold: float = 0.95,
     ) -> bool:
         """向量化阶段语义去重：利用 HNSW 有序 Top-1 查询比对同角色近窗口记忆余弦距离。"""
+        if not embedding:
+            return False
         since = before_ts - timedelta(hours=window_hours)
         vec_str = "[" + ",".join(str(v) for v in embedding) + "]"
         distance_limit = 1.0 - similarity_threshold
@@ -327,11 +329,7 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         return result.scalar_one_or_none() is not None
 
     async def fetch_unmaterialized(self, limit: int = 100) -> list[MemoryEpisode]:
-        """拉取未向量化的记忆（供 embedding worker 异步处理）
-
-        利用 idx_mem_unmaterialized 部分索引（已排除 fail_count >= 5 的熔断记忆）。
-        v4: 同时排除未到 next_retry_at 时间的记忆（指数退避）。
-        """
+        """拉取待向量化记忆（供 EmbeddingWorker 异步处理，排除已熔断及退避期内的记录）。"""
         from datetime import datetime
 
         now = datetime.now(UTC)
@@ -340,7 +338,7 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
             .where(
                 MemoryEpisode.materialized.is_(False),
                 MemoryEpisode.fail_count < 5,  # 跳过熔断记忆
-                # v4: 仅拉取 next_retry_at 为 NULL（未失败过）或已到重试时间的记忆
+                # 仅拉取未失败过或已到退避重试时刻的记录
                 (MemoryEpisode.next_retry_at.is_(None)) | (MemoryEpisode.next_retry_at <= now),
             )
             .order_by(MemoryEpisode.timestamp)
@@ -400,7 +398,7 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
                 materialized=True,
                 fail_count=0,  # 成功后清空失败计数
                 last_error=None,
-                next_retry_at=None,  # v4: 清空重试时间
+                next_retry_at=None,
             )
         )
         await self.session.execute(stmt)
@@ -412,7 +410,7 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         character_id: UUID,
         error: str,
     ) -> None:
-        """标记向量化失败（v3 新增，v4 增加指数退避）
+        """标记向量化失败并计算指数退避重试时间（累计 5 次后熔断跳过）。
 
         累加 fail_count，记录 last_error（截断 1000 字），
         并根据 fail_count 设置 next_retry_at（指数退避）。
@@ -606,6 +604,8 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         co_present_character_ids: Sequence[UUID | str] | None = None,
     ) -> list[dict[str, Any]]:
         """多智能体轻图混合检索：单分区 HNSW 向量召回 + 同场角色 1-hop GIN 共同记忆召回 + 轻图加权 RRF 重排。"""
+        if not query_vec:
+            return []
         connection = await self.session.connection()
         raw_conn = await connection.get_raw_connection()
         dbapi_conn = raw_conn.driver_connection
@@ -738,6 +738,8 @@ class MemoryRepository(BaseRepository[MemoryEpisode]):
         """跨角色全局混合检索（无 character_id 谓词，探测全部 HASH 分区，支持可选 RRF 词汇重排）。"""
         if not allow_cross_character:
             raise ValueError("allow_cross_character must be True for global memory search")
+        if not query_vec:
+            return []
         connection = await self.session.connection()
         raw_conn = await connection.get_raw_connection()
         dbapi_conn = raw_conn.driver_connection

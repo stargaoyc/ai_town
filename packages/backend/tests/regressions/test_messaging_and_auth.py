@@ -2444,3 +2444,213 @@ class TestMessagingNotificationsAndEventBusRegressions:
         monkeypatch.setattr(pool, "ordered_candidates", lambda: [])
         with pytest.raises(RuntimeError, match="No LLM model sources available"):
             await invoke_with_fallback(pool, lambda _c: async_val("ok"))
+
+    async def test_memory_repo_empty_vec_receive_alerts_malformed_move_repair_stats_end_date_keepsake_and_map_validator(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from datetime import timedelta
+
+        import src.api.characters as chars_api
+        import src.api.memory as mem_api
+        import src.api.messages as msg_api
+        import src.api.system as sys_api
+        from src.config import settings as app_settings
+        from src.db.repositories.memory_repo import MemoryRepository
+        from src.modules.town.loader import SceneLoader
+
+        # 1. MemoryRepository 空向量早退保护，不触发 pgvector 0 维 SQL 报错
+        class _MustNotQuerySession:
+            async def connection(self) -> Any:
+                raise AssertionError("empty vector should return before touching DB connection")
+
+        mrepo = MemoryRepository(cast(Any, _MustNotQuerySession()))
+        assert await mrepo.find_paraphrase_duplicate(CHAR_ID, [], datetime.now(UTC)) is False
+        assert await mrepo.search_hybrid(CHAR_ID, [], top_k=5) == []
+        assert await mrepo.search_hybrid_global([], top_k=5, allow_cross_character=True) == []
+
+        # 2. receive_alerts 面对非列表 alerts / 非字典 alert、labels、annotations 不抛 500
+        monkeypatch.setattr(app_settings, "alert_webhook_token", "hook-secret")
+
+        class _MalformedAlertReq:
+            headers = {"Authorization": "Bearer hook-secret"}
+
+            def __init__(self, body: Any) -> None:
+                self._body = body
+
+            async def json(self) -> Any:
+                return self._body
+
+        for bad_payload in (
+            {"alerts": None},
+            {"alerts": "not-a-list"},
+            {"alerts": ["bad-item", {"status": "firing", "labels": None, "annotations": []}]},
+        ):
+            resp = await sys_api.receive_alerts(cast(Any, _MalformedAlertReq(bad_payload)))
+            assert resp.status_code == 204
+
+        # 3. move_character 在 PG 已提交但 fenced_state_write 返回 False 时自动入队 request_character_repair
+        repaired_ids: list[Any] = []
+
+        class _MoveRedis:
+            async def hgetall(self, key: str) -> dict[str, str]:
+                if key == "world:state":
+                    return {"world_time": "2026-12-29T10:00:00+08:00"}
+                return {"location": "home"}
+
+            async def set(self, *_a: Any, **_kw: Any) -> bool:
+                return True
+
+            async def eval(self, script: str, *_a: Any) -> int:
+                # fenced_state_write 返回 0（失锁），release_lock 返回 1
+                return 0 if "HSET" in script else 1
+
+        class _MoveSys:
+            async def calculate_move(self, *_a: Any, **_kw: Any) -> Any:
+                return SimpleNamespace(success=True, path=["home", "cafe"], total_minutes=8, reason=None)
+
+        class _FakeActionRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def add(self, _obj: Any) -> None:
+                return None
+
+        class _FakeCharRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def update_state_cas(self, *_a: Any, **_kw: Any) -> bool:
+                return True
+
+        @asynccontextmanager
+        async def _noop_db_sess() -> Any:
+            yield SimpleNamespace()
+
+        async def _record_repair(_r: Any, cid: Any) -> None:
+            repaired_ids.append(cid)
+
+        monkeypatch.setattr(chars_api, "get_movement_system", lambda: _MoveSys())
+        monkeypatch.setattr(chars_api, "get_redis", lambda: _MoveRedis())
+        monkeypatch.setattr(chars_api, "ActionRepository", _FakeActionRepo)
+        monkeypatch.setattr(chars_api, "CharacterRepository", _FakeCharRepo)
+        monkeypatch.setattr("src.api.characters.db.session", _noop_db_sess)
+        monkeypatch.setattr("src.core.reconcile.request_character_repair", _record_repair)
+        with pytest.raises(HTTPException) as move_exc:
+            await chars_api.move_character(str(CHAR_ID), to_scene="cafe", _user={"user_id": "admin", "role": "admin"})
+        assert move_exc.value.status_code == 409 and repaired_ids == [CHAR_ID]
+
+        # 4. get_message_stats 对纯日期 end_date（YYYY-MM-DD）按次日零点严格小于过滤，包含当日全天
+        captured_sqls: list[str] = []
+
+        class _StatsResult:
+            def one(self) -> Any:
+                return SimpleNamespace(total_messages=0, total_tokens=0, total_cost=0.0)
+
+            def __iter__(self) -> Any:
+                return iter([])
+
+        class _StatsSession:
+            async def execute(self, stmt: Any) -> _StatsResult:
+                compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+                captured_sqls.append(compiled)
+                return _StatsResult()
+
+        @asynccontextmanager
+        async def _stats_sess() -> Any:
+            yield _StatsSession()
+
+        monkeypatch.setattr("src.api.messages.db.session", _stats_sess)
+        await msg_api.get_message_stats(
+            _user={"user_id": "admin", "role": "admin"},
+            start_date="2026-12-28",
+            end_date="2026-12-29",
+        )
+        assert captured_sqls and "2026-12-30" in captured_sqls[0] and "< '2026-12-30" in captured_sqls[0]
+
+        # 5. export_character_keepsake 放宽拉取窗口以便过滤无痕消息后仍保留常规消息摘录
+        seen_fetch_limits: list[int] = []
+
+        class _KeepsakeCharRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def get_by_id(self, _cid: UUID) -> Any:
+                return SimpleNamespace(id=CHAR_ID, name="林汐", occupation="咖啡师", traits={})
+
+        class _KeepsakeConvRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def list_by_user_and_character(self, *_a: Any, **_kw: Any) -> list[Any]:
+                return [SimpleNamespace(id=UUID(int=9), user_id="u1")]
+
+        class _KeepsakeMsgRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def list_by_conversation(self, _conv_id: UUID, limit: int = 50, **_kw: Any) -> list[Any]:
+                seen_fetch_limits.append(limit)
+                now_dt = datetime.now(UTC)
+                return [
+                    SimpleNamespace(
+                        id=UUID(int=1),
+                        sender="user",
+                        content="私密无痕",
+                        created_at=now_dt,
+                        extra_data={"incognito": True},
+                    ),
+                    SimpleNamespace(
+                        id=UUID(int=2),
+                        sender="user",
+                        content="普通聊天",
+                        created_at=now_dt - timedelta(seconds=10),
+                        extra_data=None,
+                    ),
+                ]
+
+        class _KeepsakeSession:
+            async def execute(self, *_a: Any, **_kw: Any) -> Any:
+                return SimpleNamespace(scalars=lambda: [])
+
+        @asynccontextmanager
+        async def _ks_sess() -> Any:
+            yield _KeepsakeSession()
+
+        class _KeepsakePmSvc:
+            async def get_memory(self, *_a: Any) -> dict[str, Any]:
+                return {"content": "喜欢乌龙茶"}
+
+            async def list_active_entries(self, *_a: Any, **_kw: Any) -> list[dict[str, Any]]:
+                return []
+
+        monkeypatch.setattr(mem_api.db, "session", _ks_sess)
+        monkeypatch.setattr(mem_api, "CharacterRepository", _KeepsakeCharRepo)
+        monkeypatch.setattr(mem_api, "ConversationRepository", _KeepsakeConvRepo)
+        monkeypatch.setattr(mem_api, "MessageRepository", _KeepsakeMsgRepo)
+        monkeypatch.setattr(mem_api, "_get_person_memory_service", lambda: _KeepsakePmSvc())
+        ks_out = await mem_api.export_character_keepsake(
+            str(CHAR_ID),
+            user={"user_id": "u1", "role": "viewer"},
+            format="json",
+            message_limit=10,
+        )
+        assert seen_fetch_limits == [20] and len(ks_out["recent_messages"]) == 1
+        assert ks_out["recent_messages"][0]["content"] == "普通聊天"
+
+        # 6. SceneLoader 拒绝空 scenes.yaml 与 world-map.yaml 悬空未知源场景
+        empty_scenes = tmp_path / "empty_scenes.yaml"
+        empty_scenes.write_text("scenes: []\n", encoding="utf-8")
+        simple_map = tmp_path / "map.yaml"
+        simple_map.write_text("adjacency: {}\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="必须至少包含一个场景"):
+            SceneLoader(cast(Any, SimpleNamespace())).load_configs_sync(empty_scenes, simple_map)
+
+        valid_scenes = tmp_path / "valid_scenes.yaml"
+        valid_scenes.write_text(
+            "scenes:\n  - id: home\n    name: 家\n    type: indoor\n    open_hours: [0, 24]\n    capacity: 10\n",
+            encoding="utf-8",
+        )
+        ghost_map = tmp_path / "ghost_map.yaml"
+        ghost_map.write_text("adjacency:\n  home: {}\n  ghost_scene: {}\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="ghost_scene"):
+            SceneLoader(cast(Any, SimpleNamespace())).load_configs_sync(valid_scenes, ghost_map)

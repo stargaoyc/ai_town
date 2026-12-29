@@ -257,9 +257,15 @@ async def receive_alerts(request: Request) -> Response:
 
     from src.observability.metrics import ALERTS_RECEIVED_TOTAL
 
-    alerts = payload.get("alerts", []) if isinstance(payload, dict) else []
+    raw_alerts = payload.get("alerts") if isinstance(payload, dict) else None
+    alerts = raw_alerts if isinstance(raw_alerts, list) else []
     for alert in alerts:
-        labels = alert.get("labels", {}) if isinstance(alert, dict) else {}
+        if not isinstance(alert, dict):
+            continue
+        raw_labels = alert.get("labels")
+        labels = raw_labels if isinstance(raw_labels, dict) else {}
+        raw_annotations = alert.get("annotations")
+        annotations = raw_annotations if isinstance(raw_annotations, dict) else {}
         alertname = str(labels.get("alertname", "unknown"))
         status = str(alert.get("status", "unknown"))
         ALERTS_RECEIVED_TOTAL.labels(alertname=alertname).inc()
@@ -268,7 +274,7 @@ async def receive_alerts(request: Request) -> Response:
             alertname=alertname,
             status=status,
             severity=str(labels.get("severity", "unknown")),
-            summary=str((alert.get("annotations") or {}).get("summary", ""))[:200] if isinstance(alert, dict) else "",
+            summary=str(annotations.get("summary", ""))[:200],
         )
     return Response(status_code=204)
 
@@ -399,7 +405,7 @@ async def list_modules() -> dict[str, Any]:
     }
 
 
-# === Phase 2 API：动态耗时 ===
+# === 动态耗时计算 ===
 
 
 @router.get("/api/v1/duration/calculate", response_model=DurationCalculateOut)

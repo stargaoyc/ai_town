@@ -1,7 +1,4 @@
-"""角色卡 Schema 定义（Pydantic v2）
-
-对应前端 Zod schema，用于运行时校验角色卡 YAML。
-"""
+"""角色卡 Schema 定义（Pydantic v2），用于启动与导入接口严格校验 `configs/characters/*.yaml`。"""
 
 from __future__ import annotations
 

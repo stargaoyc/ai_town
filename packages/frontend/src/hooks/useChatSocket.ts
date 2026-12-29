@@ -172,10 +172,13 @@ export function useChatSocket(
         setStreamingContent(null);
         // 断线时务必结算等待态，避免生成中途掉线（如 1006）把输入框永久锁死在 isSending
         optionsRef.current?.onSettled?.();
-        // 1008（策略/鉴权拒绝）属于确定性凭证失效，停止指数重连风暴
+        // 1008（策略/鉴权拒绝）属于确定性错误，停止指数重连风暴并按关闭原因给出准确提示
         if (event.code === 1008) {
           authRejected = true;
-          optionsRef.current?.onError?.("会话鉴权已失效，请重新登录");
+          const isInvalidCharacter = event.reason?.includes("character_id");
+          optionsRef.current?.onError?.(
+            isInvalidCharacter ? "角色 ID 无效，无法建立聊天连接" : "会话鉴权已失效，请重新登录",
+          );
           return;
         }
         if (retryCount < MAX_RETRIES) {

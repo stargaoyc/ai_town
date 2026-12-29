@@ -11,7 +11,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import suppress
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -41,7 +41,7 @@ CurrentUser = Annotated[dict[str, Any], Depends(get_current_user)]
 AdminOrOperator = Annotated[dict[str, Any], Depends(require_role("admin", "operator"))]
 
 
-# === Phase 3 API：消息服务 ===
+# === 消息收发与会话历史 ===
 
 
 @router.post("/messages/send", response_model=SendMessageOut, dependencies=[Depends(rate_limit("msg_send", 60, 60))])
@@ -450,10 +450,13 @@ async def get_message_stats(
             raise HTTPException(status_code=400, detail="Invalid 'start_date' ISO format")
 
     end_dt: datetime | None = None
+    end_is_date_only = False
     if end_date:
-        end_dt = parse_world_time(end_date)
+        end_trimmed = end_date.strip()
+        end_dt = parse_world_time(end_trimmed)
         if end_dt is None:
             raise HTTPException(status_code=400, detail="Invalid 'end_date' ISO format")
+        end_is_date_only = len(end_trimmed) == 10 and "T" not in end_trimmed and " " not in end_trimmed
 
     filters: list[Any] = []
     if cid is not None:
@@ -461,7 +464,11 @@ async def get_message_stats(
     if start_dt is not None:
         filters.append(Message.created_at >= start_dt)
     if end_dt is not None:
-        filters.append(Message.created_at <= end_dt)
+        if end_is_date_only:
+            # 纯日期上界（YYYY-MM-DD）包含当日全天直至次日零点前
+            filters.append(Message.created_at < end_dt + timedelta(days=1))
+        else:
+            filters.append(Message.created_at <= end_dt)
 
     async with db.session() as session:
         base = (

@@ -448,8 +448,9 @@ async def export_character_keepsake(
             own_convs = [c for c in convs if c.user_id == target_user_id]
         msg_repo = MessageRepository(session)
         collected_msgs: list[dict[str, Any]] = []
+        fetch_limit = min(message_limit * 2, 400)
         for conv in own_convs:
-            rows = await msg_repo.list_by_conversation(conv.id, limit=message_limit, order_desc=True)
+            rows = await msg_repo.list_by_conversation(conv.id, limit=fetch_limit, order_desc=True)
             for m in rows:
                 extra = getattr(m, "extra_data", None)
                 if isinstance(extra, dict) and extra.get("incognito"):

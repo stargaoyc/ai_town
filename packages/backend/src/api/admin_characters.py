@@ -54,7 +54,8 @@ async def import_character_card(
         importer = admin_mod.CharacterImporter(session, redis)
 
         reset_state = bool(payload.get("reset_state", False))
-        name = data.get("name") if isinstance(data, dict) else None
+        raw_name = data.get("name") if isinstance(data, dict) else None
+        name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
         existing = await repo.get_by_name(name) if name else None
         updated = False
         character: Any = None
@@ -119,7 +120,8 @@ async def import_characters_batch(
         for i, data in enumerate(docs):
             try:
                 async with savepoint(session):
-                    name = data.get("name") if isinstance(data, dict) else None
+                    raw_name = data.get("name") if isinstance(data, dict) else None
+                    name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
                     existing = await repo.get_by_name(name) if name else None
                     if existing:
                         character = await importer.update_from_dict(existing, data, reset_state=reset_state)

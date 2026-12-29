@@ -300,7 +300,7 @@ async def get_enabled_tools() -> set[str]:
                 enabled_str = (
                     enabled_flag.decode("utf-8") if isinstance(enabled_flag, (bytes, bytearray)) else str(enabled_flag)
                 )
-                norm = enabled_str.strip().lower()
+                norm = enabled_str.strip().strip('"').lower()
                 if norm in ("false", "0", "no"):
                     result.discard(name_str)
                 elif norm in ("true", "1", "yes"):

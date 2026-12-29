@@ -64,7 +64,8 @@ export const api = {
     ),
 
   getWorld: () => request<WorldState>("/world"),
-  getWorldEvents: (tickId: number) => request<{ data: unknown[] }>(`/world/events/${tickId}`),
+  getWorldEvents: (tickId: number) =>
+    request<{ tick_id: number; events: unknown[] }>(`/world/events/${tickId}`),
 
   getActions: () => request<{ data: Action[] }>("/actions"),
   getMemories: (characterId: string, limit = 20) =>

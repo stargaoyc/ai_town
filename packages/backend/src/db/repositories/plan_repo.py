@@ -1,6 +1,6 @@
-"""计划 Repository - 角色长期/短期规划管理
+"""计划 Repository：负责角色长期、短期与当日计划的持久化与归属校验。
 
-LLM 决策返回 planChanges 时更新此表，计划影响候选 Action 的 precondition 评估。
+计划通过决策 Prompt 软引导角色行为，不参与 Action precondition 硬过滤。
 """
 
 from datetime import date, datetime
@@ -95,11 +95,7 @@ class PlanRepository(BaseRepository[Plan]):
         await self.session.flush()
 
     async def has_daily_plan_on(self, character_id: UUID, plan_date: date) -> bool:
-        """当日是否已存在 daily 计划（0022：精确日期幂等判定）
-
-        替代此前「day_key in plan.title」字符串匹配——LLM 生成含日期串的
-        任意标题都会被误判为今日已规划；精确列查询消除误判。
-        """
+        """按精确日期列 `plan_date` 判定当日是否已存在 daily 计划（避免标题字符串误匹配）。"""
         stmt = (
             select(Plan.id)
             .where(

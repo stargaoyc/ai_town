@@ -120,6 +120,9 @@ export function useSendMessage() {
     onSuccess: (_data, vars) => {
       qc.invalidateQueries({ queryKey: queryKeys.messages(vars.characterId) });
       qc.invalidateQueries({ queryKey: queryKeys.conversations });
+      qc.invalidateQueries({
+        queryKey: queryKeys.characterCommitments(vars.characterId, vars.userId),
+      });
     },
   });
 }

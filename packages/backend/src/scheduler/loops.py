@@ -1,11 +1,12 @@
-"""后台业务循环 - 从 main.py 下沉的三个长驻任务
+"""后台常驻仿真与维护循环（由 main.py 单进程模式或独立 worker.py 统一挂载调度）。
 
-职责边界：
-- character_tick_loop: 定期对所有活跃角色执行 Tick（含 429 限流退避）
-- diary_scheduler_loop: 按世界时间触发日/周/月/年日记生成
-- reconciliation_loop: Redis vs PG 状态对账与自动修复
-
-装配方式：main.py lifespan 以 asyncio.create_task 启动，shutdown 时统一 cancel。
+包含：
+- `character_tick_loop`：基于分片 ActorSupervisor 与事件驱动唤醒的角色仿真调度（含预算降频、Eco 模式与 429 退避）
+- `diary_scheduler_loop`：按世界时钟触发日/周/月/年日记、睡时认知整合与计划超期处理
+- `daily_plan_loop`：虚拟清晨窗口幂等生成当日计划
+- `reconciliation_loop`：PostgreSQL → Redis 单向状态缓存与场景占用自愈
+- `person_memory_heat_decay_loop` / `person_memory_compaction_loop`：用户记忆热度衰减与条目主档压缩
+- `hnsw_reindex_loop` / `redis_health_loop`：可选 HNSW 在线重建与 Redis/Streams 积压监控
 """
 
 import asyncio

@@ -50,7 +50,11 @@ class SceneLoader:
         Redis 状态初始化由 load_from_files 单独完成。
         """
         scenes_raw = yaml.safe_load(Path(scenes_path).read_text(encoding="utf-8"))
-        scenes_list = scenes_raw.get("scenes", [])
+        if not isinstance(scenes_raw, dict):
+            raise ValueError(f"scenes.yaml 根节点必须为映射对象: {scenes_path}")
+        scenes_list = scenes_raw.get("scenes")
+        if not isinstance(scenes_list, list) or not scenes_list:
+            raise ValueError(f"scenes.yaml 必须至少包含一个场景: {scenes_path}")
         self._scenes = {}
         for scene_data in scenes_list:
             scene = Scene.model_validate(scene_data)
@@ -58,6 +62,8 @@ class SceneLoader:
         logger.info("scenes_loaded", count=len(self._scenes))
 
         map_raw = yaml.safe_load(Path(map_path).read_text(encoding="utf-8"))
+        if not isinstance(map_raw, dict):
+            raise ValueError(f"world-map.yaml 根节点必须为映射对象: {map_path}")
         self._world_map = WorldMap(adjacency=map_raw.get("adjacency", {}))
         logger.info("world_map_loaded", nodes=len(self._world_map.adjacency))
 
@@ -70,13 +76,19 @@ class SceneLoader:
         await self._init_redis_state()
 
     def _validate_world_map(self) -> None:
-        """校验连通矩阵：每个场景有出发边、目标存在、矩阵对称、全图可达
+        """校验连通矩阵：每个场景有出发边、无未知源/目标、矩阵对称、全图可达。
 
         Raises:
             ValueError: 矩阵不满足约束时抛出，阻止启动
         """
         scene_ids = set(self._scenes.keys())
+        if not scene_ids:
+            raise ValueError("scenes.yaml 不能为空，至少需要一个场景")
         adjacency = self._world_map.adjacency
+
+        unknown_sources = set(adjacency.keys()) - scene_ids
+        if unknown_sources:
+            raise ValueError(f"world-map.yaml 包含未在 scenes.yaml 定义的源场景: {sorted(unknown_sources)}")
 
         missing_sources = scene_ids - set(adjacency.keys())
         if missing_sources:

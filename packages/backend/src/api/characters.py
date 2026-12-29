@@ -333,6 +333,9 @@ async def move_character(
             redis, tick_lock_key, move_token, f"char:{cid}:state", {"location": to_scene}
         )
         if not written:
+            from src.core.reconcile import request_character_repair
+
+            await request_character_repair(redis, cid)
             raise HTTPException(status_code=409, detail="角色状态已被并发更新，请刷新后重试")
         if from_scene != to_scene:
             await movement_system.scene_loader.record_movement(str(cid), from_scene, to_scene)
