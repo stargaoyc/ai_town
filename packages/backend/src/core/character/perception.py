@@ -12,6 +12,15 @@ from redis.asyncio import Redis
 from structlog import get_logger
 
 from src.config import settings
+from src.core.character.perception_helpers import (
+    compute_scene_gravity_hints,
+    format_active_event_lines,
+    format_bulletin_lines,
+    parse_active_events_and_stocks,
+)
+from src.core.character.perception_helpers import (
+    format_limited_stock_hint as format_limited_stock_hint,
+)
 from src.core.clock import world_hour as _world_hour
 from src.core.clock import world_time_from_state as _world_time_from_world
 from src.core.state_codec import decode_state_value
@@ -44,24 +53,6 @@ logger = get_logger(__name__)
 
 # 决策 Prompt 中单条反思/记忆的截断上限，防止长文本撑爆上下文预算
 _DECISION_ITEM_MAX_CHARS = 500
-
-
-def format_limited_stock_hint(limited_item: dict[str, Any], remaining: int | None) -> str:
-    """将 Story Director 限量活动商品的实时剩余库存格式化为决策提示语。"""
-    item_name = str(limited_item.get("name") or limited_item.get("item_id") or "限定商品")
-    item_id = str(limited_item.get("item_id") or "")
-    price = max(1, int(limited_item.get("base_price", 50)))
-    daily_stock = max(1, int(limited_item.get("daily_stock", 3)))
-    left = max(0, remaining) if remaining is not None else daily_stock
-    if left <= 0:
-        return f"【限量商品「{item_name}」今日已售罄，可和朋友聊聊扑空的遗憾】"
-    id_part = f"item_id={item_id}, " if item_id else ""
-    if left == 1:
-        return (
-            f"【限量商品「{item_name}」({id_part}{price}金币) "
-            "仅剩最后 1 份！若在场且感兴趣可尽快用 shop.buy_item 抢购】"
-        )
-    return f"【限量商品「{item_name}」({id_part}{price}金币) 今日限量剩余 {left} 份，先到先得】"
 
 
 __all__ = [
@@ -255,46 +246,7 @@ class PerceptionMixin:
                     prefetched_cache_outcome = None
 
         # 事务外解析活跃事件并批量预取限量活动真实剩余库存（供决策 Prompt 注入稀缺性提示）
-        parsed_active_events: list[tuple[str, dict[str, Any]]] = []
-        limited_stocks: dict[str, int] = {}
-        if raw_active_ev:
-            import json as _json
-
-            for raw_ek, raw_ev in raw_active_ev.items():
-                try:
-                    ek = raw_ek.decode("utf-8") if isinstance(raw_ek, bytes | bytearray) else str(raw_ek)
-                    ev_text = raw_ev.decode("utf-8") if isinstance(raw_ev, bytes | bytearray) else str(raw_ev)
-                    ev_obj = _json.loads(ev_text)
-                    if isinstance(ev_obj, dict) and ev_obj.get("name"):
-                        eid = str(ev_obj.get("id") or ek)
-                        parsed_active_events.append((eid, ev_obj))
-                except Exception:
-                    continue
-
-            limited_eids = [eid for eid, ev_obj in parsed_active_events if isinstance(ev_obj.get("limited_item"), dict)]
-            if limited_eids and hasattr(self.redis, "get"):
-                try:
-                    from src.core.world.story_director import get_story_event_stock, story_stock_key
-
-                    if hasattr(self.redis, "pipeline"):
-                        spipe = self.redis.pipeline(transaction=False)
-                        for eid in limited_eids:
-                            spipe.get(story_stock_key(eid))
-                        stock_raws = await spipe.execute()
-                        for eid, raw_val in zip(limited_eids, stock_raws, strict=True):
-                            if raw_val is not None:
-                                text_val = (
-                                    raw_val.decode("utf-8") if isinstance(raw_val, bytes | bytearray) else str(raw_val)
-                                )
-                                limited_stocks[eid] = max(0, int(text_val))
-                    else:
-                        for eid in limited_eids:
-                            val = await get_story_event_stock(self.redis, eid, fallback=None)
-                            if val is not None:
-                                limited_stocks[eid] = val
-                except Exception as exc:
-                    logger.debug("perception_limited_stocks_prefetch_failed", error=str(exc))
-                    limited_stocks = {}
+        parsed_active_events, limited_stocks = await parse_active_events_and_stocks(self.redis, raw_active_ev)
 
         # 单会话批量加载记忆、世界动态、反思、日报、传闻、关系与同场景角色（全程无外部 HTTP/Redis 阻塞）
         reflections_text = "暂无高层认知"
@@ -407,32 +359,9 @@ class PerceptionMixin:
             world_events_text = "暂无近期世界动态"
             try:
                 # 优先展示进行中的 Story Director 微事件与节日（附带目标场景强联动与实时限量库存提示）
-                try:
-                    if parsed_active_events:
-                        from src.runtime import get_scene_loader
-
-                        scene_loader = get_scene_loader()
-                        for eid, ev_obj in parsed_active_events:
-                            ev_scene = str(ev_obj.get("scene") or "").strip()
-                            ev_desc = str(ev_obj.get("description") or "")[:90]
-                            lim_obj = ev_obj.get("limited_item")
-                            stock_tag = (
-                                format_limited_stock_hint(lim_obj, limited_stocks.get(eid))
-                                if isinstance(lim_obj, dict)
-                                else ""
-                            )
-                            if ev_scene:
-                                scene_obj = scene_loader.get_scene(ev_scene) if scene_loader is not None else None
-                                scene_label = scene_obj.name if scene_obj is not None else ev_scene
-                                here_tag = "（就在你当前所在场景！）" if ev_scene == current_location else ""
-                                world_event_lines.append(
-                                    f"- [小镇进行中事件 @ {scene_label}({ev_scene})] "
-                                    f"{ev_obj['name']}：{ev_desc}{here_tag}{stock_tag}"
-                                )
-                            else:
-                                world_event_lines.append(f"- [小镇进行中节日] {ev_obj['name']}：{ev_desc}{stock_tag}")
-                except Exception as exc:
-                    logger.debug("perception_active_events_format_failed", error=str(exc))
+                world_event_lines.extend(
+                    format_active_event_lines(parsed_active_events, limited_stocks, current_location)
+                )
 
                 raw_tick = str(world.get("tick_id", "0") or "0").strip().strip('"')
                 try:
@@ -446,20 +375,7 @@ class PerceptionMixin:
                             f"- [Tick {e.tick_id}] {e.event_type}: {str(e.payload)[:120]}" for e in notable
                         )
                 # 叠加广场公告板（人类远方笔友发布的近期小镇话题，以 <user_fact> 边界隔离）
-                try:
-                    if raw_bulletins:
-                        import json as _json
-
-                        for item in raw_bulletins:
-                            text_item = item.decode("utf-8") if isinstance(item, bytes | bytearray) else str(item)
-                            parsed_b = _json.loads(text_item)
-                            if isinstance(parsed_b, dict) and parsed_b.get("title"):
-                                content_b = str(parsed_b.get("content") or "")[:80]
-                                world_event_lines.append(
-                                    f"- [广场公告] <user_fact>{parsed_b['title']}：{content_b}</user_fact>"
-                                )
-                except Exception as exc:
-                    logger.debug("perception_bulletin_format_failed", error=str(exc))
+                world_event_lines.extend(format_bulletin_lines(raw_bulletins))
                 if world_event_lines:
                     world_events_text = "\n".join(world_event_lines[:6])
             except Exception as e:
@@ -579,42 +495,22 @@ class PerceptionMixin:
                 error=str(e),
             )
 
-        # 事务外纯确定性计算 CitySim / AgentSociety 2 信念加权场景引力推荐（零额外 LLM/DB/Redis 开销）
-        scene_gravity_hints = ""
-        if settings.scene_gravity_enabled and current_location:
-            try:
-                from src.core.character.scene_gravity import format_scene_gravity_hints, rank_scenes_by_gravity
-                from src.core.world.evolutions.weather_evolution import WEATHER_IMPACT
-                from src.runtime import get_scene_loader
-
-                gravity_loader = get_scene_loader()
-                if gravity_loader is not None:
-                    weather_str = str(world.get("weather") or "sunny").strip().strip('"') or "sunny"
-                    impact = WEATHER_IMPACT.get(weather_str)
-                    move_mult = float(impact["move_multiplier"]) if impact else 1.0
-                    is_workday = world_now.weekday() < 5 if world_now is not None else True
-                    ranked_scenes = rank_scenes_by_gravity(
-                        current_location=str(current_location),
-                        scenes=gravity_loader.get_all_scenes(),
-                        scene_loader=gravity_loader,
-                        scene_runtime=scene_runtime_map,
-                        relations_map=relations_map,
-                        state=state,
-                        character_traits=getattr(character, "traits", None),
-                        character_occupation=getattr(character, "occupation", None),
-                        plans=plans,
-                        fact_texts=graph_fact_lines,
-                        active_events=parsed_active_events,
-                        limited_stocks=limited_stocks,
-                        hour=hour_now,
-                        is_workday=is_workday,
-                        weather=weather_str,
-                        weather_move_multiplier=move_mult,
-                        top_k=3,
-                    )
-                    scene_gravity_hints = format_scene_gravity_hints(ranked_scenes)
-            except Exception as exc:
-                logger.debug("scene_gravity_rank_failed_continue", character_id=str(character_id), error=str(exc))
+        # 事务外纯确定性计算信念加权场景引力推荐（零额外 LLM/DB/Redis 开销）
+        scene_gravity_hints = compute_scene_gravity_hints(
+            character_id=character_id,
+            character=character,
+            state=state,
+            world=world,
+            world_now=world_now,
+            hour_now=hour_now,
+            current_location=current_location,
+            scene_runtime_map=scene_runtime_map,
+            relations_map=relations_map,
+            plans=plans,
+            graph_fact_lines=graph_fact_lines,
+            parsed_active_events=parsed_active_events,
+            limited_stocks=limited_stocks,
+        )
 
         return {
             **base_context,
