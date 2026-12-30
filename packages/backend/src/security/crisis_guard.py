@@ -70,8 +70,8 @@ class CrisisGuard:
                     from src.observability.metrics import CRISIS_REFERRALS_TOTAL
 
                     CRISIS_REFERRALS_TOTAL.labels(rule=rule_name).inc()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("crisis_metric_record_failed", rule=rule_name, error=str(exc))
                 logger.warning(
                     "crisis_safety_triggered",
                     rule=rule_name,

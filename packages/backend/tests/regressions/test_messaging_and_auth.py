@@ -2822,3 +2822,168 @@ class TestMessagingNotificationsAndEventBusRegressions:
         ghost_map.write_text("adjacency:\n  home: {}\n  ghost_scene: {}\n", encoding="utf-8")
         with pytest.raises(ValueError, match="ghost_scene"):
             SceneLoader(cast(Any, SimpleNamespace())).load_configs_sync(valid_scenes, ghost_map)
+
+    async def test_no_bare_except_exception_pass_and_share_routine_and_batch_maintenance(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import ast
+
+        import src.runtime as runtime_mod
+        import src.scheduler.loops as loops_mod
+        from src.db.session import db as app_db
+        from src.messaging.proactive_sharing import ProactiveSharingService
+
+        # 1. AST 架构门禁：src/ 内严禁出现静默吞错的 `except Exception: pass` 或裸 `except: pass`
+        src_root = Path(__file__).resolve().parents[2] / "src"
+        violations: list[str] = []
+        for py_file in sorted(src_root.rglob("*.py")):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.ExceptHandler):
+                    continue
+                if len(node.body) != 1 or not isinstance(node.body[0], ast.Pass):
+                    continue
+                is_broad = False
+                if node.type is None:
+                    is_broad = True
+                elif isinstance(node.type, ast.Name) and node.type.id in ("Exception", "BaseException"):
+                    is_broad = True
+                elif isinstance(node.type, ast.Tuple):
+                    for elt in node.type.elts:
+                        if isinstance(elt, ast.Name) and elt.id in ("Exception", "BaseException"):
+                            is_broad = True
+                            break
+                if is_broad:
+                    rel = py_file.relative_to(src_root.parent).as_posix()
+                    violations.append(f"{rel}:{node.lineno}")
+        assert violations == [], f"Found forbidden bare except Exception: pass: {violations}"
+
+        # 2. ProactiveSharingService 对日常行为（relax/use_phone/eat_at_home）路由至 share_routine 模板
+        rendered_templates: list[str] = []
+
+        class _SharePrompts:
+            templates = {"share_routine": "...", "share_event": "...", "safety": "..."}
+
+            def render(self, name: str, **kw: Any) -> str:
+                del kw
+                rendered_templates.append(name)
+                return f"rendered:{name}"
+
+        class _ShareLLM:
+            async def chat(self, prompt: str, **_kw: Any) -> str:
+                return f"今天真悠闲呀，{prompt}"
+
+        svc = ProactiveSharingService(
+            session=cast(Any, SimpleNamespace()),
+            llm=cast(Any, _ShareLLM()),
+            prompts=cast(Any, _SharePrompts()),
+            redis=None,
+        )
+        char_obj = cast(Any, SimpleNamespace(id=CHAR_ID, name="林汐", traits={"personality": ["温柔"]}))
+        state_obj = cast(Any, SimpleNamespace(mood="calm", location="home"))
+        routine_act = cast(Any, SimpleNamespace(action_id="relax", action_name="小憩", result="放松了一下"))
+        event_act = cast(Any, SimpleNamespace(action_id="chat_with", action_name="聊天", result="聊得很开心"))
+
+        await svc._generate_share_content(char_obj, routine_act, state_obj)
+        await svc._generate_share_content(char_obj, event_act, state_obj)
+        assert rendered_templates[:4] == ["share_routine", "safety", "share_event", "safety"]
+
+        # 3. run_person_memory_compaction 多对关系在阶段一仅执行 3 次 SQL（非 2N+1）并并发调用 LLM
+        cid1, cid2 = UUID(int=101), UUID(int=102)
+        phase1_execs = 0
+
+        class _BatchCompactSession:
+            def __init__(self, idx: int) -> None:
+                self.idx = idx
+
+            async def execute(self, *_a: Any, **_kw: Any) -> Any:
+                nonlocal phase1_execs
+                if self.idx == 0:
+                    phase1_execs += 1
+                    if phase1_execs == 1:
+                        return SimpleNamespace(all=lambda: [(cid1, "u1", 20), (cid2, "u2", 20)])
+                    if phase1_execs == 2:
+                        return SimpleNamespace(
+                            scalars=lambda: [
+                                SimpleNamespace(id=UUID(int=201), character_id=cid1, user_id="u1", content="喜欢红茶"),
+                                SimpleNamespace(id=UUID(int=202), character_id=cid2, user_id="u2", content="喜欢看书"),
+                            ]
+                        )
+                    return SimpleNamespace(all=lambda: [(cid1, "u1", "旧主档1"), (cid2, "u2", "旧主档2")])
+                return SimpleNamespace(rowcount=1)
+
+            async def scalar(self, *_a: Any, **_kw: Any) -> Any:
+                return 0
+
+            def add(self, _obj: Any) -> None:
+                return None
+
+        sess_counter = 0
+
+        @asynccontextmanager
+        async def _compact_factory() -> Any:
+            nonlocal sess_counter
+            s = _BatchCompactSession(sess_counter)
+            sess_counter += 1
+            yield s
+
+        monkeypatch.setattr(runtime_mod, "get_llm", lambda: SimpleNamespace())
+        monkeypatch.setattr(runtime_mod, "get_prompts", lambda: SimpleNamespace())
+        monkeypatch.setattr(loops_mod, "_merge_profile", lambda *_a, **_kw: async_val("合并后主档"))
+
+        compacted = await loops_mod.run_person_memory_compaction(_compact_factory)
+        assert compacted == 2 and phase1_execs == 3
+
+        # 4. expire_short_term_plans 单会话 + SAVEPOINT 隔离并批量 unlink Redis 承诺键
+        unlinked_batches: list[tuple[str, ...]] = []
+        opened_sessions = 0
+
+        class _UnlinkRedis:
+            async def unlink(self, *keys: str) -> int:
+                unlinked_batches.append(keys)
+                return len(keys)
+
+        class _PlanMaintSession:
+            def __init__(self) -> None:
+                self.added: list[Any] = []
+
+            @asynccontextmanager
+            async def begin_nested(self) -> Any:
+                yield self
+
+            def add(self, obj: Any) -> None:
+                self.added.append(obj)
+
+        @asynccontextmanager
+        async def _plan_sess() -> Any:
+            nonlocal opened_sessions
+            opened_sessions += 1
+            yield _PlanMaintSession()
+
+        class _FakeCharRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def get_active_characters(self) -> list[Any]:
+                return [SimpleNamespace(id=cid1), SimpleNamespace(id=cid2)]
+
+        class _FakePlanRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+        async def _fake_remedy(_repo: Any, cid: UUID, _now: datetime, expired_out: list[Any]) -> int:
+            expired_out.append(SimpleNamespace(id=UUID(int=cid.int + 500), title="约定喝咖啡", source_user_id="u1"))
+            return 1
+
+        monkeypatch.setattr(app_db, "session", _plan_sess)
+        monkeypatch.setattr(loops_mod, "CharacterRepository", _FakeCharRepo)
+        monkeypatch.setattr(loops_mod, "PlanRepository", _FakePlanRepo)
+        monkeypatch.setattr(runtime_mod, "get_redis", lambda: _UnlinkRedis())
+        monkeypatch.setattr(
+            "src.core.character.plan_applier.PlanChangeApplier.remedy_short_term_plans",
+            staticmethod(_fake_remedy),
+        )
+
+        handled_total = await loops_mod.expire_short_term_plans(datetime.now(UTC))
+        assert handled_total == 2 and opened_sessions == 1
+        assert len(unlinked_batches) == 1 and len(unlinked_batches[0]) == 2

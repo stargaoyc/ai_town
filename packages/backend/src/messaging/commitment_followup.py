@@ -207,8 +207,8 @@ async def run_commitment_followup_if_any(
                     parsed = json.loads(text)
                     target_user = str(parsed.get("user_id") or "").strip()
                     title = str(parsed.get("title") or title).strip()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("commitment_followup_redis_read_failed", plan_id=str(plan_id), error=str(exc))
         if not target_user:
             try:
                 async with db.session() as session:
@@ -223,8 +223,8 @@ async def run_commitment_followup_if_any(
                         target_user = str(row[0]).strip()
                         if row[1]:
                             title = str(row[1]).strip()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("commitment_followup_pg_read_failed", plan_id=str(plan_id), error=str(exc))
         if not target_user:
             continue
         res = await deliver(
@@ -238,6 +238,6 @@ async def run_commitment_followup_if_any(
             if redis is not None:
                 try:
                     await redis.delete(key)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("commitment_followup_redis_delete_failed", plan_id=str(plan_id), error=str(exc))
     return sent_count

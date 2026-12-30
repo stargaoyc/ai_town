@@ -430,8 +430,8 @@ class PerceptionMixin:
                                 )
                             else:
                                 world_event_lines.append(f"- [小镇进行中节日] {ev_obj['name']}：{ev_desc}{stock_tag}")
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("perception_active_events_format_failed", error=str(exc))
 
                 raw_tick = str(world.get("tick_id", "0") or "0").strip().strip('"')
                 try:
@@ -457,8 +457,8 @@ class PerceptionMixin:
                                 world_event_lines.append(
                                     f"- [广场公告] <user_fact>{parsed_b['title']}：{content_b}</user_fact>"
                                 )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("perception_bulletin_format_failed", error=str(exc))
                 if world_event_lines:
                     world_events_text = "\n".join(world_event_lines[:6])
             except Exception as e:

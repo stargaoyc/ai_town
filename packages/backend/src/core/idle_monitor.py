@@ -53,8 +53,8 @@ async def is_town_idle(redis: Any | None, ws_manager: Any | None = None) -> bool
             active_ws = await ws_manager.get_connection_count()
             if active_ws > 0:
                 return False
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("idle_monitor_ws_count_failed", error=str(exc))
 
     if redis is None:
         return False

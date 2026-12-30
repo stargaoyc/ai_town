@@ -71,8 +71,8 @@ async def was_memory_reset_since(
                 text_val = (raw.decode("utf-8") if isinstance(raw, bytes | bytearray) else str(raw)).strip().strip('"')
                 if float(text_val) >= started_wall_ts:
                     return True
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("person_memory_reset_watermark_read_failed", error=str(exc))
     return False
 
 
@@ -555,8 +555,10 @@ async def materialize_commitments_in_db(
                             ensure_ascii=False,
                         )
                         await redis.set(f"plan:commitment_user:{plan_id}", payload, ex=14 * 86400)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug(
+                            "person_memory_commitment_cache_write_failed", plan_id=str(plan_id), error=str(exc)
+                        )
             from src.core.wakeup import trigger_immediate_wakeup
 
             await trigger_immediate_wakeup(redis, character_id)

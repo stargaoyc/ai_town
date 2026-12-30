@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { BookOpen, Brain, ClipboardList, HeartHandshake, Sparkles, TrendingUp } from "lucide-react";
 import { EmptyState, ErrorDisplay, GlassCard, LoadingSpinner, ProgressBar } from "@/components/ui";
 import {
@@ -51,15 +51,31 @@ function formatDateTime(raw?: string | null): string {
 
 export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
   const [tab, setTab] = useState<ArchiveTab>("memories");
+  const [memoriesLimit, setMemoriesLimit] = useState(20);
+  const [diariesLimit, setDiariesLimit] = useState(10);
+  const [historyLimit, setHistoryLimit] = useState(20);
   const isDirectorView = useEffectiveViewMode() === "director";
 
+  // 切换角色时重置标签与分页窗口，避免跨角色串用大窗口请求
+  useEffect(() => {
+    setTab("memories");
+    setMemoriesLimit(20);
+    setDiariesLimit(10);
+    setHistoryLimit(20);
+  }, [characterId]);
+
   // 仅激活当前选中标签的数据查询，首屏从 6 路并发请求降至 1 路（切换标签再按需拉取并复用缓存）
-  const memories = useMemories(characterId, 20, tab === "memories");
+  const memories = useMemories(characterId, memoriesLimit, tab === "memories");
   const plans = usePlans(characterId, tab === "plans");
   const reflections = useReflections(characterId, tab === "reflections");
-  const diaries = useDiaries(characterId, { limit: 10 }, tab === "diaries");
+  const diaries = useDiaries(characterId, { limit: diariesLimit }, tab === "diaries");
   const relations = useRelations(characterId, tab === "relations");
-  const history = useStateHistory(characterId, 20, tab === "history");
+  const history = useStateHistory(characterId, historyLimit, tab === "history");
+
+  const reversedHistory = useMemo(
+    () => [...(history.data?.data ?? [])].reverse(),
+    [history.data?.data],
+  );
 
   return (
     <GlassCard hover={false} className="space-y-4">
@@ -110,6 +126,18 @@ export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
               <p className="text-sm text-twilight-600">{mem.content}</p>
             </div>
           ))}
+          {(memories.data?.data?.length ?? 0) >= memoriesLimit && memoriesLimit < 200 && (
+            <div className="flex justify-center pt-1">
+              <button
+                type="button"
+                disabled={memories.isFetching}
+                onClick={() => setMemoriesLimit((n) => Math.min(n + 20, 200))}
+                className="px-3 py-1 rounded-full text-xs bg-white/75 border border-sakura-200/70 text-twilight-500 hover:text-sakura-600 hover:bg-sakura-50/70 transition-colors disabled:opacity-50"
+              >
+                {memories.isFetching ? "加载中..." : "加载更多记忆"}
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -179,6 +207,18 @@ export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
               </p>
             </div>
           ))}
+          {(diaries.data?.data?.length ?? 0) >= diariesLimit && diariesLimit < 100 && (
+            <div className="flex justify-center pt-1">
+              <button
+                type="button"
+                disabled={diaries.isFetching}
+                onClick={() => setDiariesLimit((n) => Math.min(n + 10, 100))}
+                className="px-3 py-1 rounded-full text-xs bg-white/75 border border-sakura-200/70 text-twilight-500 hover:text-sakura-600 hover:bg-sakura-50/70 transition-colors disabled:opacity-50"
+              >
+                {diaries.isFetching ? "加载中..." : "加载更多日记"}
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -230,9 +270,9 @@ export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
           {!history.isLoading && !history.error && (history.data?.data?.length ?? 0) === 0 && (
             <EmptyState icon="📈" title="暂无状态历史" />
           )}
-          {[...(history.data?.data ?? [])].reverse().map((h, idx) => (
+          {reversedHistory.map((h, idx) => (
             <div
-              key={`${h.updated_at ?? idx}-${idx}`}
+              key={`${h.updated_at ?? "na"}-${h.location ?? "na"}-${h.action_id ?? "na"}-${h.stamina}-${h.satiety}-${idx}`}
               className="p-2.5 rounded-xl bg-white/40 border border-white/30 flex items-center justify-between flex-wrap gap-2 text-xs text-twilight-600"
             >
               <span className="text-twilight-400">{formatDateTime(h.updated_at)}</span>
@@ -259,6 +299,18 @@ export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
               )}
             </div>
           ))}
+          {(history.data?.data?.length ?? 0) >= historyLimit && historyLimit < 200 && (
+            <div className="flex justify-center pt-1">
+              <button
+                type="button"
+                disabled={history.isFetching}
+                onClick={() => setHistoryLimit((n) => Math.min(n + 20, 200))}
+                className="px-3 py-1 rounded-full text-xs bg-white/75 border border-sakura-200/70 text-twilight-500 hover:text-sakura-600 hover:bg-sakura-50/70 transition-colors disabled:opacity-50"
+              >
+                {history.isFetching ? "加载中..." : "加载更多历史"}
+              </button>
+            </div>
+          )}
         </div>
       )}
     </GlassCard>

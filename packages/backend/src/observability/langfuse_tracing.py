@@ -60,8 +60,8 @@ def _otel_trace_id() -> str | None:
         ctx = get_current_span().get_span_context()
         if ctx.is_valid:
             return format(ctx.trace_id, "032x")
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("otel_trace_id_read_failed", error=str(exc))
     return None
 
 

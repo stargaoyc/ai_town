@@ -287,8 +287,8 @@ class GroupActivityService:
                     pipe.exists(k)
                 flags = await pipe.execute()
                 return [bool(f) for f in flags]
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("group_activity_boost_pipeline_fallback", error=str(exc))
         if hasattr(redis, "exists"):
             return [bool(await redis.exists(k)) for k in keys]
         if hasattr(redis, "get"):

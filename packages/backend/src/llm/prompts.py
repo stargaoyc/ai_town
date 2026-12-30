@@ -34,6 +34,7 @@ REQUIRED_TEMPLATES = frozenset(
         "reflection_meta",
         "safety",
         "share_event",
+        "share_routine",
         "sleep_consolidation",
     }
 )

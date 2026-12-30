@@ -349,17 +349,31 @@ class ProactiveSharingService:
                         world_time = world_time_raw
                     weather = str(world_state.get("weather", "sunny")).strip().strip('"') or "sunny"
                     world_section = f"当前虚拟时间: {world_time}，天气: {weather}\n"
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("proactive_share_world_state_read_failed", error=str(exc))
 
-        prompt = self.prompts.render(
-            "share_event",
-            character_name=character.name,
-            personality=personality_text,
-            world_section=world_section,
-            action_desc=action_desc,
-            mood_desc=mood_desc,
+        is_routine = action is not None and action.action_id in ("relax", "use_phone", "eat_at_home")
+        has_routine_tpl = isinstance(getattr(self.prompts, "templates", None), dict) and (
+            "share_routine" in self.prompts.templates
         )
+        if is_routine and has_routine_tpl:
+            prompt = self.prompts.render(
+                "share_routine",
+                character_name=character.name,
+                personality=personality_text,
+                mood=mood_desc,
+                location=state.location or "小镇",
+                routine_desc=action_desc,
+            )
+        else:
+            prompt = self.prompts.render(
+                "share_event",
+                character_name=character.name,
+                personality=personality_text,
+                world_section=world_section,
+                action_desc=action_desc,
+                mood_desc=mood_desc,
+            )
 
         try:
             content = await self.llm.chat(prompt, system_prompt=self.prompts.render("safety"))

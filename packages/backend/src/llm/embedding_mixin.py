@@ -103,8 +103,8 @@ class EmbeddingMixin:
                 json.dumps(embedding, separators=(",", ":")),
                 ex=86400,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("embed_redis_cache_write_failed", error=str(exc))
 
     @trace_span("llm.embed")
     async def embed(self, text: str) -> list[float]:

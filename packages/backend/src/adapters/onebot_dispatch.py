@@ -224,8 +224,8 @@ class OneBotDispatchMixin:
             try:
                 if websocket.client_state == WebSocketState.CONNECTED:
                     await websocket.close(code=1000, reason="closing")
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("onebot_ws_close_ignored", error=str(exc))
 
     def _spawn_dispatch(
         self,

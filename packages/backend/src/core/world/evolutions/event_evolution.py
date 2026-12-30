@@ -164,8 +164,8 @@ class EventEvolution(WorldEvolution):
             if hasattr(redis, "delete"):
                 try:
                     await redis.delete(story_stock_key(eid))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("event_stock_cleanup_failed", event_id=eid, error=str(exc))
             changed = True
 
         # 2.2 跨虚拟日补货：多日限量微事件进入新的一天时按 daily_stock 刷新当日供应量

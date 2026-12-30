@@ -422,8 +422,12 @@ class ChatContextMixin:
                             )
                         if fact_lines:
                             world_lines.extend(fact_lines)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug(
+                            "chat_graph_facts_load_skipped",
+                            character_id=str(character_id),
+                            error=str(exc),
+                        )
                     if world_lines:
                         world_events_text = "\n".join(world_lines[:8])
                 except Exception as e:

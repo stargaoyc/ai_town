@@ -123,8 +123,8 @@ class WorldService:
                                 raw_tick.decode("utf-8") if isinstance(raw_tick, bytes | bytearray) else str(raw_tick)
                             )
                             end_tick = int(tick_text.strip().strip('"'))
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("world_events_redis_tick_read_failed", error=str(exc))
 
         stmt = (
             select(WorldEvent)

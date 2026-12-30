@@ -336,8 +336,8 @@ async def drop_gift_to_character(
         if redis is not None and lock_token is not None:
             try:
                 await town_mod.release_lock(redis, lock_key, lock_token)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("town_gift_lock_release_failed", character_id=str(cid), error=str(exc))
 
     return {
         "success": True,
@@ -414,8 +414,8 @@ async def get_town_digest(hours: int = 24) -> dict[str, Any]:
                 day_phase = str(world_map.get("day_phase") or "").strip().strip('"') or compute_day_phase(
                     world_hour(world_map, fallback=10)
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("town_digest_world_parse_failed", error=str(exc))
 
         if raw_events:
             try:
@@ -432,8 +432,8 @@ async def get_town_digest(hours: int = 24) -> dict[str, Any]:
                                 "source": str(parsed_ev.get("source") or "festival"),
                             }
                         )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("town_digest_events_parse_failed", error=str(exc))
 
         if raw_b:
             try:
@@ -442,8 +442,8 @@ async def get_town_digest(hours: int = 24) -> dict[str, Any]:
                     parsed_b = json.loads(text_b)
                     if isinstance(parsed_b, dict) and parsed_b.get("title"):
                         bulletins.append(parsed_b)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("town_digest_bulletins_parse_failed", error=str(exc))
 
     highlights: list[dict[str, Any]] = []
     recent_interactions_count = 0
@@ -629,8 +629,8 @@ async def get_recommended_characters(
                         ref_name = name_by_id.get(src_id)
                         if ref_name:
                             referred_by_map[tgt_id] = ref_name
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("town_recommended_referrals_load_failed", error=str(exc))
 
     picked = select_recommended_characters(
         rows,

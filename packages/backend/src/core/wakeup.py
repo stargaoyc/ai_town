@@ -117,8 +117,8 @@ async def filter_due_characters(
         if stale_members and hasattr(redis, "zrem"):
             try:
                 await redis.zrem(WAKEUP_SCHEDULE_KEY, *stale_members)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("wakeup_stale_members_prune_failed", error=str(exc))
         return [cid for cid in character_ids if (wake_at := scheduled_scores.get(str(cid))) is None or wake_at <= now]
     except TypeError:
         # 兼容不支持 withscores 参数的轻量测试替身

@@ -460,8 +460,8 @@ async def ws_chat_endpoint(
                     websocket.send_json({"type": "reply_delta", "delta": delta, "character_id": character_id}),
                     timeout=_WS_SEND_TIMEOUT_SECONDS,
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("ws_reply_delta_send_failed", character_id=character_id, error=str(exc))
 
         try:
             async with db.session() as session:
@@ -678,8 +678,8 @@ async def ws_chat_endpoint(
                     websocket.send_json(_safe_error("internal error, please retry")),
                     timeout=_WS_SEND_TIMEOUT_SECONDS,
                 )
-        except Exception:
-            pass
+        except Exception as send_exc:
+            logger.debug("ws_error_frame_send_failed", user_id=user_id, error=str(send_exc))
     finally:
         for t in (active_reply_task, pending_recv_task):
             if t is not None and not t.done():
@@ -690,5 +690,5 @@ async def ws_chat_endpoint(
         try:
             if websocket.client_state == WebSocketState.CONNECTED:
                 await websocket.close(code=1000, reason="closing")
-        except Exception:
-            pass
+        except Exception as close_exc:
+            logger.debug("ws_chat_close_ignored", user_id=user_id, error=str(close_exc))

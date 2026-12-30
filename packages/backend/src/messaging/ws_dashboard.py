@@ -210,8 +210,10 @@ async def ws_dashboard_endpoint(
     for task in pending:
         try:
             await task
-        except (WebSocketDisconnect, asyncio.CancelledError, Exception):
+        except (WebSocketDisconnect, asyncio.CancelledError):
             pass
+        except Exception as pending_exc:
+            logger.debug("ws_dashboard_pending_task_error", user_id=user_id, error=str(pending_exc))
 
     if recv_task in done and not recv_task.cancelled():
         exc = recv_task.exception()
@@ -227,5 +229,5 @@ async def ws_dashboard_endpoint(
     try:
         if websocket.client_state == WebSocketState.CONNECTED:
             await websocket.close(code=1000)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("ws_dashboard_close_ignored", user_id=user_id, error=str(exc))

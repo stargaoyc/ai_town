@@ -391,8 +391,8 @@ async def get_town_replay(
                     raw_weather.decode("utf-8") if isinstance(raw_weather, bytes | bytearray) else str(raw_weather)
                 )
                 fallback_weather = decoded_w.strip().strip('"') or "sunny"
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("town_replay_fallback_weather_failed", error=str(exc))
 
     async with db.session() as session:
         characters = list((await session.execute(select(Character).where(Character.is_active.is_(True)))).scalars())

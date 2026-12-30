@@ -209,9 +209,9 @@ def setup_logging(log_level: str = "info", log_format: str = "json") -> None:
         )
         file_handler.setFormatter(file_formatter)
         handlers.append(file_handler)
-    except Exception:
-        # 日志目录创建失败不影响服务启动
-        pass
+    except OSError as exc:
+        # 日志目录创建失败不影响服务启动，仅向 stderr 提示
+        sys.stderr.write(f"[logging] file handler disabled: {exc}\n")
 
     root = logging.getLogger()
     # 热更新重建 handler 前显式关闭旧文件句柄，避免描述符泄漏

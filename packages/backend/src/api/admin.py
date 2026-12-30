@@ -686,8 +686,8 @@ async def get_detailed_metrics(user: AdminOrOperator) -> dict[str, Any]:
                         result["world"]["current_tick_id"] = redis_tick_int
                     if not result["world"].get("tick_total") or result["world"]["tick_total"] == 0:
                         result["world"]["tick_total"] = redis_tick_int
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("detailed_metrics_redis_tick_fallback_failed", error=str(exc))
 
         try:
             result["emergence"] = await collect_emergence_snapshot(

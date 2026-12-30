@@ -215,8 +215,8 @@ class AuthMiddleware:
                 try:
                     payload = decode_token(token)
                     authenticated = bool(str(payload.get("sub") or "").strip())
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("auth_middleware_jwt_rejected", error=str(exc))
         if not authenticated and api_key_header and await _validate_api_key_async(api_key_header):
             authenticated = True
 

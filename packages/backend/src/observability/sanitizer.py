@@ -61,6 +61,6 @@ def sanitize_url(url: str) -> str:
             user_part = parsed.username or ""
             netloc = f"{user_part}:***@{host}{port_part}"
             return urlunparse(parsed._replace(netloc=netloc))
-    except Exception:
-        pass
+    except ValueError:
+        return url
     return url
