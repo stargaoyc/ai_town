@@ -1,25 +1,14 @@
-"""消息服务 - 处理用户与角色的对话
+"""消息服务：处理用户与角色的 1v1 与群聊对话。
 
 职责：
-1. 接收用户消息，写入 messages 表
-2. 构造 LLM 上下文（角色档案 + 对话历史 + 检索记忆 + Person Memory）
-3. 调用 LLM 生成回复，写入 messages 表
-4. 记录 token / cost 供成本控制
-5. 维护 conversation.context 摘要（超过阈值时压缩）
-
-用户对话的记忆沉淀走 Person Memory 独立管线（person_memories +
-person_memory_entries），不写入 memory_episodes——角色间经历与
-用户专属记忆是两套隔离体系（见 docs/memory-system.md）。
-
-设计要点：
-- 上下文窗口管理：保留最近 N 条消息（默认 20），超出走 LLM 摘要压缩
-- 失败容错：LLM 调用失败时返回默认错误消息，不影响用户会话状态
-- 事务边界：用户消息与角色回复在同一事务内提交，保证一致性
+1. 对入站消息执行 Prompt 注入检测与心理危机安全闸门校验；
+2. 短事务落库用户消息后释放数据库连接，装配角色上下文与用户记忆；
+3. 调用 LLM 生成流式/非流式回复并执行人设防泄漏出站过滤；
+4. 落库角色回复、触发增量摘要压缩与防抖 Person Memory 抽取（无痕轮次全链路隔离）。
 """
 
 from __future__ import annotations
 
-import re
 import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
@@ -53,6 +42,8 @@ from src.messaging.context_loader import (
     DEFAULT_HISTORY_LIMIT as DEFAULT_HISTORY_LIMIT,
 )
 from src.messaging.context_loader import ChatContextMixin
+from src.messaging.group_reply import GroupReplyMixin
+from src.messaging.memory_cues import extract_memory_cues
 from src.messaging.reply_utils import (
     _GREETING_MATCHERS as _GREETING_MATCHERS,
 )
@@ -106,102 +97,15 @@ from src.security.prompt_guard import PromptGuard
 if TYPE_CHECKING:
     from redis.asyncio import Redis
 
-# 回忆线索停用二元组：过滤中文高频虚词/寒暄片段，避免“今天/觉得/喜欢”等触发伪回忆芯片
-_MEMORY_CUE_STOP_BIGRAMS: frozenset[str] = frozenset(
-    {
-        "今天",
-        "昨天",
-        "明天",
-        "最近",
-        "现在",
-        "觉得",
-        "喜欢",
-        "时候",
-        "一下",
-        "一个",
-        "我们",
-        "你们",
-        "他们",
-        "可以",
-        "但是",
-        "因为",
-        "所以",
-        "如果",
-        "已经",
-        "没有",
-        "什么",
-        "怎么",
-        "这个",
-        "那个",
-        "这里",
-        "那里",
-        "用户",
-        "比较",
-        "非常",
-        "有点",
-        "经常",
-        "一般",
-        "好像",
-        "就是",
-        "还是",
-        "然后",
-        "虽然",
-        "不是",
-        "都是",
-        "自己",
-        "一起",
-        "时间",
-        "事情",
-        "一直",
-        "很多",
-        "应该",
-        "需要",
-        "知道",
-        "看到",
-        "听到",
-        "希望",
-        "感觉",
-    }
-)
-_MEMORY_CUE_NON_WORD_RE = re.compile(r"[^\w\u4e00-\u9fff]")
-
-
-def _meaningful_bigrams(text: str) -> set[str]:
-    compact = _MEMORY_CUE_NON_WORD_RE.sub("", text.strip().lower())
-    if len(compact) < 2:
-        return set()
-    return {gram for i in range(len(compact) - 1) if (gram := compact[i : i + 2]) not in _MEMORY_CUE_STOP_BIGRAMS}
-
-
 logger = get_logger(__name__)
 
-# Prompt 与危机防护实例（均无状态，进程内复用避免重复构造）
+# Prompt 与危机防护实例（无状态，进程内复用避免重复构造）
 _prompt_guard = PromptGuard()
 _crisis_guard = CrisisGuard()
-_MEMORY_CUE_TAG_RE = re.compile(r"</?(?:user_fact|hearsay)>", re.IGNORECASE)
-_MEMORY_CUE_TIME_PREFIX_RE = re.compile(r"^\[\d{2,4}-\d{2}(?:-\d{2}|\s+\d{2}:\d{2})\]\s*")
-
-# 匹配 [CQ:xxx,...] 码（OneBot 图片/表情/at 等）
-_CQ_CODE_PATTERN = re.compile(r"\[CQ:[^\]]+\]")
 
 
-class MessageService(ChatContextMixin):
-    """消息服务 - 用户与角色对话的核心业务层
-
-    使用方式：
-        async with db.session() as session:
-            svc = MessageService(
-                session=session,
-                llm=llm,
-                prompts=prompts,
-            )
-            response = await svc.handle_user_message(
-                character_id=cid,
-                user_id="user_123",
-                platform="web",
-                content="你好",
-            )
-    """
+class MessageService(ChatContextMixin, GroupReplyMixin):
+    """消息服务：用户与角色对话的核心业务层。"""
 
     def __init__(
         self,
@@ -227,134 +131,6 @@ class MessageService(ChatContextMixin):
         self.message_repo = MessageRepository(session)
         self.character_repo = CharacterRepository(session)
         self.memory_repo = MemoryRepository(session)
-
-    async def should_reply_in_group(
-        self,
-        character_id: UUID,
-        character_name: str,
-        message: str,
-        sender_user_id: str,
-    ) -> tuple[bool, str]:
-        """群聊智能回复决策 - 判断角色是否应该回复这条非 @ 消息
-
-        决策逻辑（四层过滤，从轻到重）：
-        1. 关键词命中：消息包含角色名 → 直接回复；问候语 → 0.9 概率回复
-        2. 启发式规则：疑问句 / 情绪强烈 → 概率回复
-        3. LLM 判断：调用轻量级 LLM 判断相关性
-        4. 概率兜底：LLM 未命中时小概率主动回复
-
-        成本控制：
-        - 每次调用最多 1 次 LLM 请求（chat 模型）
-        - LLM 判断失败时不回复（fail-closed），避免故障期间爆发无上下文回复
-        - CQ 码（图片/表情等）在判断前清理，避免 URL 中 ? 误判为疑问句
-
-        Args:
-            character_id: 角色 ID（用于加载角色档案）
-            character_name: 角色名（用于关键词匹配）
-            message: 群聊消息纯文本（已移除 @ 前缀）
-            sender_user_id: 发送者内部用户 ID
-
-        Returns:
-            (should_reply, reason)
-            - should_reply: 是否应该回复
-            - reason: 决策原因（用于日志追踪）
-        """
-        if not message or not message.strip():
-            return False, "empty_message"
-
-        # 清理 CQ 码（图片/表情/at 等），避免 URL 中的 ? 误判为疑问句
-        raw_text = message.strip()
-        text = _CQ_CODE_PATTERN.sub("", raw_text).strip()
-
-        # 如果清理后为空（纯图片/表情消息），用原始消息做后续判断
-        if not text:
-            text = raw_text
-
-        # 1. 关键词命中
-        # 1a. 消息包含角色名 → 直接回复
-        if character_name and character_name in text:
-            return True, "name_mentioned"
-
-        # 1b. 问候语关键词按概率回复（边界感知匹配）
-        greeting_hit = _match_greeting_keyword(text)
-        if greeting_hit is not None:
-            if _probability_roll(GROUP_REPLY_GREETING_PROBABILITY):
-                return True, f"greeting:{greeting_hit}"
-            return False, f"greeting_skip_probability:{greeting_hit}"
-
-        # 2. 启发式规则（概率回复）
-        # 2a. 疑问句（包含问号或疑问词结尾）
-        if "?" in text or "？" in text or text.endswith("吗") or text.endswith("呢"):
-            if _probability_roll(GROUP_REPLY_PROBABILITY_CAP):
-                return True, "question_heuristic"
-            return False, "question_skip_probability"
-
-        # 2b. 情绪强烈（包含感叹号或 QQ 表情）
-        if "！" in text or "!" in text or "[CQ:face" in raw_text:
-            if _probability_roll(GROUP_REPLY_EMOTION_PROBABILITY):
-                return True, "emotion_heuristic"
-            return False, "emotion_skip_probability"
-
-        # 3. LLM 判断：调用轻量级 LLM 判断相关性
-        try:
-            character_data = await self.character_repo.get_by_id(character_id)
-            if character_data is None:
-                return False, "character_not_found"
-
-            # 读取角色档案后立即结束只读事务，避免持数据库连接等待 LLM 判定 RTT
-            if self.session is not None and hasattr(self.session, "commit"):
-                await self.session.commit()
-
-            personality = (character_data.traits or {}).get("personality", [])
-            if isinstance(personality, list):
-                personality_text = "、".join(personality)
-            else:
-                personality_text = str(personality)
-
-            judge_prompt = self.prompts.render(
-                "group_reply",
-                character_name=character_name,
-                personality=personality_text,
-                backstory=character_data.backstory or "（无）",
-                message=text,
-            )
-
-            judge_schema = {
-                "type": "object",
-                "properties": {
-                    "should_reply": {"type": "boolean"},
-                    "reason": {"type": "string"},
-                },
-                "required": ["should_reply", "reason"],
-            }
-            try:
-                result = await self.llm.structured_output(judge_prompt, schema=judge_schema, model="utility")
-            except TypeError:
-                result = await self.llm.structured_output(judge_prompt, schema=judge_schema)
-
-            should = bool(result.get("should_reply", False))
-            reason = result.get("reason", "llm_judgment")
-
-            # LLM 判断为回复时，不再受概率上限约束（LLM 已做了相关性判断）
-            if should:
-                return True, f"llm:{reason}"
-
-            # 4. 概率兜底：LLM 说不回复时，仍有小概率主动回复（增加活跃度）
-            if _probability_roll(GROUP_REPLY_LLM_NO_FALLBACK):
-                return True, f"random_fallback:{reason}"
-
-            return False, f"llm_no:{reason}"
-
-        except Exception as e:
-            logger.warning(
-                "group_reply_judge_failed",
-                character_id=str(character_id),
-                error=str(e),
-                error_type=type(e).__name__,
-            )
-            # fail-closed——判定链路不可用时保持沉默，故障期间
-            # 宁可少说话，也不发无上下文的随机回复（与文档承诺一致）
-            return False, f"llm_judge_error:{type(e).__name__}"
 
     @trace_span("message.process")
     async def handle_user_message(
@@ -677,53 +453,8 @@ class MessageService(ChatContextMixin):
 
     @staticmethod
     def _extract_memory_cues(context: dict[str, Any], reply_text: str, *, max_cues: int = 2) -> list[str]:
-        """从本轮对话上下文提炼极轻量「回忆线索」（过滤停用词，要求至少命中 2 个实词二元组防误报）。"""
-        if not context or not reply_text:
-            return []
-        reply_grams = _meaningful_bigrams(reply_text)
-        if len(reply_grams) < 2:
-            return []
-        candidates: list[tuple[float, str]] = []
-
-        def _collect_lines(raw_text: Any, prefix: str) -> None:
-            if not isinstance(raw_text, str):
-                return
-            for line in raw_text.splitlines():
-                cleaned = line.strip().lstrip("-• ").strip()
-                if (
-                    not cleaned
-                    or cleaned.startswith("（")
-                    or cleaned.startswith("[亲近度阶段]")
-                    or cleaned in ("暂无", "（暂无近期经历）")
-                ):
-                    continue
-                if len(cleaned) < 4:
-                    continue
-                # 剔除时间前缀、待确认后缀与隔离 XML 标签，避免日期数字稀释二元组重叠度并保持气泡微标签整洁
-                cleaned = _MEMORY_CUE_TIME_PREFIX_RE.sub("", cleaned)
-                cleaned = _MEMORY_CUE_TAG_RE.sub("", cleaned).replace("（近期情绪推测，待确认）", "").strip()
-                if len(cleaned) < 4:
-                    continue
-                grams = _meaningful_bigrams(cleaned)
-                if len(grams) < 2:
-                    continue
-                shared = grams & reply_grams
-                overlap = len(shared) / len(grams)
-                if len(shared) >= 2 and overlap >= 0.14:
-                    candidates.append((overlap, f"{prefix}{cleaned[:42]}"))
-
-        _collect_lines(context.get("person_memory"), "记得关于你：")
-        _collect_lines(context.get("recent_experiences"), "想起小镇经历：")
-        candidates.sort(key=lambda pair: pair[0], reverse=True)
-        seen: set[str] = set()
-        cues: list[str] = []
-        for _score, cue in candidates:
-            if cue not in seen:
-                seen.add(cue)
-                cues.append(cue)
-            if len(cues) >= max_cues:
-                break
-        return cues
+        """从本轮对话上下文提炼轻量回忆线索（委托 `memory_cues.extract_memory_cues`）。"""
+        return extract_memory_cues(context, reply_text, max_cues=max_cues)
 
     async def _generate_reply(
         self,
