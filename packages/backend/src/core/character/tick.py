@@ -372,8 +372,14 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin, ActionExecut
                     context.get("pending_story_stock_consumptions") or context.get("pending_market_stock_consumptions")
                 )
             ):
-                with suppress(Exception):
+                try:
                     await self._compensate_pending_story_stock(context)
+                except Exception as comp_exc:
+                    logger.warning(
+                        "tick_pending_stock_compensation_failed",
+                        character_id=cid,
+                        error=str(comp_exc),
+                    )
             tick_ms = int((time.perf_counter() - start_perf) * 1000)
             end_tick_trace(action=final_action, duration_ms=tick_ms)
 
@@ -690,6 +696,7 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin, ActionExecut
                     location=state.get("location"),
                     mood=state.get("mood"),
                     nearby_characters=nearby,
+                    prompts=self.prompts,
                 )
             except Exception as exc:
                 logger.debug("pre_storage_edu_schedule_failed", character_id=str(character_id), error=str(exc))

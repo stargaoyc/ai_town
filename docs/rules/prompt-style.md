@@ -55,8 +55,9 @@ template: |
 | `configs/prompts/reflection.yaml` / `reflection_meta.yaml` | `reflection` / `reflection_meta` | 主题反思与跨期元反思 | `ReflectionService` |
 | `configs/prompts/person_memory.yaml` / `person_memory_compact.yaml` | `person_memory` / `person_memory_compact` | 双时态用户事实抽取与主档压缩 | `PersonMemoryService` |
 | `configs/prompts/sleep_consolidation.yaml` | `sleep_consolidation` | 夜间睡时认知整合 | `SleepConsolidationService` |
+| `configs/prompts/pre_storage_edu.yaml` | `pre_storage_edu` | 高重要度事件预存储三元组分解（EDU） | `pre_storage_reasoning` |
 
-> 完整 20 项必需模板见 `packages/backend/src/llm/prompts.py` 中的 `REQUIRED_TEMPLATES`（另含可选模板 `share_routine.yaml`）。新增必选 Prompt 时须同步加入 `REQUIRED_TEMPLATES`。
+> 完整 22 项必需模板见 `packages/backend/src/llm/prompts.py` 中的 `REQUIRED_TEMPLATES`。新增必选 Prompt 时须同步加入 `REQUIRED_TEMPLATES`。
 
 ### 1.4 禁止事项
 

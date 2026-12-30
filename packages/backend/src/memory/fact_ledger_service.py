@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from structlog import get_logger
 
 from src.db.models import Character, CharacterFact, Relation
+from src.db.session import savepoint
 from src.memory.admission import TrustLevel, admit_memory_text
 
 logger = get_logger(__name__)
@@ -250,11 +251,19 @@ class CharacterFactService:
         source_name_map: dict[Any, str] = {}
         if source_ids:
             try:
-                src_rows = (
-                    await self.session.execute(select(Character.id, Character.name).where(Character.id.in_(source_ids)))
-                ).all()
+                async with savepoint(self.session):
+                    src_rows = (
+                        await self.session.execute(
+                            select(Character.id, Character.name).where(Character.id.in_(source_ids))
+                        )
+                    ).all()
                 source_name_map = {r[0]: str(r[1]) for r in src_rows}
-            except Exception:
+            except Exception as exc:
+                logger.debug(
+                    "character_fact_source_names_load_skipped",
+                    character_id=str(character_id),
+                    error=str(exc),
+                )
                 source_name_map = {}
 
         for fact in selected_facts:

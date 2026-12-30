@@ -30,6 +30,7 @@ REQUIRED_TEMPLATES = frozenset(
         "memory_score",
         "person_memory",
         "person_memory_compact",
+        "pre_storage_edu",
         "reflection",
         "reflection_meta",
         "safety",

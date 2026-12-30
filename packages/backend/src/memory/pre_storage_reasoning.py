@@ -72,22 +72,28 @@ def build_edu_prompt(
     location: str | None = None,
     mood: str | None = None,
     nearby_names: list[str] | None = None,
+    prompts: Any | None = None,
 ) -> str:
-    """构造面向低价 utility 模型的结构化事件分解（EDU）Prompt。"""
+    """渲染面向低价 utility 模型的结构化事件分解（EDU）Prompt（外置模板 `pre_storage_edu`）。"""
+    from src.runtime import get_prompts
+
     loc_text = location or "小镇"
     mood_text = mood or "平静"
     nearby_text = "、".join(nearby_names) if nearby_names else "无"
-    return (
-        f"你是角色「{character_name}」的记忆结构化整理器（Pre-Storage EDU）。\n"
-        "请将下方高重要度事件拆解为 1-3 条可长期检索的原子事实（谁、在哪、做了什么、情绪变化）。\n"
-        "要求：\n"
-        "- who 填最核心的对象姓名（优先填同场人物名，无他人则填场景名或角色自己）\n"
-        "- predicate 填 2-8 字简洁标签（如「共同经历」「情绪变化」「突发见闻」「约定」）\n"
-        "- what 用一句话概括客观事实（<=50字），不编造原文没有的细节\n"
-        "- emotion_shift 简述情绪变化（无则留空字符串）\n"
-        f"\n[场景] {loc_text}\n[当前情绪] {mood_text}\n[同场人物] {nearby_text}\n[事件原文] {content[:360]}\n\n"
-        '仅输出严格 JSON：{"units": [{"who": "...", "where": "...", "predicate": "...", '
-        '"what": "...", "emotion_shift": "..."}]}'
+    tpl_mgr = prompts or get_prompts()
+    if tpl_mgr is None:
+        from src.llm.prompts import PromptTemplates
+
+        tpl_mgr = PromptTemplates()
+    return str(
+        tpl_mgr.render(
+            "pre_storage_edu",
+            character_name=character_name,
+            location=loc_text,
+            mood=mood_text,
+            nearby_names=nearby_text,
+            content=content[:360],
+        )
     )
 
 
@@ -156,6 +162,7 @@ async def decompose_and_store_high_importance_event(
     location: str | None = None,
     mood: str | None = None,
     nearby_characters: list[dict[str, Any]] | None = None,
+    prompts: Any | None = None,
 ) -> int:
     """对高重要度事件执行事务外 EDU 抽取并短会话写入双时态 `character_facts` 账本。"""
     if not settings.pre_storage_reasoning_enabled:
@@ -184,6 +191,7 @@ async def decompose_and_store_high_importance_event(
         location=location,
         mood=mood,
         nearby_names=nearby_names,
+        prompts=prompts,
     )
 
     # 阶段一（事务外）：低价 utility 模型抽取结构化 EDU 三元组，零数据库连接占用
@@ -254,6 +262,7 @@ def schedule_pre_storage_reasoning(
     location: str | None = None,
     mood: str | None = None,
     nearby_characters: list[dict[str, Any]] | None = None,
+    prompts: Any | None = None,
 ) -> asyncio.Task[Any] | None:
     """异步调度高重要度事件的结构化 EDU 分解，零主循环阻塞。"""
     if not settings.pre_storage_reasoning_enabled or importance < settings.pre_storage_min_importance or llm is None:
@@ -274,6 +283,7 @@ def schedule_pre_storage_reasoning(
             location=location,
             mood=mood,
             nearby_characters=nearby_snapshot,
+            prompts=prompts,
         ),
         name=f"pre_storage_edu:{character_id}",
     )

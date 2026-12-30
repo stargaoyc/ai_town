@@ -163,29 +163,36 @@ class MemoryRepository:
 ### 4.3 ORM 模型示例
 
 ```python
-# db/models/memory_episode.py
-from pgvector.sqlalchemy import Vector
-from sqlalchemy import String, Integer, Boolean, ForeignKey, Index
-from sqlalchemy.orm import Mapped, mapped_column
+# db/models/memory_episode.py（节选，PG 18 内建 uuidv7() + halfvec 向量列）
 from datetime import datetime
-from uuid6 import uuid7                              # UUID v7, 时间有序
-from .base import Base
 import uuid
+
+from pgvector.sqlalchemy import HALFVEC
+from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, text
+from sqlalchemy.dialects.postgresql import ARRAY, UUID as PG_UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from src.config import settings
+from .base import Base
+
 
 class MemoryEpisode(Base):
     __tablename__ = "memory_episodes"
 
-    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid7)
+    id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), primary_key=True, server_default=text("uuidv7()")
+    )
     character_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("characters.id", ondelete="CASCADE")
+        PG_UUID(as_uuid=True), ForeignKey("characters.id", ondelete="CASCADE"), primary_key=True
     )
     content: Mapped[str] = mapped_column(String)
-    embedding: Mapped[list[float]] = mapped_column(Vector(1536))
+    embedding: Mapped[list[float] | None] = mapped_column(HALFVEC(settings.embedding_dim), nullable=True)
+    materialized: Mapped[bool] = mapped_column(Boolean, default=False)
     importance: Mapped[int] = mapped_column(Integer, default=5)
     timestamp: Mapped[datetime]
     action_id: Mapped[str | None]
     location: Mapped[str | None]
-    related_characters: Mapped[list[uuid.UUID]] = mapped_column(default=list)
+    related_characters: Mapped[list[uuid.UUID]] = mapped_column(ARRAY(PG_UUID(as_uuid=True)), default=list)
     is_reflected: Mapped[bool] = mapped_column(Boolean, default=False)
     source_type: Mapped[str] = mapped_column(String, default="action")
 
@@ -196,21 +203,25 @@ class MemoryEpisode(Base):
 
 ### 4.4 事务化最佳实践
 
-**Action 执行闭环**必须在同一事务中完成"写行为记录 + 写记忆向量 + 更新状态"，杜绝半写：
+**Action 执行闭环**严禁在数据库事务内等待外部 LLM/Embedding HTTP RTT：先在 PG 单事务内完成状态 CAS、行为记录与 Outbox 落库，提交后再经 `fenced_state_write` 刷新 Redis 热缓存；情景记忆以 `materialized=False` 异步交由 `EmbeddingWorker` 批量向量化：
 
 ```python
-async def execute_action(db: DB, redis: Redis, character_id, decision):
-    embedding_vec = await embed(episode_text(character_id, decision))
-
-    async with db.session() as session:           # 事务边界
+async def execute_action(db: DB, redis: Redis, lock_key: str, lock_token: str, character_id, decision):
+    async with db.session() as session:           # 单一 PG 事务边界（无外部 HTTP 调用）
+        char_repo = CharacterRepository(session)
         action_repo = ActionRepository(session)
-        memory_repo = MemoryRepository(session)
 
+        updated = await char_repo.update_state(character_id, expected_version=cur_ver, **state_updates)
+        if not updated:
+            return
         await action_repo.add(ActionRecord(...))
-        await memory_repo.add(MemoryEpisode(..., embedding=embedding_vec))
-        # 退出 contextmanager 时自动 commit; 任一失败整体回滚
+        session.add(OutboxEvent(...))
+        # 退出 contextmanager 时自动 commit；任一失败整体回滚
 
-    await redis.hset(f"char:{character_id}:state", mapping=new_state.to_dict())
+    # PG 提交后再经 fencing CAS 刷新 Redis 热缓存，失锁拒写则入队 reconcile 自愈
+    ok = await fenced_state_write(redis, lock_key, lock_token, f"char:{character_id}:state", cache_mapping)
+    if not ok:
+        await request_character_repair(redis, character_id)
 ```
 
 ---
@@ -226,7 +237,7 @@ alembic revision --autogenerate -m "add memory_episodes table"
 
 ### 5.2 扩展与 HNSW 索引需手写原生 SQL
 
-HNSW 索引不能通过 ORM 自动生成，需在迁移脚本中用 `op.execute()`（PG 18 内建 `uuidv7()`，无需创建扩展）：
+HNSW 索引不能通过 ORM 自动生成，需在迁移脚本中用 `op.execute()`（PG 18 内建 `uuidv7()`，无需创建扩展；向量列统一采用 `halfvec` 与 `halfvec_cosine_ops`）：
 
 ```python
 # migrations/versions/xxxx_init.py
@@ -234,18 +245,17 @@ def upgrade():
     # 1. 扩展
     op.execute("CREATE EXTENSION IF NOT EXISTS vector;")
 
-    # 2. 建表 (主键用 uuidv7() 默认值)
+    # 2. 建表（主键用 PG 18 内建 uuidv7() 默认值）
     op.create_table(
         "memory_episodes",
-        sa.Column("id", sa.UUID, primary_key=True,
-                  server_default=sa.text("uuidv7()")),
+        sa.Column("id", sa.UUID, primary_key=True, server_default=sa.text("uuidv7()")),
         # ... 其他字段 ...
     )
 
-    # 3. HNSW 向量索引
+    # 3. HNSW 向量索引（halfvec_cosine_ops）
     op.execute(
         "CREATE INDEX idx_mem_embedding_hnsw ON memory_episodes "
-        "USING hnsw (embedding vector_cosine_ops) "
+        "USING hnsw (embedding halfvec_cosine_ops) "
         "WITH (m = 16, ef_construction = 64);"
     )
 

@@ -1,4 +1,4 @@
-"""Character Tick ReAct 工具循环与产物事务应用模块（ReactMixin，从 tick.py 职责拆解）。"""
+"""Character Tick ReAct 工具循环、状态增量暂存与主事务产物落库 Mixin。"""
 
 from __future__ import annotations
 

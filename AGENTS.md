@@ -126,7 +126,7 @@
 
 ### 3.3 Prompt 维护位置
 
-**所有 Prompt 模板必须外置到 `configs/prompts/*.yaml`（当前共 21 个模板，启动期 fail-fast 校验必需集）。** 禁止在 Python 代码里内嵌 Prompt 字符串。
+**所有 Prompt 模板必须外置到 `configs/prompts/*.yaml`（当前共 22 个模板，启动期 fail-fast 校验必需集）。** 禁止在 Python 代码里内嵌 Prompt 字符串。
 
 核心模板示例：
 

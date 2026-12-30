@@ -4,6 +4,7 @@
 日记不替代 Episode 真相源，是角色视角的叙事归档。
 """
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -14,6 +15,9 @@ from src.config import settings
 from src.runtime import get_llm
 
 logger = get_logger(__name__)
+
+# 批量生成角色日记时的有界并发度，避免 24+ 角色串行阻塞调度循环且不冲击 DB 连接池
+_DIARY_BATCH_CONCURRENCY = 4
 
 # 日记素材抓取与采样：repo 默认 LIMIT 100 且按时间正序截断，
 # character_tick_seconds=30 下连一个日窗都装不下（约 144 条），再取尾部
@@ -350,68 +354,78 @@ class DiaryService:
             except (KeyError, AttributeError, TypeError):
                 existing_ids = None
 
-        for char in characters:
-            try:
-                # 幂等检查：当前「世界日」该周期日记已存在则跳过
-                already_exists = False
-                if existing_ids is not None:
-                    already_exists = str(char.id) in existing_ids
-                else:
-                    async with self.session_factory() as session:
-                        exists = await session.execute(
-                            text(idempotency_sql),
-                            {
-                                "cid": str(char.id),
-                                "period": period,
-                                "world_date": world_now,
-                            },
-                        )
-                        already_exists = exists.fetchone() is not None
-                if already_exists:
-                    skipped += 1
-                    logger.debug(
-                        "diary_batch_character_skipped",
-                        character_id=str(char.id),
-                        character_name=char.name,
-                        period=period,
-                    )
-                    continue
+        sem = asyncio.Semaphore(_DIARY_BATCH_CONCURRENCY)
 
-                # 必须透传世界时间：缺省会回落 real_now，
-                # diary_date 落真实日历而幂等键比对世界日历 → 触发窗内每轮重复生成
-                diary = await self.generate_diary(
-                    character_id=char.id,
-                    character_name=char.name,
-                    period=period,
-                    world_now=world_now,
-                    window_start=window_start,
-                )
-                if diary is not None:
-                    success += 1
-                    logger.info(
-                        "diary_batch_character_success",
-                        character_id=str(char.id),
+        async def _process_character(char: Any) -> str:
+            async with sem:
+                try:
+                    # 幂等检查：当前「世界日」该周期日记已存在则跳过
+                    already_exists = False
+                    if existing_ids is not None:
+                        already_exists = str(char.id) in existing_ids
+                    else:
+                        async with self.session_factory() as session:
+                            exists = await session.execute(
+                                text(idempotency_sql),
+                                {
+                                    "cid": str(char.id),
+                                    "period": period,
+                                    "world_date": world_now,
+                                },
+                            )
+                            already_exists = exists.fetchone() is not None
+                    if already_exists:
+                        logger.debug(
+                            "diary_batch_character_skipped",
+                            character_id=str(char.id),
+                            character_name=char.name,
+                            period=period,
+                        )
+                        return "skipped"
+
+                    # 必须透传世界时间：缺省会回落 real_now，
+                    # diary_date 落真实日历而幂等键比对世界日历 → 触发窗内每轮重复生成
+                    diary = await self.generate_diary(
+                        character_id=char.id,
                         character_name=char.name,
                         period=period,
+                        world_now=world_now,
+                        window_start=window_start,
                     )
-                else:
-                    failed += 1
+                    if diary is not None:
+                        logger.info(
+                            "diary_batch_character_success",
+                            character_id=str(char.id),
+                            character_name=char.name,
+                            period=period,
+                        )
+                        return "success"
                     logger.warning(
                         "diary_batch_character_failed",
                         character_id=str(char.id),
                         character_name=char.name,
                         period=period,
                     )
-            except Exception as e:
+                    return "failed"
+                except Exception as e:
+                    logger.error(
+                        "diary_batch_character_error",
+                        character_id=str(char.id),
+                        character_name=char.name,
+                        period=period,
+                        error=str(e),
+                        exc_info=True,
+                    )
+                    return "failed"
+
+        outcomes = await asyncio.gather(*(_process_character(char) for char in characters))
+        for outcome in outcomes:
+            if outcome == "success":
+                success += 1
+            elif outcome == "skipped":
+                skipped += 1
+            else:
                 failed += 1
-                logger.error(
-                    "diary_batch_character_error",
-                    character_id=str(char.id),
-                    character_name=char.name,
-                    period=period,
-                    error=str(e),
-                    exc_info=True,
-                )
 
         logger.info(
             "diary_batch_complete",

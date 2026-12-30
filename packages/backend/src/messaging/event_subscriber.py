@@ -183,7 +183,7 @@ class DomainEventSubscriber:
                     # 超过重试上限：转入死信流并 XACK，避免毒丸消息永久卡死 PEL
                     self._stream_fail_counts.pop(msg_id_str, None)
                     if hasattr(self.redis, "xadd"):
-                        with suppress(Exception):
+                        try:
                             await self.redis.xadd(
                                 OUTBOX_DLQ_STREAM,
                                 {
@@ -195,6 +195,13 @@ class DomainEventSubscriber:
                                 },
                                 maxlen=10_000,
                                 approximate=True,
+                            )
+                        except Exception as dlq_exc:
+                            logger.error(
+                                "domain_event_stream_dlq_write_failed",
+                                msg_id=msg_id_str,
+                                event_type=event_type,
+                                error=str(dlq_exc),
                             )
                     logger.error(
                         "domain_event_stream_entry_dead_lettered",
@@ -519,7 +526,7 @@ class DomainEventSubscriber:
         ws_manager = get_ws_manager()
         if ws_manager is not None:
             for user_id in user_ids:
-                with suppress(Exception):
+                try:
                     await ws_manager.send_to_user(
                         user_id=str(user_id),
                         character_id=character_id,
@@ -531,6 +538,13 @@ class DomainEventSubscriber:
                             "timestamp": sent_at,
                         },
                     )
+                except Exception as exc:
+                    logger.warning(
+                        "remote_share_ws_deliver_failed",
+                        character_id=character_id,
+                        user_id=str(user_id),
+                        error=str(exc),
+                    )
 
         onebot = get_onebot_adapter()
         if onebot is not None:
@@ -538,5 +552,12 @@ class DomainEventSubscriber:
                 qq_str = str(qq)
                 if not qq_str.isdigit():
                     continue
-                with suppress(Exception):
+                try:
                     await onebot.push_share(user_id=int(qq_str), group_id=None, message=content)
+                except Exception as exc:
+                    logger.warning(
+                        "remote_share_onebot_deliver_failed",
+                        character_id=character_id,
+                        qq=qq_str,
+                        error=str(exc),
+                    )

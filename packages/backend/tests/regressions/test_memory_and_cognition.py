@@ -1459,3 +1459,139 @@ class TestMemoryRetrievalWorkerAndLLMRegressions:
         )
         assert res == {"appended": 1, "invalidated": 1, "commitments": 0}
         assert derived_cleanups == ["用户很喜欢吃牛排和烤肉"]
+
+    async def test_fact_ledger_savepoint_and_external_edu_prompt_and_concurrent_diary_batch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.llm.prompts import REQUIRED_TEMPLATES, PromptTemplates
+        from src.memory.diary_service import DiaryService
+        from src.memory.fact_ledger_service import CharacterFactService
+        from src.memory.pre_storage_reasoning import build_edu_prompt
+        from src.messaging.event_subscriber import DomainEventSubscriber
+
+        # 1. pre_storage_edu.yaml 纳入 REQUIRED_TEMPLATES 并经 PromptTemplates 渲染
+        assert "pre_storage_edu" in REQUIRED_TEMPLATES
+        prompts = PromptTemplates()
+        edu_prompt = build_edu_prompt(
+            character_name="林汐",
+            content="在樱花广场捡到一本手账",
+            location="plaza",
+            mood="surprised",
+            nearby_names=["阿澄"],
+            prompts=prompts,
+        )
+        assert "林汐" in edu_prompt and "樱花广场捡到一本手账" in edu_prompt and "阿澄" in edu_prompt
+
+        # 2. build_graph_context 来源角色名查询使用 savepoint 隔离，异常不毒化外层事务
+        src_char_id = UUID("01964000-0000-7000-8000-000000000f01")
+        nested_entered = 0
+
+        class _SavepointFactSession:
+            @asynccontextmanager
+            async def begin_nested(self) -> Any:
+                nonlocal nested_entered
+                nested_entered += 1
+                yield self
+
+            async def execute(self, stmt: Any) -> Any:
+                sql = str(stmt)
+                if "characters" in sql:
+                    raise RuntimeError("transient_character_name_lookup_error")
+                return SimpleNamespace(all=lambda: [])
+
+        fact_svc = CharacterFactService(cast(Any, _SavepointFactSession()))
+        fake_fact = SimpleNamespace(
+            id=UUID("01964000-0000-7000-8000-000000000f02"),
+            subject="阿澄",
+            predicate="共同经历",
+            content="一起喝了抹茶拿铁",
+            trust_level="agent_observed",
+            source_character_id=src_char_id,
+        )
+
+        async def _fake_list_active(*_a: Any, **_kw: Any) -> list[Any]:
+            return [fake_fact]
+
+        monkeypatch.setattr(fact_svc, "list_active_facts", _fake_list_active)
+        graph_lines = await fact_svc.build_graph_context(CHAR_ID, focus_ids=[src_char_id])
+        assert nested_entered == 1
+        assert any("一起喝了抹茶拿铁" in ln for ln in graph_lines)
+
+        # 3. DiaryService.generate_diaries_for_all_characters 有界并发执行并正确汇总结果
+        c1 = SimpleNamespace(id=UUID(int=901), name="居民A")
+        c2 = SimpleNamespace(id=UUID(int=902), name="居民B")
+        c3 = SimpleNamespace(id=UUID(int=903), name="居民C")
+
+        class _FakeCharRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def get_active_characters(self) -> list[Any]:
+                return [c1, c2, c3]
+
+        class _EmptyDiarySession:
+            async def execute(self, *_a: Any, **_kw: Any) -> Any:
+                return SimpleNamespace(scalars=lambda: [c3.id], fetchone=lambda: None)
+
+        @asynccontextmanager
+        async def _diary_factory() -> Any:
+            yield _EmptyDiarySession()
+
+        monkeypatch.setattr("src.db.repositories.CharacterRepository", _FakeCharRepo)
+        c1_entered = asyncio.Event()
+        c2_entered = asyncio.Event()
+        overlapped = False
+
+        class _ConcurrentDiaryService(DiaryService):
+            async def generate_diary(
+                self,
+                character_id: UUID,
+                character_name: str,
+                period: str = "day",
+                *,
+                world_now: datetime | None = None,
+                window_start: datetime | None = None,
+            ) -> dict[str, Any] | None:
+                nonlocal overlapped
+                del character_name, period, world_now, window_start
+                if character_id == c1.id:
+                    c1_entered.set()
+                    await asyncio.wait_for(c2_entered.wait(), timeout=0.5)
+                    overlapped = True
+                elif character_id == c2.id:
+                    c2_entered.set()
+                    await asyncio.wait_for(c1_entered.wait(), timeout=0.5)
+                return {"title": "ok", "character_id": str(character_id), "period": "day"}
+
+        batch_summary = await _ConcurrentDiaryService(_diary_factory).generate_diaries_for_all_characters(
+            "day",
+            world_now=datetime(2026, 12, 30, 23, 0, tzinfo=UTC),
+            window_start=datetime(2026, 12, 29, 23, 0, tzinfo=UTC),
+        )
+        assert overlapped is True
+        assert (batch_summary["success"], batch_summary["skipped"], batch_summary["failed"]) == (2, 1, 0)
+
+        # 4. DomainEventSubscriber._deliver_remote_share 单个收件人推送异常不阻断其余收件人
+        delivered_users: list[str] = []
+
+        class _FlakyWS:
+            async def send_to_user(self, *, user_id: str, character_id: str, message: dict[str, Any]) -> None:
+                del character_id, message
+                if user_id == "u_fail":
+                    raise RuntimeError("ws_broken_pipe")
+                delivered_users.append(user_id)
+
+        monkeypatch.setattr("src.messaging.event_subscriber.get_ws_manager", lambda: _FlakyWS())
+        monkeypatch.setattr("src.messaging.event_subscriber.get_onebot_adapter", lambda: None)
+        sub = DomainEventSubscriber(cast(Any, SimpleNamespace()), handle_shares=True, handle_admin_commands=False)
+        await sub._deliver_remote_share(
+            {
+                "character_id": str(CHAR_ID),
+                "character_name": "林汐",
+                "content": "今天咖啡店新上了抹茶卷！",
+                "sent_at": "2026-12-30T10:00:00Z",
+                "user_ids": ["u_fail", "u_ok"],
+                "qq_numbers": [],
+            }
+        )
+        assert delivered_users == ["u_ok"]

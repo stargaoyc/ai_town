@@ -83,8 +83,10 @@ async def run_worker() -> None:
         runtime.set_redis(redis)
         REDIS_CONNECTED.set(1)
 
-        with suppress(Exception):
+        try:
             await load_runtime_config(redis)
+        except Exception as exc:
+            logger.warning("worker_runtime_config_load_failed", error=str(exc))
 
         set_budget_manager(redis, daily_budget_usd=settings.llm_daily_budget_usd)
         set_circuit_breaker(
@@ -210,9 +212,11 @@ async def run_worker() -> None:
         await shutdown_background_tasks()
         if llm is not None:
             await llm.close()
+            runtime.set_llm(None)
         await db.engine.dispose()
         if redis is not None:
             await redis.close()
+            runtime.set_redis(None)
 
 
 def main() -> None:

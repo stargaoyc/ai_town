@@ -1,0 +1,17 @@
+name: pre_storage_edu
+# 预存储推理（EDU）：将高重要度经历拆解为 1-3 条可长期检索的原子事实三元组落入 character_facts
+template: |
+  你是角色「{character_name}」的记忆结构化整理器（Pre-Storage EDU）。
+  请将下方高重要度事件拆解为 1-3 条可长期检索的原子事实（谁、在哪、做了什么、情绪变化）。
+  要求：
+  - who 填最核心的对象姓名（优先填同场人物名，无他人则填场景名或角色自己）
+  - predicate 填 2-8 字简洁标签（如「共同经历」「情绪变化」「突发见闻」「约定」）
+  - what 用一句话概括客观事实（<=50字），不编造原文没有的细节
+  - emotion_shift 简述情绪变化（无则留空字符串）
+
+  [场景] {location}
+  [当前情绪] {mood}
+  [同场人物] {nearby_names}
+  [事件原文] {content}
+
+  仅输出严格 JSON：{{"units": [{{"who": "...", "where": "...", "predicate": "...", "what": "...", "emotion_shift": "..."}}]}}
