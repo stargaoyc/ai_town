@@ -5620,3 +5620,184 @@ class TestTownEndpointsRegressions:
         tts_provider = OpenAICompatibleTTSProvider(base_url="https://tts.example.com/v1", api_key="sk-test")
         with pytest.raises(RuntimeError, match="non-audio response"):
             await tts_provider.synthesize("你好世界")
+
+    async def test_town_view_singleflight_cache_and_perception_concurrent_io(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import asyncio
+
+        import src.core.character.perception as perc_mod
+        from src.api.town_helpers import get_or_build_town_view, invalidate_town_view_cache
+        from src.config import settings as app_settings
+        from src.core.character.perception import PerceptionMixin
+        from src.db.session import db as app_db
+
+        # 1. Singleflight 微缓存：并发合并、TTL 命中、写后主动失效、异常不毒化
+        invalidate_town_view_cache()
+        build_calls = 0
+        gate = asyncio.Event()
+
+        async def _slow_builder() -> dict[str, Any]:
+            nonlocal build_calls
+            build_calls += 1
+            await gate.wait()
+            return {"version": build_calls}
+
+        t1 = asyncio.create_task(get_or_build_town_view(("test_sf",), _slow_builder, ttl_seconds=5.0))
+        t2 = asyncio.create_task(get_or_build_town_view(("test_sf",), _slow_builder, ttl_seconds=5.0))
+        await asyncio.sleep(0)
+        gate.set()
+        r1, r2 = await asyncio.gather(t1, t2)
+        assert r1 == {"version": 1} and r2 == {"version": 1} and build_calls == 1
+
+        # TTL 内直接命中缓存
+        r3 = await get_or_build_town_view(("test_sf",), _slow_builder, ttl_seconds=5.0)
+        assert r3 == {"version": 1} and build_calls == 1
+
+        # 主动失效后重新构建
+        invalidate_town_view_cache()
+        r4 = await get_or_build_town_view(("test_sf",), _slow_builder, ttl_seconds=5.0)
+        assert r4 == {"version": 2} and build_calls == 2
+
+        # 构造器异常不污染缓存，后续请求可恢复
+        fail_once = True
+
+        async def _flaky_builder() -> dict[str, Any]:
+            nonlocal fail_once
+            if fail_once:
+                fail_once = False
+                raise RuntimeError("transient_db_error")
+            return {"ok": True}
+
+        with pytest.raises(RuntimeError, match="transient_db_error"):
+            await get_or_build_town_view(("test_flaky",), _flaky_builder, ttl_seconds=5.0)
+        assert await get_or_build_town_view(("test_flaky",), _flaky_builder, ttl_seconds=5.0) == {"ok": True}
+        invalidate_town_view_cache()
+
+        # 2. _enrich_perception 异构 I/O 并发：embed() 与 Redis 预取真正重叠执行
+        embed_entered = asyncio.Event()
+        redis_entered = asyncio.Event()
+        overlapped = False
+
+        class _ConcurrentLLM:
+            async def embed(self, _q: str) -> list[float]:
+                nonlocal overlapped
+                embed_entered.set()
+                try:
+                    await asyncio.wait_for(redis_entered.wait(), timeout=0.5)
+                    overlapped = True
+                except TimeoutError:
+                    pass
+                return [0.1, 0.2]
+
+        class _ConcurrentRedis:
+            async def hgetall(self, _key: str) -> dict[str, str]:
+                redis_entered.set()
+                await asyncio.wait_for(embed_entered.wait(), timeout=0.5)
+                return {
+                    "ev1": json.dumps(
+                        {"id": "ev1", "name": "樱花市集", "scene": "plaza", "description": "春季摆摊"},
+                        ensure_ascii=False,
+                    )
+                }
+
+            async def lrange(self, _key: str, _s: int, _e: int) -> list[str]:
+                return []
+
+        class _NoopSess:
+            async def rollback(self) -> None:
+                return None
+
+        @asynccontextmanager
+        async def _fake_db_sess() -> Any:
+            yield _NoopSess()
+
+        class _EmptyPlanRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def get_active_plans(self, *_a: Any, **_kw: Any) -> list[Any]:
+                return []
+
+        class _EmptyRelRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def get_relations(self, *_a: Any, **_kw: Any) -> list[Any]:
+                return []
+
+        class _EmptyCharRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def get_characters_by_location(self, *_a: Any, **_kw: Any) -> list[Any]:
+                return []
+
+        class _EmptyMemRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def fetch_recent_gossip(self, *_a: Any, **_kw: Any) -> list[Any]:
+                return []
+
+        class _EmptyRetrieval:
+            def __init__(self, *_a: Any, **_kw: Any) -> None:
+                pass
+
+            async def search_with_vec(self, *_a: Any, **_kw: Any) -> list[Any]:
+                return []
+
+        class _EmptyWorldEventRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def get_recent_notable(self, *_a: Any, **_kw: Any) -> list[Any]:
+                return []
+
+        class _EmptyActionRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def get_by_character(self, *_a: Any, **_kw: Any) -> list[Any]:
+                return []
+
+        class _EmptyReflRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def get_recent(self, *_a: Any, **_kw: Any) -> list[Any]:
+                return []
+
+        class _EmptyDiaryRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def list_by_character(self, *_a: Any, **_kw: Any) -> list[Any]:
+                return []
+
+        class _HostPerc(PerceptionMixin):
+            def __init__(self) -> None:
+                self.redis = cast(Any, _ConcurrentRedis())
+                self.llm = cast(Any, _ConcurrentLLM())
+
+        monkeypatch.setattr(app_db, "session", _fake_db_sess)
+        monkeypatch.setattr(perc_mod, "PlanRepository", _EmptyPlanRepo)
+        monkeypatch.setattr(perc_mod, "RelationRepository", _EmptyRelRepo)
+        monkeypatch.setattr(perc_mod, "CharacterRepository", _EmptyCharRepo)
+        monkeypatch.setattr(perc_mod, "MemoryRepository", _EmptyMemRepo)
+        monkeypatch.setattr(perc_mod, "RetrievalService", _EmptyRetrieval)
+        monkeypatch.setattr(perc_mod, "WorldEventRepository", _EmptyWorldEventRepo)
+        monkeypatch.setattr(perc_mod, "ActionRepository", _EmptyActionRepo)
+        monkeypatch.setattr(perc_mod, "ReflectionRepository", _EmptyReflRepo)
+        monkeypatch.setattr(perc_mod, "DiaryRepository", _EmptyDiaryRepo)
+        monkeypatch.setattr(app_settings, "scene_gravity_enabled", False)
+        monkeypatch.setattr(app_settings, "memory_retrieval_cache_ttl_seconds", 0)
+
+        base_ctx = {
+            "character": SimpleNamespace(id=CHAR_ID, name="林汐", traits={}, backstory=""),
+            "state": {"location": "plaza", "mood": "calm"},
+            "world": {"world_time": "2026-12-30T10:00:00+08:00", "weather": "sunny", "tick_id": "1"},
+        }
+        enriched = await _HostPerc()._enrich_perception(CHAR_ID, base_ctx)
+        assert overlapped is True
+        assert "樱花市集" in enriched["world_events"]

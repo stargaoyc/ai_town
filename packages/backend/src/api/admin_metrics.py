@@ -1,4 +1,4 @@
-"""管理端观测聚合模块（从 api/admin.py 抽离）：日志尾部读取、Prometheus 解析与社会涌现健康度统计。"""
+"""管理端观测聚合模块：日志尾部读取、Prometheus 指标解析与社会涌现健康度统计。"""
 
 from __future__ import annotations
 

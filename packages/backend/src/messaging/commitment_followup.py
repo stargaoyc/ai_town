@@ -1,4 +1,4 @@
-"""对话承诺履约定向回信模块（从 messaging/proactive_sharing.py 抽离）。
+"""对话承诺履约定向回信模块。
 
 职责：
 1. `send_commitment_followup`：角色完成与某用户的聊天约定后，定向推送专属回信（非全员广播）；

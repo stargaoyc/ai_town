@@ -1,7 +1,6 @@
-"""管理端角色卡导入、批量导入与级联删除路由模块（自 api/admin.py 抽离）。
+"""管理端角色卡导入、批量导入与级联删除路由模块。
 
-运行时依赖（db / get_redis / CharacterRepository / CharacterImporter）经 `src.api.admin` 解析，
-100% 兼容既有 OpenAPI 路径、operationId 与单测 monkeypatch 目标。
+运行时依赖（`db` / `get_redis` / `CharacterRepository` / `CharacterImporter`）经 `src.api.admin` 统一解析。
 """
 
 from __future__ import annotations

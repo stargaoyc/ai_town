@@ -1,4 +1,4 @@
-"""商店商品静态目录与定价模型（从 tools/shop.py 抽离以保持模块精简）。"""
+"""商店商品静态目录与定价模型。"""
 
 from __future__ import annotations
 

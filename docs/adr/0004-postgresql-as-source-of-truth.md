@@ -2,7 +2,7 @@
 
 - 状态：Accepted（替代 [ADR-0001](0001-redis-as-source-of-truth.md)）
 - 日期：2026-12-28
-- 关联：[RFC-0001](../rfc/0001-event-driven-actor-architecture.md)、[RFC-0002](../rfc/0002-architecture-closure-and-flagship-polish.md)
+- 关联：[RFC-0001](../archive/rfc/0001-event-driven-actor-architecture.md)、[RFC-0002](../archive/rfc/0002-architecture-closure-and-flagship-polish.md)
 
 ## 背景
 

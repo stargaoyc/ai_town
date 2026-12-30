@@ -1,4 +1,4 @@
-"""记忆、世界历史与认知产物保留/压缩归档调度模块（从 scheduler/loops.py 抽离）。"""
+"""记忆、世界历史与认知产物保留与压缩归档调度模块。"""
 
 from __future__ import annotations
 

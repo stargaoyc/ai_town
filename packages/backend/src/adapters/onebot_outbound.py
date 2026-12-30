@@ -1,4 +1,4 @@
-"""OneBot 出站发送、连接故障转移、节拍限速与主动分享推送 Mixin（从 adapters/onebot.py 抽离）。"""
+"""OneBot 出站发送、连接故障转移、节拍限速与主动分享推送 Mixin。"""
 
 from __future__ import annotations
 

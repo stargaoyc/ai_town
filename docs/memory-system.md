@@ -468,7 +468,7 @@ LLM 基于以下四个维度综合评分（1-10）：
 
 ## 十三、2026-08-24 认知深化增补
 
-核心演进要点（历史实现纪要见 [docs/archive/cognition-and-group-dynamics.md](archive/cognition-and-group-dynamics.md)，最新设计见 [RFC-0003](rfc/0003-cognitive-memory-and-efficiency-v3.md) 与 [RFC-0005](rfc/0005-companion-safety-intervention-and-ux.md)）：
+核心演进要点（历史实现纪要见 [docs/archive/cognition-and-group-dynamics.md](archive/cognition-and-group-dynamics.md)，归档 RFC 见 [RFC-0003](archive/rfc/0003-cognitive-memory-and-efficiency-v3.md) 与 [RFC-0005](archive/rfc/0005-companion-safety-intervention-and-ux.md)）：
 
 - **反思分层**：reflections.tier（1=批次主题 / 2=跨期元反思），元反思注入优先；
 - **Person Memory 两层结构**：person_memory_entries 条目层（append-only）+ 主档压缩；

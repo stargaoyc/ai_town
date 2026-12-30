@@ -1,4 +1,4 @@
-"""消息回复纯函数与流式提取工具（从 messaging/service.py 抽离）。"""
+"""消息回复纯函数与流式提取工具。"""
 
 from __future__ import annotations
 

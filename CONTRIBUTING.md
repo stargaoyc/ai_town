@@ -52,7 +52,7 @@ pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run build
 
 ## 项目核心约定（摘要）
 
-- **状态真相源与事件总线**：PostgreSQL 18 是业务与状态的单一事实真相源（参见 [RFC-0001](docs/rfc/0001-event-driven-actor-architecture.md) 与 [RFC-0002](docs/rfc/0002-architecture-closure-and-flagship-polish.md)）；状态变更与 `outbox_events` 在同一 PG 事务内提交，Redis 承担低延迟热缓存、原子配额/熔断、限流与 Pub/Sub 跨进程事件扇出。
+- **状态真相源与事件总线**：PostgreSQL 18 是业务与状态的单一事实真相源（参见 [ADR-0004](docs/adr/0004-postgresql-as-source-of-truth.md)）；状态变更与 `outbox_events` 在同一 PG 事务内提交，Redis 承担低延迟热缓存、原子配额/熔断、限流与 Pub/Sub 跨进程事件扇出。
 - **LLM 边界**：全栈统一使用原生 `AsyncOpenAI` 网关（无 LangChain）；LLM 只产生决策文本与结构化输出，**不直接改状态**；Prompt 一律外置到 `configs/prompts/`，静态前缀与动态上下文分离以激活 Prefix Caching。
 - **单一真相源**：同一事实只在一处定义——单价表在 `src/llm/pricing.py`、Redis 键名常量在使用方模块顶部、默认配置只在 `Settings`。
 - **Action 系统**：新行为优先声明在 `configs/actions.yaml`（含结构化 precondition 与带符号 cost 字段），不在 Tick 里硬编码特判。
@@ -78,5 +78,5 @@ pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run build
 - 架构问题：[docs/architecture.md](docs/architecture.md)、[docs/adr/README.md](docs/adr/README.md)
 - 部署问题：[docs/deployment.md](docs/deployment.md)
 - API 契约：[docs/api-spec.md](docs/api-spec.md)
-- 架构演进 RFC：[docs/rfc/](docs/rfc/)
+- 架构演进 RFC：[docs/rfc/README.md](docs/rfc/README.md)
 - 历史文档归档：[docs/archive/README.md](docs/archive/README.md)

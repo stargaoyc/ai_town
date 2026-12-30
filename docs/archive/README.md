@@ -11,5 +11,6 @@
 | `getting-started.md` | 早期长篇入门教程，内容与 README 和开发指南高度重复 | [README](../../README.md)、[开发指南](../development-guide.md) |
 | `module-system-v1.md` | 包含未落地的 `module_configs` 表与旧模块管理器设想 | [总体架构设计](../architecture.md)、`src/tools/registry.py` |
 | `roadmap-v1.md` | 早期 Phase 0–5 历史任务清单（均已完成） | [CHANGELOG](../../CHANGELOG.md)、[RFC 目录](../rfc/) |
-| `cognition-and-group-dynamics.md` | 单次迭代纪要，内容已吸收进记忆系统文档与 RFC-0003/0006 | [记忆系统设计](../memory-system.md) |
-| `design-improvement-and-fixes.md`、`gap-analysis.md`、`mcp-improvement-analysis.md`、`yuiju-comparison.md` | 早期架构评审、差距分析与竞品调研记录 | [RFC 目录](../rfc/)、[ADR 目录](../adr/) |
+| `cognition-and-group-dynamics.md` | 单次迭代纪要，内容已吸收进记忆系统文档 | [记忆系统设计](../memory-system.md) |
+| `rfc/0001`–`0006` 及评测报告 | 已完全落地的历史演进 RFC 与离线评测报告 | [RFC 索引](../rfc/README.md)、[总体架构设计](../architecture.md) |
+| `design-improvement-and-fixes.md`、`gap-analysis.md`、`mcp-improvement-analysis.md`、`yuiju-comparison.md` | 早期架构评审、差距分析与竞品调研记录 | [RFC 索引](../rfc/README.md)、[ADR 目录](../adr/README.md) |

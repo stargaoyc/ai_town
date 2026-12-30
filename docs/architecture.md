@@ -2,7 +2,7 @@
 
 AI Town 是由大语言模型驱动的多智能体虚拟小镇与长期陪伴引擎。角色在持续运行的虚拟世界中自主生活、沉淀记忆、反思并规划行动，通过 Web 与 QQ（OneBot v11/v12）与用户建立长期互动。
 
-> 历史演进记录见 [ADR 目录](adr/README.md) 与 [RFC-0001 ~ RFC-0006](rfc/)；早期草稿已归档至 [docs/archive/](archive/README.md)。
+> 历史演进记录见 [ADR 目录](adr/README.md) 与 [RFC 索引](rfc/README.md)；早期草稿已归档至 [docs/archive/](archive/README.md)。
 
 ## 1. 四平面架构
 

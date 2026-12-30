@@ -6,7 +6,7 @@
 
 用法：
     cd packages/backend
-    uv run python scripts/eval_architecture.py --output ../../docs/rfc/0001-eval-report.md
+    uv run python scripts/eval_architecture.py --output ../../docs/archive/rfc/0001-eval-report.md
 """
 
 from __future__ import annotations

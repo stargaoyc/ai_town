@@ -12,7 +12,7 @@
 
 ## Architecture Highlights
 
-AI Town uses a four-plane modular architecture designed for both single-container local runs and horizontally scaled production deployments (see [RFC-0001](docs/rfc/0001-event-driven-actor-architecture.md), [RFC-0002](docs/rfc/0002-architecture-closure-and-flagship-polish.md), [RFC-0003](docs/rfc/0003-cognitive-memory-and-efficiency-v3.md), [RFC-0004](docs/rfc/0004-world-pack-replay-and-open-interop.md), [RFC-0005](docs/rfc/0005-companion-safety-intervention-and-ux.md), and [RFC-0006](docs/rfc/0006-modular-decomposition-and-living-world-v4.md)):
+AI Town uses a four-plane architecture designed for both single-container local runs and horizontally scaled production deployments (see [ADR-0004](docs/adr/0004-postgresql-as-source-of-truth.md) and the [RFC Index](docs/rfc/README.md)):
 
 ```text
                         Web (React 19)  /  QQ (OneBot v11/v12)
@@ -122,12 +122,9 @@ pnpm run lint && pnpm run typecheck && pnpm test -- --run
 ## Documentation
 
 - [Architecture Overview (ZH)](docs/architecture.md)
-- [RFC-0001: Event-Driven Virtual Actor Architecture](docs/rfc/0001-event-driven-actor-architecture.md)
-- [RFC-0002: Architecture Closure & Flagship Polish](docs/rfc/0002-architecture-closure-and-flagship-polish.md)
-- [RFC-0003: Cognitive Memory, Efficiency & Emotion Dynamics](docs/rfc/0003-cognitive-memory-and-efficiency-v3.md)
-- [RFC-0004: Declarative World Pack, Replay & Open Interop](docs/rfc/0004-world-pack-replay-and-open-interop.md)
-- [RFC-0005: Companion Safety, User-Editable Memory & Pen-Pal Intervention](docs/rfc/0005-companion-safety-intervention-and-ux.md)
-- [RFC-0006: Modular Decomposition, Seed Lore, Personality Growth & Dual-Mode UX](docs/rfc/0006-modular-decomposition-and-living-world-v4.md)
+- [Architecture Decision Records (ADR)](docs/adr/README.md)
+- [RFC Process & Archived RFCs (0001–0006)](docs/rfc/README.md)
+- [API Specification](docs/api-spec.md)
 - [Deployment & Operations Guide](docs/deployment.md)
 - [Configuration Reference](docs/config-reference.md)
 - [Contributing Guide](CONTRIBUTING.md)

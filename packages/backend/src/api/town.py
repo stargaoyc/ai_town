@@ -12,6 +12,9 @@ from structlog import get_logger
 from src.api.town_helpers import (
     build_replay_frames as build_replay_frames,
 )
+from src.api.town_helpers import (
+    get_or_build_town_view,
+)
 from src.api.town_social import (
     GiftDropRequest as GiftDropRequest,
 )
@@ -132,6 +135,15 @@ async def get_town_map() -> dict[str, Any]:
 
     redis = get_redis()
     await record_human_activity(redis)
+    cache_key = ("town_map", id(redis), id(db.session), id(scene_loader))
+    return await get_or_build_town_view(
+        cache_key,
+        lambda: _build_town_map_snapshot(scene_loader, redis),
+    )
+
+
+async def _build_town_map_snapshot(scene_loader: Any, redis: Any) -> dict[str, Any]:
+    """组装 2D 小镇实时地图快照（供 Singleflight 微缓存调用）。"""
     world_raw = await redis.hgetall("world:state") if redis is not None else {}
     world_map: dict[str, Any] = {
         (k.decode("utf-8") if isinstance(k, bytes | bytearray) else str(k)): (

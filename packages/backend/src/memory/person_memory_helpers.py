@@ -1,4 +1,4 @@
-"""角色对用户记忆的解析、相似度检索与衍生摘要清理辅助模块（自 person_memory_service.py 抽离）。"""
+"""角色对用户记忆的解析、相似度检索与衍生摘要清理辅助模块。"""
 
 from __future__ import annotations
 
@@ -492,7 +492,7 @@ async def materialize_commitments_in_db(
     user_id: str,
     commitments: list[dict[str, str]],
 ) -> int:
-    """对话承诺 → 真实短期计划桥接（自 person_memory_service.py 抽离以控文件规模）。"""
+    """将对话中提取的用户约定物化为角色的真实短期计划并写入 Redis 追踪快键。"""
     from src.core.character.plan_applier import PlanChangeApplier
     from src.core.clock import world_time_from_state
     from src.db.repositories import PlanRepository

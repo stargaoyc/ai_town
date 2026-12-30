@@ -1,4 +1,4 @@
-# 0001 - Redis 作为实时状态真相源，PG 作为镜像
+# [Superseded by ADR-0004] 0001 - Redis 作为实时状态真相源，PG 作为镜像
 
 - 状态：Superseded by [ADR-0004](0004-postgresql-as-source-of-truth.md)
 - 日期：2026-08-23（2026-12-28 修订）

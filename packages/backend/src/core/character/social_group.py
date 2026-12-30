@@ -1,8 +1,7 @@
-"""Character Tick 群体动力学与异步社交响应 Mixin（自 social.py 拆分）。
+"""Character Tick 群体动力学与异步社交响应 Mixin。
 
-承载传闻传播（_propagate_gossip）、群活动（_handle_group_activity）、
-待回复会话响应（_handle_pending_conversations）与主动分享钩子（_maybe_proactive_share）。
-外部仓储/服务均经 `src.core.character.social` 动态解析，100% 兼容既有单测 monkeypatch 目标。
+承载传闻传播（`_propagate_gossip`）、群活动（`_handle_group_activity`）、
+待回复会话响应（`_handle_pending_conversations`）与主动分享钩子（`_maybe_proactive_share`）。
 """
 
 from __future__ import annotations

@@ -4,6 +4,7 @@
 虚拟时钟解析统一委托 src.core.clock。
 """
 
+import asyncio
 from typing import Any
 from uuid import UUID
 
@@ -172,7 +173,8 @@ class PerceptionMixin:
         async with db.session() as session:
             plans = await PlanRepository(session).get_active_plans(character_id, world_time=world_now)
 
-        # 先在 DB 会话外生成语义查询向量，避免持数据库连接等待外部 HTTP RTT
+        # 事务外异构 I/O 并发：Embedding HTTP 调用与 Redis 事件/公告/场景拥挤度预取互不依赖，
+        # 并行执行可将多路 Redis RTT 完全折叠进 Embedding 等待窗口，同时保持单角色仅占 1 条 PG 连接
         hour_now = _world_hour(world)
         time_band = "凌晨" if hour_now < 6 else "上午" if hour_now < 12 else "下午" if hour_now < 18 else "晚上"
         plan_titles = "、".join(p.title for p in plans[:3]) if plans else "无"
@@ -181,19 +183,55 @@ class PerceptionMixin:
             f"情绪{state.get('mood', '平静')}，计划：{plan_titles}，最近的经历与相关往事"
         )
         memories: list[dict[str, Any]] = []
-        query_vec: list[float] = []
-        try:
-            query_vec = await self.llm.embed(query)
-        except Exception as e:
-            logger.warning(
-                "memory_retrieval_failed_continue",
-                character_id=str(character_id),
-                error=str(e),
-            )
 
-        # 事务外一次性从 L1 内存或 Redis pipeline 预取进行中事件、广场公告板与短 TTL 检索缓存
-        raw_active_ev: dict[Any, Any] = {}
-        raw_bulletins: list[Any] = []
+        async def _embed_query() -> list[float]:
+            try:
+                return await self.llm.embed(query)
+            except Exception as e:
+                logger.warning(
+                    "memory_retrieval_failed_continue",
+                    character_id=str(character_id),
+                    error=str(e),
+                )
+                return []
+
+        async def _prefetch_events_and_bulletins() -> tuple[dict[Any, Any], list[Any]]:
+            try:
+                from src.core.world.evolutions.event_evolution import EVENTS_KEY
+
+                if hasattr(self.redis, "pipeline") and hasattr(self.redis, "lrange"):
+                    rpipe = self.redis.pipeline(transaction=False)
+                    rpipe.hgetall(EVENTS_KEY)
+                    rpipe.lrange("town:bulletin", 0, 2)
+                    pipe_res = await rpipe.execute()
+                    return (pipe_res[0] or {}, pipe_res[1] or [])
+                ev_res = await self.redis.hgetall(EVENTS_KEY) if hasattr(self.redis, "hgetall") else {}
+                bul_res = await self.redis.lrange("town:bulletin", 0, 2) if hasattr(self.redis, "lrange") else []
+                return (ev_res or {}, bul_res or [])
+            except Exception as exc:
+                logger.debug("perception_redis_prefetch_failed", error=str(exc))
+                return ({}, [])
+
+        async def _prefetch_scene_runtime() -> dict[str, tuple[float, list[str]]]:
+            if not settings.scene_gravity_enabled:
+                return {}
+            try:
+                from src.runtime import get_scene_loader
+
+                loader_for_gravity = get_scene_loader()
+                if loader_for_gravity is not None and hasattr(loader_for_gravity, "get_all_scenes_runtime"):
+                    return await loader_for_gravity.get_all_scenes_runtime()
+            except Exception as exc:
+                logger.debug("scene_gravity_runtime_prefetch_failed", error=str(exc))
+            return {}
+
+        query_vec, (raw_active_ev, raw_bulletins), scene_runtime_map = await asyncio.gather(
+            _embed_query(),
+            _prefetch_events_and_bulletins(),
+            _prefetch_scene_runtime(),
+        )
+
+        # 基于 query_vec 查询 L1 内存 / L2 Redis 检索缓存
         cached_memories: list[dict[str, Any]] | None = None
         prefetched_cache_outcome: str | None = None
         ret_cache_key = (
@@ -201,46 +239,20 @@ class PerceptionMixin:
             if query_vec and settings.memory_retrieval_cache_ttl_seconds > 0
             else None
         )
-        need_redis_ret_cache = False
         if ret_cache_key is not None:
             cached_memories = get_local_retrieval_cache(ret_cache_key)
             if cached_memories is not None:
                 prefetched_cache_outcome = "hit_local"
             elif hasattr(self.redis, "get"):
-                need_redis_ret_cache = True
-        try:
-            from src.core.world.evolutions.event_evolution import EVENTS_KEY
-
-            if hasattr(self.redis, "pipeline") and hasattr(self.redis, "lrange"):
-                rpipe = self.redis.pipeline(transaction=False)
-                rpipe.hgetall(EVENTS_KEY)
-                rpipe.lrange("town:bulletin", 0, 2)
-                if need_redis_ret_cache and ret_cache_key is not None:
-                    rpipe.get(ret_cache_key)
-                pipe_res = await rpipe.execute()
-                raw_active_ev = pipe_res[0] or {}
-                raw_bulletins = pipe_res[1] or []
-                if need_redis_ret_cache and len(pipe_res) >= 3:
-                    cached_memories = deserialize_retrieval_rows(pipe_res[2])
-                    if cached_memories is not None and ret_cache_key is not None:
-                        put_local_retrieval_cache(ret_cache_key, cached_memories)
-                        prefetched_cache_outcome = "hit_redis"
-            else:
-                if hasattr(self.redis, "hgetall"):
-                    raw_active_ev = await self.redis.hgetall(EVENTS_KEY)
-                if hasattr(self.redis, "lrange"):
-                    raw_bulletins = await self.redis.lrange("town:bulletin", 0, 2)
-                if need_redis_ret_cache and ret_cache_key is not None:
+                try:
                     cached_memories = deserialize_retrieval_rows(await self.redis.get(ret_cache_key))
                     if cached_memories is not None:
                         put_local_retrieval_cache(ret_cache_key, cached_memories)
                         prefetched_cache_outcome = "hit_redis"
-        except Exception:
-            raw_active_ev = {}
-            raw_bulletins = []
-            if need_redis_ret_cache:
-                cached_memories = None
-                prefetched_cache_outcome = None
+                except Exception as exc:
+                    logger.debug("perception_retrieval_cache_read_failed", error=str(exc))
+                    cached_memories = None
+                    prefetched_cache_outcome = None
 
         # 事务外解析活跃事件并批量预取限量活动真实剩余库存（供决策 Prompt 注入稀缺性提示）
         parsed_active_events: list[tuple[str, dict[str, Any]]] = []
@@ -280,20 +292,9 @@ class PerceptionMixin:
                             val = await get_story_event_stock(self.redis, eid, fallback=None)
                             if val is not None:
                                 limited_stocks[eid] = val
-                except Exception:
+                except Exception as exc:
+                    logger.debug("perception_limited_stocks_prefetch_failed", error=str(exc))
                     limited_stocks = {}
-
-        # 事务外一次性预取全镇场景拥挤度与在场成员快照（供 CitySim / AgentSociety 2 信念加权引力打分，单次 pipeline）
-        scene_runtime_map: dict[str, tuple[float, list[str]]] = {}
-        if settings.scene_gravity_enabled:
-            try:
-                from src.runtime import get_scene_loader
-
-                loader_for_gravity = get_scene_loader()
-                if loader_for_gravity is not None and hasattr(loader_for_gravity, "get_all_scenes_runtime"):
-                    scene_runtime_map = await loader_for_gravity.get_all_scenes_runtime()
-            except Exception as exc:
-                logger.debug("scene_gravity_runtime_prefetch_failed", error=str(exc))
 
         # 单会话批量加载记忆、世界动态、反思、日报、传闻、关系与同场景角色（全程无外部 HTTP/Redis 阻塞）
         reflections_text = "暂无高层认知"

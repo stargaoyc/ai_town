@@ -1,4 +1,4 @@
-"""仪表盘 WebSocket 实时推送端点（从 messaging/websocket.py 拆分）。
+"""仪表盘 WebSocket 实时推送端点。
 
 提供 `/ws/dashboard` 实时推送世界状态、场景在场人数与 O(1) 未读通知数，
 并响应前台可见页心跳 `ping` → `pong` 刷新跨进程人类活跃戳（Eco 模式）。

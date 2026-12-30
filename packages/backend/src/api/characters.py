@@ -345,6 +345,9 @@ async def move_character(
         except Exception:
             logger.warning("api_move_lock_release_failed", character_id=character_id)
 
+    from src.api.town_helpers import invalidate_town_view_cache
+
+    invalidate_town_view_cache()
     return {
         "success": True,
         "from": from_scene,

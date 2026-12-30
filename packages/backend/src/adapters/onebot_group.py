@@ -1,6 +1,6 @@
-"""OneBot 群聊上下文环、入站限流与智能回复判定 Mixin（自 adapters/onebot.py 抽离）。
+"""OneBot 群聊上下文环、入站限流与智能回复判定 Mixin。
 
-运行时辅助函数与数据库对象统一经 `src.adapters.onebot` 解析，保持单测 monkeypatch 100% 兼容。
+运行时辅助函数与数据库对象统一经 `src.adapters.onebot` 解析。
 """
 
 from __future__ import annotations

@@ -1,11 +1,7 @@
-"""Character Tick 社交动作 - SocialMixin
+"""Character Tick 社交动作与群体动力学 Mixin。
 
-从 tick.py 机械抽取的社交/群体动力学分支（行为保持重构）：
-角色间多轮对话（chat_with）、群活动集体叙事、传闻传播与主动分享。
-跨角色资源锁、失锁闸口的调用点随方法迁入；锁原语本身仍在 core.locks。
-
-专属模块级助手（chat 常量、_clip_tail、_personality_text、_parse_chat_line）
-随其唯一消费者一并迁入，不在原处保留副本。
+负责角色间多轮对话（`chat_with`）、关系质量评估、群活动集体叙事、传闻传播与主动分享触发；
+跨角色互斥锁与失锁防护复用 `src.core.locks` 原语。
 """
 
 import asyncio

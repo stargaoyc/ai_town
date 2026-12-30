@@ -1,4 +1,4 @@
-"""LLM 媒体生成能力 Mixin（图像与异步视频生成，从 llm/client.py 抽离）。"""
+"""LLM 媒体生成能力 Mixin（图像与异步视频生成）。"""
 
 from __future__ import annotations
 

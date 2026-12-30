@@ -1,4 +1,4 @@
-"""角色行为记忆叙事与显著性门禁管道（自 tick.py 抽离）。"""
+"""角色行为记忆叙事与显著性门禁管道。"""
 
 from __future__ import annotations
 

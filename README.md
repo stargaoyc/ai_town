@@ -4,32 +4,31 @@
   <strong>简体中文</strong> · <strong><a href="README_EN.md">English</a></strong>
 </p>
 
-> 由 LLM 驱动的多智能体虚拟小镇。AI 角色拥有独立记忆、反思、规划与社交能力，在持续运行的虚拟世界中自主生活，并可主动通过 Web 与 QQ 与你建立长期陪伴关系。
+> 基于大语言模型的多智能体虚拟小镇引擎。角色在持续推进的虚拟世界中自主生活、记忆、反思与社交，并经由 Web 或 QQ（OneBot v11/v12）与用户保持长期互动。
 
-核心理念：**不做"随叫随到的AI助手"，而是做一群有自己生活的"人"**。用户的每一次对话，都来自角色在小镇中真实经历的事件，而非临时生成的人设文本。角色不仅会在被 @ 时回复，还能读懂群聊上下文、主动找你聊天、把日常经历分享给你——你不在的时候，他们也在认真生活。
+设计原则：**角色的状态与记忆由程序持久化驱动，而非依赖单轮提示词编造**。对话上下文引用角色在小镇中实际发生的行为、记忆与人际关系，离线期间世界时钟与角色作息仍按配置继续运转。
 
 ---
 
-## 项目特性
+## 核心能力
 
-| 特性 | 说明 |
+| 能力 | 实现概要 |
 |------|------|
-| Virtual Actor 与双系统认知 | 每角色独立串行异步邮箱（支持一致性哈希分片），前置动作耗时门控 + System 1 确定性快路径（零 Embedding / 零 LLM）+ System 2 ReAct 深度规划 |
-| 世界持续运行 | 统一虚拟时钟推进（30 秒现实节拍），严格遵守虚拟动作耗时，支持社交/世界事件高优先级中断唤醒 |
-| 记忆与混合检索 | 角色拥有记忆流（pgvector HNSW + Hybrid RRF 词汇融合 + 引用计数抗衰减）、双层反思、双时态 Person Memory 冲突失效、写前记忆准入防线与睡时认知整合（`sleep_consolidation`） |
-| 连续情绪与群体动力学 | 确定性二维连续情绪动力学（Valence-Arousal，零额外 LLM 调用）、非对称双向关系演化、O(1) 社交会话实体、传闻传播、共同经历标记与临时群聚 |
-| Transactional Outbox 与拆分部署 | PostgreSQL 18 为单一事实真相源，同事务写 `outbox_events`，经 OutboxRelay + Redis Pub/Sub 跨进程扇出至 API/WS/OneBot 网关，支持 `api` 与独立 `worker` 拆分扩缩容及空闲 Eco 自动降频 |
-| 原生 AsyncOpenAI 统一网关 | 零 LangChain 依赖，持久化连接池复用 + 双档位模型路由（`MODEL_CHAT` / 可选 `MODEL_UTILITY`）+ Prefix Cache 友好 Prompt 分层 + 递归 Pydantic Schema 校验 + 按能力隔离的 Lua 原子熔断器 + 跨零点安全预留预算 |
-| 声明式 World Pack 与模组化 | 动作规则、前置谓词与世界设定全面 YAML 化（`configs/actions.yaml` + `WORLD_PACK_DIR`，Pydantic `extra="forbid"` 零 `eval()` 校验），无需改代码即可定制新世界模组 |
-| 零 Key 演示与双评测体系 | 设置 `LLM_MOCK_ENABLED=true` 免 API Key 本地预览完整闭环；内置离线架构基准（`scripts/eval_architecture.py`）与行为/记忆评测套件（`scripts/eval_behavior.py`） |
-| 本地工具与 ReAct | 18 个进程内 async 工具（shop/knowledge/social/world/self_info/media），支持 Redis 动态开关与参数类型/范围/枚举校验 |
-| 全链路可观测 | OpenTelemetry GenAI Semantic Conventions 尾采样 + Langfuse + Prometheus + Grafana + Jaeger + Loki |
-| 多端触达、流式聊天与可插拔语音 | 支持 Web Dashboard（Token 级流式 WS + SSE `POST /messages/send/stream` + REST 降级 + 角色语音朗读）、QQ（OneBot v11/v12 反向 WS），兼容 OpenAI Audio Speech / Fish-Speech / Kokoro TTS 适配器 |
-| 2D 小镇实时画布与时间轴回放 | 内置 SVG 2D 小镇画布（`/map` + `GET /api/v1/town/map` + `GET /api/v1/town/replay`），随昼夜天气动态换肤，支持 6h/24h/72h 历史轨迹倍速回放与快捷调度 |
-| 开放互操作（A2A Agent Card） | 暴露标准 `GET /.well-known/agent.json` 与 `/api/v1/characters/{id}/agent-card`，便于外部 Agent 协议发现与互连 |
-| 记忆生命周期治理 | 分级保留、压缩归档、向量语义去重、三表向量维度自动同步（含重置待重算标记）与 PG advisory lock 迁移协调 |
-| 安全与 RBAC | JWT 与 API Key 同源 RBAC、集中归属校验、Prompt 注入防护与出站过滤、反向代理真实 IP 限流 |
-| Docker 一键部署 | 多阶段构建 + Nginx 反代 + Profile 按需启动（核心 / `worker` 拆分 / `observability` / `backup`） |
+| Virtual Actor 与双系统决策 | 每角色独立有界 FIFO 异步邮箱（支持 `blake2b` 一致性哈希分片）；前置动作耗时门控 + System 1 确定性稳态规则（零 Embedding / 零 LLM）+ System 2 ReAct 规划 |
+| 持续推进的世界引擎 | 虚拟时钟支持加速推演（默认 30 秒推进 10 虚拟分钟）与 `realtime` 现实同步，按序执行时间、天气、场景、资源与事件演化，支持外部中断即时唤醒 |
+| 记忆与混合检索 | PostgreSQL 18 HASH 16 分区 `memory_episodes`（`halfvec` HNSW + Hybrid RRF 词法重排 + 召回计数抗衰减）、双层主题/元反思、双时态 Person Memory 冲突失效、写前防注入准入与睡时认知整合 |
+| 情绪与群体动力学 | 确定性二维连续情绪模型（Valence-Arousal，无额外 LLM 调用）、非对称双向关系演化、O(1) 社交会话状态机、一手传闻扩散、共同经历标记与临时群聚 |
+| 事务性 Outbox 与拆分部署 | PostgreSQL 18 为单一事实真相源，状态与 `outbox_events` 同事务落库，经 `OutboxRelay` + Redis Streams/PubSub 跨进程扇出，支持 `api` 与独立 `worker` 拆分扩缩容及空闲 Eco 降频 |
+| 原生 AsyncOpenAI 网关 | 零 LangChain 依赖，复用持久连接池、双档路由（`MODEL_CHAT` / `MODEL_UTILITY`）、静态前缀分层以利用 Prefix Caching、递归 Pydantic Schema 校验、按能力隔离的 Lua 原子熔断器与跨零点预留预算 |
+| 声明式 World Pack | 动作规则、结构化前置谓词（Pydantic `extra="forbid"`，零 `eval()`）、场景与角色卡全面外置至 YAML（支持 `WORLD_PACK_DIR` 与离线校验脚本） |
+| 离线预览与评测 | 启用 `LLM_MOCK_ENABLED=true` 或 `docker-compose.demo.yml` 即可无 API Key 启动预览；内置离线架构基准（`scripts/eval_architecture.py`）与行为认知评测（`scripts/eval_behavior.py`） |
+| 本地工具与 ReAct | 18 个进程内 async 工具（`shop` / `knowledge` / `social` / `world` / `self_info` / `media`），支持 Redis 动态启停与参数范围校验 |
+| 可观测性 | OpenTelemetry（GenAI 语义约定 + Collector 尾采样）、Langfuse、Prometheus、Grafana、Jaeger 与 Loki |
+| 多端接入与可插拔语音 | Web 前端支持 WebSocket 流式输出、SSE（`POST /api/v1/messages/send/stream`）、REST 降级、本轮无痕模式及 OpenAI Audio Speech 兼容 TTS；QQ 支持 OneBot v11/v12 反向 WS |
+| 2D 小镇视图与回放 | 内置 SVG 2D 小镇视图（`/map` + `GET /api/v1/town/map` + `GET /api/v1/town/replay`），支持昼夜天气渲染、6h/24h/72h 轨迹回放、广场公告与礼赠介入 |
+| 开放互操作（A2A 1.0） | 按需开启 `A2A_ENABLED=true` 后暴露 `GET /.well-known/agent.json` 与 `/api/v1/characters/{id}/agent-card` |
+| 生命周期治理与安全 | 分级保留、先压缩后删除归档、语义去重、三表向量维度自动同步、PG advisory lock 迁移协调、JWT/API Key 同源 RBAC、心理危机安全闸门与反代真实 IP 限流 |
+| 容器编排 | 多阶段构建 + Nginx 反向代理 + Compose Profile 按需启用（核心 / `worker` / `observability` / `backup`） |
 
 ---
 
@@ -51,7 +50,7 @@
 | 工具调用 | 本地工具注册表（ToolRegistry，18 个进程内 async 工具，ReAct 循环） |
 | 可观测性 | OpenTelemetry + Langfuse 自托管 + Prometheus + Grafana + Jaeger + Loki |
 
-> 数据与状态统一以 **PostgreSQL 18 + pgvector** 为单一事实真相源（详见 [RFC-0001](docs/rfc/0001-event-driven-actor-architecture.md)、[RFC-0002](docs/rfc/0002-architecture-closure-and-flagship-polish.md)、[RFC-0003](docs/rfc/0003-cognitive-memory-and-efficiency-v3.md)、[RFC-0004](docs/rfc/0004-world-pack-replay-and-open-interop.md)、[RFC-0005](docs/rfc/0005-companion-safety-intervention-and-ux.md) 与 [RFC-0006](docs/rfc/0006-modular-decomposition-and-living-world-v4.md)）。主键采用 **UUID v7**（时间有序，索引友好）。
+> 数据与状态统一以 **PostgreSQL 18 + pgvector** 为单一事实真相源（详见 [ADR-0004](docs/adr/0004-postgresql-as-source-of-truth.md) 与 [RFC 索引](docs/rfc/README.md)）。主键采用 **UUID v7**（时间有序，索引友好）。
 
 ---
 
@@ -152,7 +151,7 @@ MODEL_EMBEDDING=qwen3-embedding:8b
 
 ## QQ 机器人接入
 
-AI Town 通过 OneBot v11/v12 协议接入 QQ，让角色真正"住进"你的 QQ。以下能力开箱即用：
+AI Town 通过 OneBot v11/v12 协议接入 QQ，支持私聊、群聊与主动分享推送：
 
 - **OneBot 反向 WebSocket 接入**：后端在 `/ws/onebot/v12` 暴露 WebSocket 服务端，由 OneBot 实现（NapCat / Lagrange 等）作为客户端主动反连，无需后端暴露公网入口。
 - **群聊智能回复**：默认 `ONEBOT_GROUP_AT_ONLY=false`，角色会读取所有群消息，按三层策略决策是否回复；被 @ 时则始终回复。
@@ -197,7 +196,7 @@ ONEBOT_GROUP_CHARACTER_MAP={"987654321":"01964000-0000-7000-8000-000000000002"}
 | [API 设计文档](docs/api-spec.md) | RESTful 端点、SSE、WebSocket 协议与 RBAC 矩阵 |
 | [配置参考](docs/config-reference.md) | 环境变量与运行时热更新配置完整说明 |
 | [架构决策记录（ADR）](docs/adr/README.md) | 关键不可逆决策（PG 18 真相源、Prompt 外置、多源冷却） |
-| [演进 RFC（0001–0006）](docs/rfc/0001-event-driven-actor-architecture.md) | 架构演进设计方案与离线基准/行为评测报告 |
+| [演进 RFC 索引](docs/rfc/README.md) | 提案规范与已归档历史 RFC（0001–0006）及评测报告索引 |
 
 ### 工程与运维
 

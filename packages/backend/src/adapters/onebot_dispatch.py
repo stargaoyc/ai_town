@@ -1,4 +1,4 @@
-"""OneBot 反向 WebSocket 连接池、心跳驱逐与会话 FIFO 异步派发 Mixin（从 adapters/onebot.py 抽离）。"""
+"""OneBot 反向 WebSocket 连接池、心跳驱逐与会话 FIFO 异步派发 Mixin。"""
 
 from __future__ import annotations
 

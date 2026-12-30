@@ -1,4 +1,4 @@
-"""JSON Schema 递归转 Pydantic 动态模型工具（从 llm/client.py 抽离）。"""
+"""JSON Schema 递归转 Pydantic 动态模型工具。"""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""管理端运行时配置路由模块（从 api/admin.py 抽离）。"""
+"""管理端运行时配置路由模块。"""
 
 from __future__ import annotations
 

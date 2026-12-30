@@ -1,4 +1,4 @@
-"""LLM 定价、预算归属上下文、用量解析与离线模拟载荷（从 llm/client.py 抽离）。"""
+"""LLM 定价、预算归属上下文、用量解析与离线模拟载荷。"""
 
 from __future__ import annotations
 

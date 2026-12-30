@@ -1,4 +1,4 @@
-"""对话上下文装配与会话摘要压缩 Mixin（从 messaging/service.py 抽离）。
+"""对话上下文装配与会话摘要压缩 Mixin。
 
 职责：
 1. `_build_context`: 批量读取 Redis 角色实时状态与世界状态，装配人设、用户记忆、认知与近期经历；

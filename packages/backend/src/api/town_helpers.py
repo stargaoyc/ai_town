@@ -1,13 +1,70 @@
-"""小镇 API 纯函数助手（从 api/town.py 抽离）：时间轴回放聚合与初见推荐打分。"""
+"""小镇公共视图纯函数与微缓存助手：时间轴回放聚合、初见推荐打分与 Singleflight 快照缓存。"""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import asyncio
+import time
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 from src.core.clock import WORLD_TIMEZONE
+
+TOWN_VIEW_CACHE_TTL_SECONDS = 1.5
+_TOWN_VIEW_CACHE_MAX_ENTRIES = 32
+_town_view_cache: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+_town_view_inflight: dict[tuple[Any, ...], asyncio.Future[dict[str, Any]]] = {}
+
+
+def invalidate_town_view_cache() -> None:
+    """写路径（发布公告、寄送礼物、手动移动角色）提交后主动清空小镇公共视图微缓存。"""
+    _town_view_cache.clear()
+
+
+async def get_or_build_town_view(
+    cache_key: tuple[Any, ...],
+    builder: Callable[[], Awaitable[dict[str, Any]]],
+    *,
+    ttl_seconds: float = TOWN_VIEW_CACHE_TTL_SECONDS,
+) -> dict[str, Any]:
+    """公共小镇视图 1.5s Singleflight 微缓存，合并并发打开地图/速报时的重复 DB/Redis 扇出。"""
+    if ttl_seconds <= 0:
+        return await builder()
+
+    now = time.monotonic()
+    cached = _town_view_cache.get(cache_key)
+    if cached is not None and cached[0] > now:
+        return cached[1]
+
+    inflight = _town_view_inflight.get(cache_key)
+    if inflight is not None:
+        return await asyncio.shield(inflight)
+
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future[dict[str, Any]] = loop.create_future()
+    _town_view_inflight[cache_key] = future
+    try:
+        result = await builder()
+        if len(_town_view_cache) >= _TOWN_VIEW_CACHE_MAX_ENTRIES:
+            expired = [k for k, (exp, _val) in _town_view_cache.items() if exp <= time.monotonic()]
+            for k in expired:
+                _town_view_cache.pop(k, None)
+            if len(_town_view_cache) >= _TOWN_VIEW_CACHE_MAX_ENTRIES:
+                _town_view_cache.clear()
+        _town_view_cache[cache_key] = (time.monotonic() + ttl_seconds, result)
+        if not future.done():
+            future.set_result(result)
+        return result
+    except BaseException as exc:
+        if not future.done():
+            future.set_exception(exc)
+            # 消费未等待者的 Future 异常，防止无并发等待协程时产生 "Future exception was never retrieved" 告警
+            future.exception()
+        raise
+    finally:
+        if _town_view_inflight.get(cache_key) is future:
+            _town_view_inflight.pop(cache_key, None)
 
 
 def build_replay_frames(

@@ -167,7 +167,7 @@
 | 行为历史 | PG `action_records` 表 | 不可变事实记录（月度 RANGE 分区） |
 | 记忆事实 | PG `memory_episodes` + pgvector (`halfvec`) | 不可变经历事件（16 HASH 分区 + HNSW + Hybrid RRF） |
 
-> **PostgreSQL 18 是单一事实真相源，Redis 严格收敛为热缓存、O(1) 社交索引、Lua 原子熔断/配额/限流与跨进程事件总线**（详见 [RFC-0001](docs/rfc/0001-event-driven-actor-architecture.md) 与 [RFC-0002](docs/rfc/0002-architecture-closure-and-flagship-polish.md)）。Action 执行时先在 PG 单事务内落库状态、行为、记忆与 Outbox 事件，再经 fencing 写入刷新 Redis 热缓存。
+> **PostgreSQL 18 是单一事实真相源，Redis 严格收敛为热缓存、O(1) 社交索引、Lua 原子熔断/配额/限流与跨进程事件总线**（详见 [ADR-0004](docs/adr/0004-postgresql-as-source-of-truth.md) 与 [历史 RFC 索引](docs/rfc/README.md)）。Action 执行时先在 PG 单事务内落库状态、行为、记忆与 Outbox 事件，再经 fencing 写入刷新 Redis 热缓存。
 
 ### 4.2 Action 约定
 
@@ -274,7 +274,7 @@ fix(tick): guard move action against hallucinated target scenes
 | Prompt 规范 | [docs/rules/prompt-style.md](docs/rules/prompt-style.md) |
 | 重构规则 | [docs/rules/refactor-style.md](docs/rules/refactor-style.md) |
 | 架构决策记录（ADR） | [docs/adr/README.md](docs/adr/README.md) |
-| 架构演进 RFC | [docs/rfc/0001-event-driven-actor-architecture.md](docs/rfc/0001-event-driven-actor-architecture.md) |
+| 架构演进 RFC | [docs/rfc/README.md](docs/rfc/README.md) |
 | 架构总览 | [docs/architecture.md](docs/architecture.md) |
 | API 设计文档 | [docs/api-spec.md](docs/api-spec.md) |
 | 部署与运维指南 | [docs/deployment.md](docs/deployment.md) |

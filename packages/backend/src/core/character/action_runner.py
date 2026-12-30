@@ -1,6 +1,6 @@
-"""Character Tick 动作事务执行与热缓存写回 Mixin（从 core/character/tick.py 抽离）。
+"""Character Tick 动作事务执行与热缓存写回 Mixin。
 
-所有外部依赖与仓储类经 `src.core.character.tick` 动态解析，100% 兼容既有单测 monkeypatch。
+所有外部依赖与仓储类经 `src.core.character.tick` 动态解析。
 """
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-"""OneBot v11/v12 纯协议解析、键构造、CQ 码出站净化与多段拆分（自 onebot.py 抽离）。"""
+"""OneBot v11/v12 协议解析、键构造、CQ 码出站净化与多段拆分。"""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""角色决策上下文格式化、Schema 契约与慢变量成长拼装（自 tick.py 抽离）。"""
+"""角色决策上下文格式化、Schema 契约与慢变量成长拼装。"""
 
 from __future__ import annotations
 

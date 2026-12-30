@@ -1,6 +1,6 @@
-"""小镇社交介入、今日速报与初见推荐路由模块（从 api/town.py 抽离）。
+"""小镇社交介入、今日速报与初见推荐路由模块。
 
-运行时依赖经 `src.api.town` 解析，100% 兼容既有路由路径、OpenAPI 契约与测试 monkeypatch。
+运行时依赖经 `src.api.town` 统一解析。
 """
 
 from __future__ import annotations
@@ -16,7 +16,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from structlog import get_logger
 
-from src.api.town_helpers import select_recommended_characters
+from src.api.town_helpers import (
+    get_or_build_town_view,
+    invalidate_town_view_cache,
+    select_recommended_characters,
+)
 from src.auth import get_current_user
 from src.core.character.emotion import mood_to_vector, vector_to_mood
 from src.core.clock import world_hour
@@ -167,6 +171,7 @@ async def post_town_bulletin(
     except Exception as exc:
         logger.warning("town_bulletin_side_effects_failed", error=str(exc))
 
+    invalidate_town_view_cache()
     return {"data": entry}
 
 
@@ -339,6 +344,7 @@ async def drop_gift_to_character(
             except Exception as exc:
                 logger.debug("town_gift_lock_release_failed", character_id=str(cid), error=str(exc))
 
+    invalidate_town_view_cache()
     return {
         "success": True,
         "character_id": str(cid),
@@ -356,9 +362,23 @@ async def get_town_digest(hours: int = 24) -> dict[str, Any]:
     import src.api.town as town_mod
 
     hours = min(max(hours, 1), 72)
-    since = datetime.now(UTC) - timedelta(hours=hours)
     redis = town_mod.get_redis()
     scene_loader = town_mod.get_scene_loader()
+    cache_key = ("town_digest", hours, id(redis), id(town_mod.db.session), id(scene_loader))
+    return await get_or_build_town_view(
+        cache_key,
+        lambda: _build_town_digest_snapshot(town_mod, hours, redis, scene_loader),
+    )
+
+
+async def _build_town_digest_snapshot(
+    town_mod: Any,
+    hours: int,
+    redis: Any,
+    scene_loader: Any,
+) -> dict[str, Any]:
+    """组装今日小镇速报快照（供 Singleflight 微缓存调用）。"""
+    since = datetime.now(UTC) - timedelta(hours=hours)
 
     world_time = ""
     weather = "sunny"

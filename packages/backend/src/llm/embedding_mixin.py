@@ -1,4 +1,4 @@
-"""LLM 文本与多模态 Embedding 能力 Mixin（含进程内 LRU + 跨副本 Redis 共享缓存，从 llm/client.py 抽离）。"""
+"""LLM 文本与多模态 Embedding 能力 Mixin（含进程内 LRU 与跨副本 Redis 共享缓存）。"""
 
 from __future__ import annotations
 
