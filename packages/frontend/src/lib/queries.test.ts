@@ -76,5 +76,6 @@ describe("queryKeys", () => {
     expect(queryKeys.charactersAll).toEqual(["characters"]);
     expect(queryKeys.notificationsAll).toEqual(["notifications"]);
     expect(queryKeys.townDigestAll).toEqual(["townDigest"]);
+    expect(queryKeys.recommendedCharactersAll).toEqual(["recommendedCharacters"]);
   });
 });

@@ -56,6 +56,12 @@ def _get_person_memory_service() -> PersonMemoryService:
     return PersonMemoryService(session_factory=db.session)
 
 
+def _resolve_target_user_id(user_id: str | None, user: dict[str, Any]) -> str:
+    """解析目标用户 ID：空白或未传时回退至当前登录主体，防止仅空白参数穿透为 ""。"""
+    cleaned = user_id.strip() if isinstance(user_id, str) else ""
+    return cleaned or str(user["user_id"]).strip()
+
+
 # === 日记接口 ===
 
 
@@ -144,7 +150,10 @@ async def get_person_memory(
 
     归属校验：仅本人或 admin/operator 可查询。
     """
-    assert_owner_or_privileged(user, user_id)
+    target_user_id = user_id.strip()
+    if not target_user_id:
+        raise HTTPException(status_code=400, detail="user_id cannot be empty")
+    assert_owner_or_privileged(user, target_user_id)
 
     try:
         cid = UUID(character_id)
@@ -152,7 +161,7 @@ async def get_person_memory(
         raise HTTPException(status_code=400, detail="Invalid UUID format") from None
 
     service = _get_person_memory_service()
-    memory = await service.get_memory(cid, user_id)
+    memory = await service.get_memory(cid, target_user_id)
     if memory is None:
         return {"data": None, "exists": False}
     return {"data": memory, "exists": True}
@@ -166,7 +175,7 @@ async def list_person_memory_entries(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> dict[str, Any]:
     """查看角色对自己当前仍生效的逐条记忆事实（仅本人或 admin/operator）。"""
-    target_user_id = (user_id or user["user_id"]).strip()
+    target_user_id = _resolve_target_user_id(user_id, user)
     assert_owner_or_privileged(user, target_user_id)
 
     try:
@@ -198,7 +207,7 @@ async def forget_person_memory_entry(
     user_id: Annotated[str | None, Query(description="用户标识（缺省为当前登录用户）")] = None,
 ) -> dict[str, Any]:
     """让角色“忘掉”某条关于自己的记忆事实（双时态软失效，仅本人或 admin/operator）。"""
-    target_user_id = (user_id or user["user_id"]).strip()
+    target_user_id = _resolve_target_user_id(user_id, user)
     assert_owner_or_privileged(user, target_user_id)
 
     try:
@@ -234,7 +243,7 @@ async def reset_person_memory(
     user_id: Annotated[str | None, Query(description="用户标识（缺省为当前登录用户）")] = None,
 ) -> dict[str, Any]:
     """「重新认识」一键清空三层记忆：软失效全部私人条目 + 清空长期印象主档 + 清除会话摘要（保留聊天记录本身）。"""
-    target_user_id = (user_id or user["user_id"]).strip()
+    target_user_id = _resolve_target_user_id(user_id, user)
     assert_owner_or_privileged(user, target_user_id)
 
     try:
@@ -263,7 +272,7 @@ async def confirm_person_memory_entry(
     user_id: Annotated[str | None, Query(description="用户标识（缺省为当前登录用户）")] = None,
 ) -> dict[str, Any]:
     """将某条待确认事实提升为高可信 `user_confirmed`（仅本人或 admin/operator）。"""
-    target_user_id = (user_id or user["user_id"]).strip()
+    target_user_id = _resolve_target_user_id(user_id, user)
     assert_owner_or_privileged(user, target_user_id)
 
     try:
@@ -297,7 +306,7 @@ async def correct_person_memory_entry(
     user_id: Annotated[str | None, Query(description="用户标识（缺省为当前登录用户）")] = None,
 ) -> dict[str, Any]:
     """原位纠正某条记忆事实：生成高可信 `user_confirmed` 新条目并自动使旧条目双时态失效（仅本人或 admin/operator）。"""
-    target_user_id = (user_id or user["user_id"]).strip()
+    target_user_id = _resolve_target_user_id(user_id, user)
     assert_owner_or_privileged(user, target_user_id)
 
     try:
@@ -333,7 +342,7 @@ async def list_character_commitments(
     """查看角色记下的与当前用户的对话约定（进行中与已兑现，严格归属校验）。"""
     from src.db.models import Plan
 
-    target_user_id = (user_id or user["user_id"]).strip()
+    target_user_id = _resolve_target_user_id(user_id, user)
     assert_owner_or_privileged(user, target_user_id)
 
     try:
@@ -427,7 +436,7 @@ async def export_character_keepsake(
     message_limit: Annotated[int, Query(ge=1, le=200)] = 40,
 ) -> Any:
     """导出当前用户与指定角色的「回忆纪念册」（长期印象 + 有效事实 + 礼物 + 对话摘录）。"""
-    target_user_id = (user_id or user["user_id"]).strip()
+    target_user_id = _resolve_target_user_id(user_id, user)
     assert_owner_or_privileged(user, target_user_id)
 
     try:

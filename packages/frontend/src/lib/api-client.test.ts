@@ -93,4 +93,22 @@ describe("api-client", () => {
       "content: String should have at least 1 character",
     );
   });
+
+  it("speakCharacter 收到 FastAPI 422 校验错误数组时同样格式化为可读消息", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            detail: [{ loc: ["body", "text"], msg: "String should have at most 500 characters" }],
+          }),
+          { status: 422, headers: { "Content-Type": "application/json" } },
+        ),
+      ),
+    );
+
+    await expect(api.speakCharacter("char-1", "x".repeat(600))).rejects.toThrow(
+      "text: String should have at most 500 characters",
+    );
+  });
 });

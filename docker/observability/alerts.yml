@@ -86,7 +86,7 @@ groups:
         # 日期分 key）每日归零。用滚动 24h 增量近似「当日花费」有两个已知偏差：
         #   1. UTC 午夜刚过时窗口仍含昨日晚间花费 → 偏早报（保守方向，可接受）；
         #   2. 进程重启会丢失重启前的历史增量 → 偏漏报，由后端 BudgetManager
-        #      的硬熔断与 CircuitBreakerStuckSuspect 兜底。
+        #      的硬熔断与 ChatCircuitBreakerOpen 告警兜底。
         expr: |
           sum(increase(ai_town_llm_cost_total_usd_total[24h]))
             > 0.8 * max(ai_town_llm_daily_budget_usd)

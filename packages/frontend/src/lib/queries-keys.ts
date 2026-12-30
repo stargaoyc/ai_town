@@ -15,6 +15,7 @@ export const queryKeys = {
   townDigest: (hours: number) => ["townDigest", hours] as const,
   townDigestAll: ["townDigest"] as const,
   recommendedCharacters: (limit: number) => ["recommendedCharacters", limit] as const,
+  recommendedCharactersAll: ["recommendedCharacters"] as const,
   townBulletin: ["townBulletin"] as const,
   voiceStatus: ["voiceStatus"] as const,
   adminStatus: ["adminStatus"] as const,

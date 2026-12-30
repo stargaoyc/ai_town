@@ -14,7 +14,7 @@
 | 原则 | 前端落地 |
 |------|----------|
 | 主流程优先 | 路由组件的数据加载 → 渲染 → 交互按序平铺，不把逻辑拆散进多层 HOC/自定义 hook |
-| 少加概念 | 不为单个页面建抽象组件；shadcn/ui 已有的组件直接用 |
+| 少加概念 | 不为单个页面建抽象组件；`components/ui/` 已有的组件直接复用 |
 | 单一真相源 | 服务端数据只存 TanStack Query 缓存，不复制进 Zustand；认证态只存 auth store |
 | 显式边界 | 组件 props 用 interface 显式声明；API 响应类型与后端字段一一对应 |
 | 少量重复优于错误抽象 | 两个页面的相似表单不强行抽成「通用表单引擎」 |
@@ -29,9 +29,9 @@
 | 框架 | React 19 + React Compiler | **不要手写 `useMemo` / `useCallback` / `React.memo`**，Compiler 自动记忆化 |
 | 路由 | TanStack Router（文件路由） | `src/routes/` 目录结构即路由，`routeTree.gen.ts` 为生成物勿手改 |
 | 数据获取 | TanStack Query | 所有服务端数据经 `lib/queries.ts` 的 hook 获取 |
-| 客户端状态 | Zustand | 仅存放跨页面客户端状态（当前只有 auth store） |
-| 运行时校验 | Zod | 对关键 API 响应做解析校验（逐步落地） |
-| 样式 | Tailwind CSS v4 + shadcn/ui | 优先组合既有 UI 组件，不自造基础控件 |
+| 客户端状态 | Zustand | 仅存放跨页面客户端状态（`auth` / `toast` / `viewMode`） |
+| 运行时校验 | Zod | 对关键 API 响应做解析校验（按需落地） |
+| 样式 | Tailwind CSS v4 + 自建 UI 库 | 优先组合 `components/ui/` 既有 Glassmorphism 组件，不重复造控件 |
 | Lint / 格式化 | oxlint + oxfmt | `pnpm run lint` / `pnpm run format`，不用 ESLint/Prettier |
 | 类型检查 | `tsc --noEmit` | `pnpm run typecheck`，严格模式 |
 
@@ -161,16 +161,14 @@ useQuery({ queryKey: ["character", id], queryFn: ... });
 
 ### 6.3 类型同步机制
 
-后端 FastAPI 自动产出 OpenAPI；API 类型变更时同步更新 `lib/api.ts`
-（openapi-typescript 生成为规划项，落地前手工维护但必须在 PR 中核对字段）。
+后端 FastAPI 通过 `scripts/export_openapi.py` 导出 `packages/backend/openapi.json`，前端通过 `pnpm run gen:api`（`openapi-typescript`）生成 `src/types/api-generated.d.ts`；CI 已启用契约同步守卫，接口变更后必须同步再生并提交。
 
 ---
 
 ## 七、样式规范
 
 - 布局与视觉一律 Tailwind 工具类；重复出现 ≥3 次的组合才提取为组件，不建自定义 CSS 类。
-- 优先使用 `components/ui/` 下 shadcn/ui 组件；需要主题化的新样式遵循现有
-  Glassmorphism 风格变量。
+- 优先使用 `components/ui/` 下自建 Glassmorphism 组件；需要主题化的新样式遵循现有风格变量。
 - 禁止内联 `style={{}}` 做能用工具类表达的事；动态数值（进度条宽度等）除外。
 
 ---

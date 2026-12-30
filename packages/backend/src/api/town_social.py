@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from structlog import get_logger
 
 from src.api.town_helpers import select_recommended_characters
 from src.auth import get_current_user
@@ -32,6 +33,7 @@ from src.db.models import (
     WorldEvent,
 )
 from src.db.repositories import MemoryRepository, WorldEventRepository
+from src.db.session import savepoint
 from src.memory.admission import TrustLevel, admit_memory_text
 from src.schemas.api_out import (
     GiftDropOut,
@@ -45,6 +47,7 @@ from src.security.rate_limit_dep import rate_limit
 from src.tools.shop import DEFAULT_CATALOG
 
 router = APIRouter()
+logger = get_logger(__name__)
 
 CurrentUser = Annotated[dict[str, Any], Depends(get_current_user)]
 _BULLETIN_KEY = "town:bulletin"
@@ -161,8 +164,8 @@ async def post_town_bulletin(
             from src.core.wakeup import trigger_broadcast_wakeup
 
             await trigger_broadcast_wakeup(redis, [c.id for c in active_chars])
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("town_bulletin_side_effects_failed", error=str(exc))
 
     return {"data": entry}
 
@@ -245,7 +248,7 @@ async def drop_gift_to_character(
             new_mood = vector_to_mood(new_v, new_a)
 
             state_version = getattr(state, "version", None)
-            if lock_token is None and state_version is not None:
+            if state_version is not None:
                 try:
                     updated = await char_repo.update_state(
                         cid,
@@ -296,23 +299,15 @@ async def drop_gift_to_character(
             try:
                 from src.memory.fact_ledger_service import CharacterFactService
 
-                if hasattr(session, "begin_nested"):
-                    async with session.begin_nested():
-                        await CharacterFactService(session).upsert_fact(
-                            cid,
-                            subject=sender_label,
-                            predicate="近期礼物",
-                            content=f"远方朋友 {sender_label} 寄来了{item.name}{note_suffix}",
-                        )
-                else:
+                async with savepoint(session):
                     await CharacterFactService(session).upsert_fact(
                         cid,
                         subject=sender_label,
                         predicate="近期礼物",
                         content=f"远方朋友 {sender_label} 寄来了{item.name}{note_suffix}",
                     )
-            except Exception:
-                pass
+            except Exception as fact_exc:
+                logger.debug("gift_drop_fact_upsert_skipped", error=str(fact_exc))
             cache_payload = encode_state_mapping(
                 {
                     "inventory": new_inv,

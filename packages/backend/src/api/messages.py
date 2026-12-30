@@ -26,7 +26,7 @@ from src.core.clock import parse_world_time
 from src.core.idle_monitor import record_human_activity
 from src.db.models import Character, Conversation, Message
 from src.db.repositories import ConversationRepository, MessageRepository
-from src.db.session import db
+from src.db.session import db, savepoint
 from src.messaging import MessageService
 from src.runtime import get_llm, get_prompts, get_redis
 from src.schemas.api_out import ConversationsListOut, MessageHistoryListOut, MessageStatsOut, SendMessageOut
@@ -71,6 +71,9 @@ async def send_message(
     Raises:
         HTTPException: 403 当 JWT 用户的 user_id 与 token sub 不一致
     """
+    user_id = user_id.strip()
+    if not user_id:
+        raise HTTPException(status_code=400, detail="user_id cannot be empty")
     if principal["auth_method"] == "jwt" and user_id != principal["user_id"]:
         raise HTTPException(status_code=403, detail="user_id does not match authenticated principal")
 
@@ -164,6 +167,9 @@ async def send_message_stream(
     - `event: done`  -> `data: {"conversation_id", "message_id", "content", "tokens", "cost", "error"}`
     - `event: error` -> `data: {"message": "..."}`
     """
+    user_id = user_id.strip()
+    if not user_id:
+        raise HTTPException(status_code=400, detail="user_id cannot be empty")
     if principal["auth_method"] == "jwt" and user_id != principal["user_id"]:
         raise HTTPException(status_code=403, detail="user_id does not match authenticated principal")
 
@@ -372,20 +378,7 @@ async def list_conversations(
 
     limit = min(max(limit, 1), 200)
     async with db.session() as session:
-        repo = ConversationRepository(session)
-
-        if character_id and user_id:
-            # 精确查询：单会话（仅查询不创建）
-            try:
-                cid = UUID(character_id)
-            except ValueError:
-                raise HTTPException(status_code=400, detail="Invalid UUID format") from None
-            conv = await repo.get_by_user_character(
-                user_id=user_id,
-                character_id=cid,
-            )
-            conversations = [conv] if conv else []
-        elif character_id:
+        if character_id:
             try:
                 cid = UUID(character_id)
             except ValueError:
@@ -503,16 +496,18 @@ async def get_message_stats(
             by_char_stmt = by_char_stmt.where(*filters)
         by_char_stmt = by_char_stmt.group_by(Character.name)
         try:
-            char_result = await session.execute(by_char_stmt)
-            by_character = {
-                r.name: {
-                    "messages": int(r.messages),
-                    "tokens": int(r.tokens),
-                    "cost": float(r.cost),
+            async with savepoint(session):
+                char_result = await session.execute(by_char_stmt)
+                by_character = {
+                    r.name: {
+                        "messages": int(r.messages),
+                        "tokens": int(r.tokens),
+                        "cost": float(r.cost),
+                    }
+                    for r in char_result
                 }
-                for r in char_result
-            }
-        except Exception:
+        except Exception as exc:
+            logger.warning("message_stats_by_character_failed", error=str(exc))
             by_character = {}
 
         by_day_stmt = (
@@ -530,16 +525,18 @@ async def get_message_stats(
             by_day_stmt = by_day_stmt.where(*filters)
         by_day_stmt = by_day_stmt.group_by("date").order_by("date")
         try:
-            day_result = await session.execute(by_day_stmt)
-            by_day = {
-                r.date: {
-                    "messages": int(r.messages),
-                    "tokens": int(r.tokens),
-                    "cost": float(r.cost),
+            async with savepoint(session):
+                day_result = await session.execute(by_day_stmt)
+                by_day = {
+                    r.date: {
+                        "messages": int(r.messages),
+                        "tokens": int(r.tokens),
+                        "cost": float(r.cost),
+                    }
+                    for r in day_result
                 }
-                for r in day_result
-            }
-        except Exception:
+        except Exception as exc:
+            logger.warning("message_stats_by_day_failed", error=str(exc))
             by_day = {}
 
     return {

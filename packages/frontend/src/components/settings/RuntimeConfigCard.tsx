@@ -43,12 +43,27 @@ export function RuntimeConfigCard({ isAdmin }: RuntimeConfigCardProps) {
     }
   }, [configItems, hasEdits]);
 
-  const hasActualChanges = configItems.some((cfg) => {
+  const isConfigFieldDirty = (cfg: (typeof configItems)[number]): boolean => {
     if (!(cfg.key in editValues)) return false;
-    return cfg.type === "int" || cfg.type === "float"
-      ? String(editValues[cfg.key] ?? "") !== String(cfg.current ?? "")
-      : editValues[cfg.key] !== cfg.current;
-  });
+    const rawVal = editValues[cfg.key];
+    if (cfg.type === "int" || cfg.type === "float") {
+      const strVal = String(rawVal ?? "").trim();
+      if (!strVal || strVal.endsWith(".")) return strVal !== String(cfg.current ?? "");
+      const parsed = Number(strVal);
+      if (!Number.isFinite(parsed)) return true;
+      if (cfg.type === "int" && !Number.isInteger(parsed)) return true;
+      return parsed !== cfg.current;
+    }
+    return rawVal !== cfg.current;
+  };
+
+  const hasActualChanges = configItems.some(isConfigFieldDirty);
+
+  useEffect(() => {
+    if (hasEdits && !hasActualChanges && configItems.length > 0) {
+      setHasEdits(false);
+    }
+  }, [hasEdits, hasActualChanges, configItems.length]);
 
   const handleSaveConfig = () => {
     const updates: Record<string, unknown> = {};
@@ -89,9 +104,12 @@ export function RuntimeConfigCard({ isAdmin }: RuntimeConfigCardProps) {
   };
 
   const handleResetConfig = (key: string) => {
+    const targetItem = configItems.find((c) => c.key === key);
     resetConfig.mutate(key, {
       onSuccess: () => {
-        setHasEdits(false);
+        if (targetItem) {
+          setEditValues((prev) => ({ ...prev, [key]: targetItem.default }));
+        }
         toast.success("已重置为默认值");
       },
       onError: (err) => {
@@ -137,10 +155,7 @@ export function RuntimeConfigCard({ isAdmin }: RuntimeConfigCardProps) {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {configItems.map((cfg) => {
               const isOverridden = cfg.overridden;
-              const isChanged =
-                cfg.type === "int" || cfg.type === "float"
-                  ? String(editValues[cfg.key] ?? "") !== String(cfg.current ?? "")
-                  : editValues[cfg.key] !== cfg.current;
+              const isChanged = isConfigFieldDirty(cfg);
               return (
                 <div
                   key={cfg.key}

@@ -47,11 +47,12 @@ class TestCollectDrift:
         redis_hash = encode_state_mapping({"location": "park", "stamina": 65, "money": 100})
         assert set(collect_drift(state, redis_hash)) == {"location", "stamina"}
 
-    def test_redis_missing_field_is_not_drift(self, it_session: AsyncSession) -> None:
+    def test_redis_missing_non_empty_field_is_drift(self, it_session: AsyncSession) -> None:
         del it_session
         state = CharacterState(character_id=uuid7(), mood="happy", stamina=80)
         redis_hash = encode_state_mapping({"mood": "happy"})
-        assert collect_drift(state, redis_hash) == []
+        # PG 有非空 stamina=80 而 Redis 缺失，应触发漂移修复；PG 为 None/空的字段不要求落键
+        assert collect_drift(state, redis_hash) == ["stamina"]
 
 
 class TestUnidirectionalReconciliation:

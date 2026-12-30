@@ -20,7 +20,7 @@
 | 加载入口 | `src/llm/prompts.py` 的 `PromptTemplates` |
 | 渲染方式 | `prompts.render("decision", name=..., personality=...)` |
 | 热更新 | `prompts.reload()` 重新加载 YAML |
-| 兜底默认 | `PromptTemplates` 内置 `DEFAULT_*_PROMPT`，仅在 YAML 缺失时使用 |
+| 缺失策略 | 启动期 fail-fast 校验 `REQUIRED_TEMPLATES`，禁止在代码内保留兜底模板（见 [ADR-0002](../adr/0002-prompt-externalization-fail-fast.md)） |
 
 ### 1.2 YAML 文件格式
 
@@ -50,11 +50,13 @@ template: |
 
 | 文件 | name | 用途 | 调用方 |
 |------|------|------|--------|
-| `configs/prompts/chat.yaml` | `chat` | 角色回复用户消息 | `MessageService` |
-| `configs/prompts/decision.yaml` | `decision` | 角色 Action 决策 | `CharacterTickEngine` |
-| `configs/prompts/reflection.yaml` | `reflection` | 角色反思生成 | `ReflectionService` |
+| `configs/prompts/chat.yaml` | `chat` | 角色回复用户消息（含 `system_template` 静态前缀） | `MessageService` |
+| `configs/prompts/decision.yaml` | `decision` | 角色 System 2 Action 决策（含 `system_template` 静态前缀） | `CharacterTickEngine` |
+| `configs/prompts/reflection.yaml` / `reflection_meta.yaml` | `reflection` / `reflection_meta` | 主题反思与跨期元反思 | `ReflectionService` |
+| `configs/prompts/person_memory.yaml` / `person_memory_compact.yaml` | `person_memory` / `person_memory_compact` | 双时态用户事实抽取与主档压缩 | `PersonMemoryService` |
+| `configs/prompts/sleep_consolidation.yaml` | `sleep_consolidation` | 夜间睡时认知整合 | `SleepConsolidationService` |
 
-> 新增 Prompt 必须在以上清单中登记，并在 `PromptTemplates` 中添加默认兜底。
+> 完整 20 项必需模板见 `packages/backend/src/llm/prompts.py` 中的 `REQUIRED_TEMPLATES`（另含可选模板 `share_routine.yaml`）。新增必选 Prompt 时须同步加入 `REQUIRED_TEMPLATES`。
 
 ### 1.4 禁止事项
 
@@ -124,7 +126,7 @@ template: |
 
 ### 3.2 分离实现
 
-当前 aitown 的 Prompt 将三层混在一个 `template` 里。建议逐步拆分：
+当前 `chat.yaml` 与 `decision.yaml` 已按 `system_template`（静态人设与约束前缀，激活 Prefix Caching）+ `template`（动态状态与当轮上下文）双段拆分；新增高频模板应延续同一分层模式：
 
 ```yaml
 # configs/prompts/decision.yaml

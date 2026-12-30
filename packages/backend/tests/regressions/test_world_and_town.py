@@ -873,7 +873,10 @@ class TestTownEndpointsRegressions:
                     if op == "exists":
                         out.append(1)
                     elif op == "hgetall":
-                        out.append({"location": "cafe" if str(char_id_1) in args[0] else "park"})
+                        from src.core.rehydration import character_state_mapping
+
+                        target_st = st1 if str(char_id_1) in args[0] else st2
+                        out.append(character_state_mapping(cast(Any, target_st)))
                     elif op == "smembers":
                         out.append({str(char_id_1)} if "cafe" in args[0] else {str(char_id_2)})
                 return out
@@ -2888,7 +2891,7 @@ class TestTownEndpointsRegressions:
         assert st == CircuitState.OPEN and cnt == 5 and last_ts == pytest.approx(123.5)
         await cb.record_failure()
 
-        # 2. collect_drift 兼容 bytes 键的 Redis 哈希，不漏报漂移
+        # 2. collect_drift 兼容 bytes 键的 Redis 哈希，不漏报值漂移且检出缺失的非空 PG 字段
         pg_state = SimpleNamespace(
             location="cafe",
             stamina=80,
@@ -2902,8 +2905,23 @@ class TestTownEndpointsRegressions:
             inventory={},
             current_action=None,
         )
-        drift = collect_drift(cast(Any, pg_state), {b"location": b'"park"', b"stamina": b"80"})
+        drift = collect_drift(
+            cast(Any, pg_state),
+            {
+                b"location": b'"park"',
+                b"stamina": b"80",
+                b"satiety": b"70",
+                b"mood": b"happy",
+                b"mood_valence": b"0.4",
+                b"mood_arousal": b"0.5",
+                b"money": b"100",
+                b"phone_battery": b"90",
+                b"social_energy": b"60",
+            },
+        )
         assert drift == ["location"]
+        partial_drift = collect_drift(cast(Any, pg_state), {b"location": b'"cafe"', b"stamina": b"80"})
+        assert "satiety" in partial_drift and "money" in partial_drift and "location" not in partial_drift
 
         # 3. _execute_action 失锁早退时归还 ReAct 预扣的限量微事件库存，且二次调用幂等不重复归还
         restored_calls: list[tuple[str, int]] = []

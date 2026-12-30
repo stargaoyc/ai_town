@@ -16,10 +16,10 @@
 |------|----------|------|--------|
 | 角色 | Character | 在小镇中持续生活的虚拟人物，拥有档案、状态、记忆、计划 | PG `characters` 表 |
 | 小镇 | Town | 角色生活的虚拟世界地理边界 | `configs/world-map.yaml` |
-| 场景 | Scene | 小镇中的一个地点节点（家/学校/咖啡店…） | `configs/world-map.yaml` |
-| 世界 | World | 小镇的运行时态（时间/天气/场景动态/资源） | Redis `world:state` |
-| 世界节拍 | Tick | 世界引擎推进一次的原子单位（含多个 Evolution） | `core/world_engine.py` |
-| 行为 | Action | 角色可执行的原子行为（含 precondition + executor） | `actions/registry.py` |
+| 场景 | Scene | 小镇中的一个地点节点（家/学校/咖啡店…） | `configs/scenes.yaml` |
+| 世界 | World | 小镇的运行时态（时间/天气/场景动态/资源） | PG `world_snapshots`/`world_events` + Redis `world:state` |
+| 世界节拍 | Tick | 世界引擎推进一次的原子单位（含多个 Evolution） | `core/world/engine.py` |
+| 行为 | Action | 角色可执行的原子行为（含 precondition + executor） | `configs/actions.yaml` + `actions/registry.py` |
 | 计划 | Plan | 角色的长期/短期目标，影响行为决策 | PG `plans` 表 |
 | 记忆片段 | MemoryEpisode | 已发生的、可追溯的经历事件（不可变） | PG `memory_episodes` + pgvector |
 | 反思 | Reflection | 从多条 MemoryEpisode 归纳出的高层认知 | PG `reflections` 表 |
@@ -29,7 +29,7 @@
 | 行为记录 | ActionRecord | Action 执行的不可变事实记录 | PG `action_records` 表 |
 | 世界事件 | WorldEvent | 世界状态变化的差分事件 | PG `world_events` 表 |
 | 世界快照 | WorldSnapshot | 世界状态的完整快照（冷启动恢复） | PG `world_snapshots` 表 |
-| 演化 | Evolution | World Tick 中推进某一维度的组件 | `core/evolutions/` |
+| 演化 | Evolution | World Tick 中推进某一维度的组件 | `core/world/evolutions/` |
 | 模块 | Module | 可插拔的功能扩展（character/town/schedule…） | `modules/` |
 
 ### 术语使用规则
@@ -49,14 +49,14 @@
 
 | 上下文 | 包路径 | 职责 | 对外接口 | 禁止 |
 |--------|--------|------|----------|------|
-| **世界引擎** | `core/world_engine.py` + `core/evolutions/` | 推进世界状态（时间/天气/场景/资源/事件） | `WorldEngine.start()/stop()` | 直接操作角色状态 |
+| **世界引擎** | `core/world/engine.py` + `core/world/evolutions/` | 推进世界状态（时间/天气/场景/资源/事件） | `WorldEngine.start()/stop()` | 直接操作角色状态 |
 | **角色节拍** | `core/character/tick.py` | 单个角色的「感知→决策→执行→沉淀」闭环 | `CharacterTickEngine.tick_character()` | 跨角色协调 |
 | **行为系统** | `actions/` | Action 定义、注册、候选过滤 | `ActionRegistry.get_candidates()` | 在 Action 里直接写 DB/Redis |
 | **消息服务** | `messaging/` | 用户与角色的对话处理 | `MessageService.handle_user_message()` | 在消息层做世界推进 |
 | **记忆系统** | `memory/` | Episode 沉淀、检索、反思 | `EpisodeService`/`RetrievalService`/`ReflectionService` | 在记忆层做行为决策 |
 | **LLM 客户端** | `llm/` | LLM 调用、Prompt 模板管理 | `LLMClient.chat()`/`PromptTemplates.render()` | 在 LLM 层做业务逻辑 |
 | **数据访问** | `db/` | PG 模型、Repository、会话管理 | Repository 的 `get`/`insert`/`update` | 在 Repository 里写业务规则 |
-| **适配器** | `adapters/` | 外部平台对接（OneBot/Lark） | 平台特定的消息收发 | 在适配器里做业务决策 |
+| **适配器** | `adapters/` | 外部平台对接（OneBot v11/v12） | 平台特定的消息收发 | 在适配器里做业务决策 |
 | **成本控制** | `cost_control/` | LLM 预算、熔断 | `BudgetManager`/`CircuitBreaker` | 在成本层修改业务状态 |
 | **安全** | `security/` | Prompt 防护、限流 | `PromptGuard`/`RateLimiter` | 在安全层做业务逻辑 |
 | **可观测性** | `observability/` | 日志、指标、追踪、Langfuse | `setup_logging()`/metrics 装饰器 | 在观测层修改业务状态 |
@@ -100,10 +100,10 @@
 
 | 代码类型 | 落点 | 示例 |
 |----------|------|------|
-| World Tick 主循环 | `core/world_engine.py` | `WorldEngine` 类 |
-| 世界演化组件 | `core/evolutions/` | `WeatherEvolution` |
+| World Tick 主循环 | `core/world/engine.py` | `WorldEngine` 类 |
+| 世界演化组件 | `core/world/evolutions/` | `WeatherEvolution` |
 | 角色 Tick 主流程 | `core/character/tick.py` | `CharacterTickEngine` |
-| Action 定义 | `actions/` 按分类分文件 | `actions/life.py`（生活类） |
+| Action 定义 | `configs/actions.yaml` + `actions/world_pack.py` | 声明式动作清单（零 `eval` 校验） |
 | Action 注册表 | `actions/registry.py` | `ActionRegistry` |
 | Action 基础结构 | `actions/base.py` | `Action`/`DecisionResult`/`ActionResult` |
 | 记忆沉淀服务 | `memory/episode_service.py` | `EpisodeService` |
@@ -111,13 +111,13 @@
 | 反思服务 | `memory/reflection_service.py` | `ReflectionService` |
 | 消息处理 | `messaging/service.py` | `MessageService` |
 | 主动分享 | `messaging/proactive_sharing.py` | `ProactiveSharingService` |
-| WebSocket 推送 | `messaging/websocket.py` | `ConnectionManager` |
+| WebSocket 推送 | `messaging/websocket.py` | `WebSocketManager` |
 | LLM 调用 | `llm/client.py` | `LLMClient` |
 | Prompt 模板 | `llm/prompts.py` + `configs/prompts/*.yaml` | `PromptTemplates` |
 | PG 数据模型 | `db/models/` | `Character`/`Message`/`MemoryEpisode` |
 | Repository | `db/repositories/` | `CharacterRepository` |
 | 会话管理 | `db/session.py` | `db` 单例 |
-| 平台适配器 | `adapters/` | `OneBotAdapter`/`LarkAdapter` |
+| 平台适配器 | `adapters/` | `OneBotAdapter` |
 | 成本控制 | `cost_control/` | `BudgetManager`/`CircuitBreaker` |
 | Prompt 防护 | `security/prompt_guard.py` | `PromptGuard` |
 | 限流 | `security/rate_limiter.py` | `RateLimiter` |
@@ -151,15 +151,16 @@
 
 | 数据 | 真相源 | 镜像/缓存 | 同步规则 |
 |------|--------|-----------|----------|
-| 角色实时状态 | Redis `char:{id}:state` | PG `character_states`（周期对齐） | Action 执行后先写 PG，再写 Redis |
-| 世界实时状态 | Redis `world:state` | PG `world_snapshots`（每 1000 Tick） | Tick 结束写 Redis，定期快照写 PG |
-| 角色档案 | PG `characters` | 无 | 仅管理 API 修改 |
-| 行为历史 | PG `action_records` | 无 | 不可变，仅追加 |
-| 记忆事实 | PG `memory_episodes` + pgvector | 无 | 不可变，仅追加 |
-| 场景静态定义 | `configs/world-map.yaml` | 决策 Prompt（注入时复制） | 修改 YAML 后同步更新 Prompt |
-| Prompt 模板 | `configs/prompts/*.yaml` | `PromptTemplates` 内存缓存 | 启动时加载，`reload()` 热更新 |
-| 配置 | `.env` + `config.py` | 无 | 启动时读取 |
-| 关系 | PG `relations` | 无 | 社交 Action 后更新 |
+| 角色实时状态 | PostgreSQL `character_states`（乐观锁 `version`） | Redis `char:{id}:state` | PG 单事务提交后经 `fenced_state_write` 刷新缓存；`reconcile.py` 单向 `pg_to_redis` 自愈 |
+| 世界状态与事件 | PostgreSQL `world_snapshots` / `world_events` | Redis `world:state` | Leader 持 `world:fence:epoch` CAS 写热态并周期落库；失锁中止续写 |
+| 跨进程领域事件 | PostgreSQL `outbox_events` | Redis Streams + Pub/Sub | 与业务同事务写 Outbox，由 `OutboxRelay` 异步扇出 |
+| 角色档案 | PG `characters` | 无 | 仅管理 API / 角色卡导入修改 |
+| 行为历史 | PG `action_records` | 无 | 不可变，按月 RANGE 分区 |
+| 记忆事实 | PG `memory_episodes` + pgvector | 20s 分层检索缓存 | 不可变，16 HASH 分区 |
+| 场景静态定义 | `configs/scenes.yaml` + `configs/world-map.yaml` | `SceneLoader` 内存缓存 | 启动期加载并交叉校验 |
+| Prompt 模板 | `configs/prompts/*.yaml` | `PromptTemplates` 内存缓存 | 启动期 fail-fast 加载，`reload()` 原子热更新 |
+| 配置 | `.env` + `src/config.py` | Redis `config:overrides`（热更项） | 热更新经 Pub/Sub 广播至全部副本 |
+| 关系 | PG `relations` | Redis `rel:{a}:{b}`（TTL 1h） | PG 提交后延迟刷新缓存 |
 
 ### 4.2 副作用规则
 
@@ -256,9 +257,9 @@
 | 禁止 | 原因 |
 |------|------|
 | LLM 直接修改 Redis/PG | LLM 输出不可信，必须经 Action executor 校验 |
-| 在 PG 维护"当前状态" | Redis 是实时状态真相源，PG 仅镜像 |
+| 绕过 PG 事务直接改 Redis 角色状态 | PostgreSQL 是状态单一事实真相源（见 ADR-0004），Redis 仅作热缓存 |
 | 在内存里缓存状态跨请求 | 破坏单一真相源，多实例不一致 |
-| Action executor 直接写 Redis | 必须返回 `new_state`，由执行层统一写入 |
+| Action executor 直接写 Redis | 必须返回 `new_state`，由执行层统一提交 PG 后刷新缓存 |
 
 ### 6.2 架构相关禁止
 

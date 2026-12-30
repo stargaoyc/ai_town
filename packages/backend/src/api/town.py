@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from sqlalchemy import select
+from structlog import get_logger
 
 from src.api.town_helpers import (
     build_replay_frames as build_replay_frames,
@@ -58,6 +59,7 @@ from src.db.models import (
 )
 from src.db.repositories import CharacterRepository as CharacterRepository
 from src.db.session import db as db
+from src.db.session import savepoint
 from src.memory.episode_service import EpisodeService as EpisodeService
 from src.runtime import (
     get_llm as get_llm,
@@ -80,6 +82,7 @@ from src.schemas.api_out import (
 
 router = APIRouter(prefix="/api/v1/town", tags=["town"])
 router.include_router(_town_social_router)
+logger = get_logger(__name__)
 
 
 @router.get("/scenes", response_model=ScenesListOut)
@@ -175,21 +178,22 @@ async def get_town_map() -> dict[str, Any]:
         )
         name_map = {c.id: c.name for c, _s in rows}
         try:
-            recent_since = datetime.now(UTC) - timedelta(hours=2)
-            recent_social = list(
-                (
-                    await session.execute(
-                        select(ActionRecord)
-                        .where(
-                            ActionRecord.timestamp >= recent_since,
-                            ActionRecord.action_id.in_(("chat_with", "group_activity")),
-                            ActionRecord.location.is_not(None),
+            async with savepoint(session):
+                recent_since = datetime.now(UTC) - timedelta(hours=2)
+                recent_social = list(
+                    (
+                        await session.execute(
+                            select(ActionRecord)
+                            .where(
+                                ActionRecord.timestamp >= recent_since,
+                                ActionRecord.action_id.in_(("chat_with", "group_activity")),
+                                ActionRecord.location.is_not(None),
+                            )
+                            .order_by(ActionRecord.timestamp.desc())
+                            .limit(24)
                         )
-                        .order_by(ActionRecord.timestamp.desc())
-                        .limit(24)
-                    )
-                ).scalars()
-            )
+                    ).scalars()
+                )
             for act in recent_social:
                 loc_key = str(act.location or "")
                 if not loc_key or loc_key in scene_stories:
@@ -198,8 +202,8 @@ async def get_town_map() -> dict[str, Any]:
                 verb = "小聚" if act.action_id == "group_activity" else "闲聊"
                 detail = str(act.reason or act.result or "").strip().replace("\n", " ")[:18]
                 scene_stories[loc_key] = f"{actor_name}{verb}：{detail}" if detail else f"{actor_name}刚在这里{verb}"
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("town_map_recent_social_load_skipped", error=str(exc))
 
     # 批量从 Redis 叠加最新热缓存状态（单次 pipeline）
     redis_states: list[dict[Any, Any]] = []
@@ -383,7 +387,9 @@ async def get_town_replay(
         try:
             raw_weather = await redis.hget("world:state", "weather")
             if raw_weather:
-                decoded_w = raw_weather.decode("utf-8") if isinstance(raw_weather, bytes) else str(raw_weather)
+                decoded_w = (
+                    raw_weather.decode("utf-8") if isinstance(raw_weather, bytes | bytearray) else str(raw_weather)
+                )
                 fallback_weather = decoded_w.strip().strip('"') or "sunny"
         except Exception:
             pass

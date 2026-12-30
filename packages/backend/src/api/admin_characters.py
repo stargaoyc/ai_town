@@ -117,6 +117,7 @@ async def import_characters_batch(
         reset_state = bool(payload.get("reset_state", False))
         characters = []
         updated_count = 0
+        failed_errors: list[dict[str, Any]] = []
         for i, data in enumerate(docs):
             try:
                 async with savepoint(session):
@@ -131,13 +132,18 @@ async def import_characters_batch(
                 characters.append(character)
             except Exception as e:
                 logger.warning("batch_import_item_failed", index=i, error=str(e))
+                failed_errors.append({"index": i, "error": str(e)[:200]})
 
+    created_count = len(characters) - updated_count
+    fail_suffix = f"，失败 {len(failed_errors)} 个" if failed_errors else ""
     return {
-        "message": f"批量完成: 新增 {len(characters) - updated_count} 个，更新 {updated_count} 个",
+        "message": f"批量完成: 新增 {created_count} 个，更新 {updated_count} 个{fail_suffix}",
         "characters": [{"id": str(c.id), "name": c.name} for c in characters],
         "total": len(characters),
         "updated": updated_count,
-        "created": len(characters) - updated_count,
+        "created": created_count,
+        "failed": len(failed_errors),
+        "errors": failed_errors,
     }
 
 

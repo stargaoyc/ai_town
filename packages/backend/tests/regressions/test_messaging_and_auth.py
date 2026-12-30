@@ -2445,6 +2445,174 @@ class TestMessagingNotificationsAndEventBusRegressions:
         with pytest.raises(RuntimeError, match="No LLM model sources available"):
             await invoke_with_fallback(pool, lambda _c: async_val("ok"))
 
+    async def test_api_messages_memory_admin_status_batch_import_and_story_stock_hardening(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.api.admin as admin_mod
+        import src.api.admin_characters as admin_chars_mod
+        import src.api.memory as memory_api
+        import src.api.messages as messages_api
+        import src.api.town as town_api
+        from src.core.world.story_director import restore_story_stock, try_consume_story_stock
+        from src.db.session import db as app_db
+
+        # 1. send_message / send_message_stream 拒绝仅含空白字符的 user_id
+        with pytest.raises(HTTPException) as exc_send:
+            await messages_api.send_message(
+                principal={"user_id": "static", "auth_method": "api_key", "role": "admin"},
+                character_id=str(CHAR_ID),
+                user_id="   ",
+                content="hi",
+            )
+        assert exc_send.value.status_code == 400
+
+        with pytest.raises(HTTPException) as exc_stream:
+            await messages_api.send_message_stream(
+                principal={"user_id": "static", "auth_method": "api_key", "role": "admin"},
+                character_id=str(CHAR_ID),
+                user_id="   ",
+                content="hi",
+            )
+        assert exc_stream.value.status_code == 400
+
+        # 2. get_message_stats 子查询异常由 savepoint 隔离，不毒化后续查询与外层会话
+        nested_count = 0
+
+        class _StatsSession:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            @asynccontextmanager
+            async def begin_nested(self) -> Any:
+                nonlocal nested_count
+                nested_count += 1
+                yield self
+
+            async def execute(self, *_a: Any, **_kw: Any) -> Any:
+                self.calls += 1
+                if self.calls == 1:
+                    return SimpleNamespace(
+                        one=lambda: SimpleNamespace(total_messages=3, total_tokens=120, total_cost=0.01)
+                    )
+                if self.calls == 2:
+                    raise RuntimeError("by_char_sql_error")
+                return [SimpleNamespace(date="2026-12-29", messages=3, tokens=120, cost=0.01)]
+
+        @asynccontextmanager
+        async def _stats_sess() -> Any:
+            yield _StatsSession()
+
+        monkeypatch.setattr(app_db, "session", _stats_sess)
+        stats_res = await messages_api.get_message_stats(_user={"user_id": "admin", "role": "admin"})
+        assert stats_res["total_messages"] == 3
+        assert stats_res["by_character"] == {}
+        assert "2026-12-29" in stats_res["by_day"]
+        assert nested_count == 2
+
+        # 3. memory API _resolve_target_user_id 对空白 user_id 回退至当前登录主体
+        assert memory_api._resolve_target_user_id("   ", {"user_id": "alice"}) == "alice"
+        assert memory_api._resolve_target_user_id(" bob ", {"user_id": "alice"}) == "bob"
+        with pytest.raises(HTTPException) as exc_pm:
+            await memory_api.get_person_memory(
+                character_id=str(CHAR_ID),
+                user={"user_id": "admin", "role": "admin", "auth_method": "jwt"},
+                user_id="   ",
+            )
+        assert exc_pm.value.status_code == 400
+
+        # 4. get_admin_status 在 Redis ping 失败时真实上报 disconnected 而非误报 connected
+        class _DeadRedis:
+            async def ping(self) -> None:
+                raise ConnectionError("redis_unreachable")
+
+        monkeypatch.setattr(admin_mod, "get_redis", lambda: _DeadRedis())
+        monkeypatch.setattr(admin_mod, "get_world_engine", lambda: None)
+        monkeypatch.setattr(admin_mod, "get_character_engine", lambda: None)
+        admin_status = await admin_mod.get_admin_status(user={"user_id": "admin", "role": "admin"})
+        assert admin_status["redis"] == "disconnected"
+
+        # 5. import_characters_batch 失败条目返回 failed 计数与 errors 明细
+        class _FailImporter:
+            def __init__(self, _s: Any, _r: Any) -> None:
+                pass
+
+            async def import_from_dict(self, _d: Any) -> Any:
+                raise ValueError("missing required field")
+
+        class _NoopBatchSession:
+            @asynccontextmanager
+            async def begin_nested(self) -> Any:
+                yield self
+
+        @asynccontextmanager
+        async def _batch_sess() -> Any:
+            yield _NoopBatchSession()
+
+        class _NoopCharRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def get_by_name(self, _name: str) -> Any:
+                return None
+
+        monkeypatch.setattr(admin_mod, "get_redis", lambda: SimpleNamespace())
+        monkeypatch.setattr(admin_mod.db, "session", _batch_sess)
+        monkeypatch.setattr(admin_mod, "CharacterRepository", _NoopCharRepo)
+        monkeypatch.setattr(admin_mod, "CharacterImporter", _FailImporter)
+        batch_res = await admin_chars_mod.import_characters_batch(
+            payload={"yaml": "name: 坏角色\n"},
+            user={"user_id": "admin", "role": "admin"},
+        )
+        assert batch_res["total"] == 0 and batch_res["failed"] == 1 and len(batch_res["errors"]) == 1
+
+        # 6. story_director 无 eval 回退路径容忍损坏的非整型库存值
+        class _CorruptStockRedis:
+            async def get(self, _k: str) -> bytes:
+                return b"not-an-int"
+
+            async def set(self, _k: str, _v: str) -> None:
+                return None
+
+        ok_consume, left_consume = await try_consume_story_stock(_CorruptStockRedis(), "ev-1", 1)
+        assert (ok_consume, left_consume) == (False, 0)
+        assert await restore_story_stock(_CorruptStockRedis(), "ev-1", 1) is None
+
+        # 7. town.py get_town_map 内部 recent_social 查询异常经 savepoint 隔离不导致 500
+        map_nested = 0
+
+        class _MapSession:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            @asynccontextmanager
+            async def begin_nested(self) -> Any:
+                nonlocal map_nested
+                map_nested += 1
+                yield self
+
+            async def execute(self, *_a: Any, **_kw: Any) -> Any:
+                self.calls += 1
+                if self.calls == 1:
+                    return SimpleNamespace(all=lambda: [])
+                raise RuntimeError("action_records_partition_error")
+
+        @asynccontextmanager
+        async def _map_sess() -> Any:
+            yield _MapSession()
+
+        class _MinLoader:
+            def get_all_scenes(self) -> dict[str, Any]:
+                return {}
+
+            def get_neighbors(self, _sid: str) -> dict[str, int]:
+                return {}
+
+        monkeypatch.setattr(town_api, "get_scene_loader", lambda: _MinLoader())
+        monkeypatch.setattr(town_api, "get_redis", lambda: None)
+        monkeypatch.setattr(town_api.db, "session", _map_sess)
+        map_out = await town_api.get_town_map()
+        assert map_out["total_characters"] == 0 and map_nested == 1
+
     async def test_memory_repo_empty_vec_receive_alerts_malformed_move_repair_stats_end_date_keepsake_and_map_validator(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:

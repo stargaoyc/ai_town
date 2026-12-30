@@ -163,12 +163,13 @@ async def rebuild_scene_occupancy(redis: Redis, *, states: list[CharacterState] 
         prev_visitors = await redis.hgetall(SceneLoader.VISITORS_KEY)
         for k in prev_visitors or {}:
             all_scene_ids.add(k.decode("utf-8") if isinstance(k, bytes | bytearray) else str(k))
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("rehydration_prev_visitors_read_failed", error=str(exc))
     if scene_loader is not None:
         all_scene_ids |= set(scene_loader.get_all_scenes().keys())
 
-    pipe = redis.pipeline(transaction=False)
+    # 使用 MULTI/EXEC 事务保证场景计数与成员集合原子切换，避免并发读取看到瞬时空场景
+    pipe = redis.pipeline(transaction=True)
     pipe.delete(SceneLoader.VISITORS_KEY)
     for scene_id in sorted(all_scene_ids):
         ids = members.get(scene_id, [])

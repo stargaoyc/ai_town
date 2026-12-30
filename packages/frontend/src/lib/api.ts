@@ -1,5 +1,11 @@
 import { adminApi } from "./api-admin";
-import { BASE_URL, buildAuthHeaders, handleUnauthorized, request } from "./api-client";
+import {
+  BASE_URL,
+  buildAuthHeaders,
+  formatErrorDetail,
+  handleUnauthorized,
+  request,
+} from "./api-client";
 import type {
   Action,
   ActionEntry,
@@ -46,7 +52,7 @@ export const api = {
     const res = await fetch("/health");
     if (!res.ok) {
       const error = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(error.detail || `Health check failed (HTTP ${res.status})`);
+      throw new Error(formatErrorDetail(error?.detail, `Health check failed (HTTP ${res.status})`));
     }
     return res.json();
   },
@@ -322,7 +328,7 @@ export const api = {
         handleUnauthorized();
       }
       const error = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(error.detail || `HTTP ${res.status}`);
+      throw new Error(formatErrorDetail(error?.detail, `HTTP ${res.status}`));
     }
     return res.text();
   },
@@ -348,7 +354,7 @@ export const api = {
         handleUnauthorized();
       }
       const error = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(error.detail || `HTTP ${res.status}`);
+      throw new Error(formatErrorDetail(error?.detail, `HTTP ${res.status}`));
     }
     return res.blob();
   },

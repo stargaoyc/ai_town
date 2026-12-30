@@ -11,6 +11,7 @@
 
 import asyncio
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
@@ -359,15 +360,85 @@ async def reconciliation_loop() -> None:
             # 继续循环，不中断
 
 
-async def hnsw_reindex_loop() -> None:
-    """HNSW 索引周期性在线重建
+_HNSW_ROOT_INDEXES: tuple[str, ...] = (
+    "idx_mem_embedding_hnsw",
+    "idx_reflections_embedding",
+    "idx_pmem_entries_embedding",
+)
+_PG_IDENT_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 
-    保留周期大量 DELETE 后 pgvector HNSW 的索引项不被 VACUUM 回收，
-    长期运行索引膨胀、召回衰减；REINDEX CONCURRENTLY 不阻塞读写。
-    必须在 AUTOCOMMIT 连接上执行（CONCURRENTLY 不能运行在事务块内）。
+
+async def run_hnsw_reindex_cycle(engine: Any | None = None) -> list[str]:
+    """在线并发重建全部 HNSW 向量索引（可测试入口）。
+
+    PostgreSQL 不支持对分区父表索引执行 `REINDEX INDEX CONCURRENTLY`
+    （`idx_mem_embedding_hnsw` 挂在 16 分区父表 `memory_episodes` 上），
+    需经 `pg_inherits` 展开子分区叶索引后逐一在 AUTOCOMMIT 连接下并发重建，
+    同时覆盖 `idx_reflections_embedding` 与 `idx_pmem_entries_embedding`。
     """
     from sqlalchemy import text
 
+    eng = engine or db.engine
+    reindexed: list[str] = []
+    async with eng.connect() as conn:
+        conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
+        targets: list[tuple[str, str]] = []
+        for root_idx in _HNSW_ROOT_INDEXES:
+            meta_row = (
+                await conn.execute(
+                    text(
+                        "SELECT n.nspname, c.relname, c.relkind "
+                        "FROM pg_class c "
+                        "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                        "WHERE c.relname = :idx_name AND c.relkind IN ('i', 'I') "
+                        "LIMIT 1"
+                    ),
+                    {"idx_name": root_idx},
+                )
+            ).first()
+            if meta_row is None:
+                logger.warning("hnsw_reindex_index_missing", index=root_idx)
+                continue
+            schema_name, rel_name, rel_kind = str(meta_row[0]), str(meta_row[1]), str(meta_row[2])
+            if rel_kind == "I":
+                child_rows = (
+                    await conn.execute(
+                        text(
+                            "SELECT n.nspname, c.relname "
+                            "FROM pg_inherits i "
+                            "JOIN pg_class p ON p.oid = i.inhparent "
+                            "JOIN pg_class c ON c.oid = i.inhrelid "
+                            "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                            "WHERE p.relname = :parent_name AND c.relkind = 'i' "
+                            "ORDER BY c.relname"
+                        ),
+                        {"parent_name": rel_name},
+                    )
+                ).all()
+                for child_schema, child_name in child_rows:
+                    targets.append((str(child_schema), str(child_name)))
+            else:
+                targets.append((schema_name, rel_name))
+
+        for schema_name, idx_name in targets:
+            if not _PG_IDENT_RE.match(schema_name) or not _PG_IDENT_RE.match(idx_name):
+                logger.warning("hnsw_reindex_invalid_identifier", schema=schema_name, index=idx_name)
+                continue
+            try:
+                await conn.execute(text(f'REINDEX INDEX CONCURRENTLY "{schema_name}"."{idx_name}";'))
+                reindexed.append(f"{schema_name}.{idx_name}")
+            except Exception as exc:
+                logger.warning(
+                    "hnsw_reindex_leaf_failed",
+                    schema=schema_name,
+                    index=idx_name,
+                    error=str(exc),
+                )
+    return reindexed
+
+
+async def hnsw_reindex_loop() -> None:
+    """HNSW 索引周期性在线重建（覆盖分区子索引与非分区向量索引）。"""
     interval_days = settings.hnsw_reindex_interval_days
     if not settings.hnsw_reindex_enabled or interval_days <= 0:
         logger.info("hnsw_reindex_loop_disabled")
@@ -378,10 +449,8 @@ async def hnsw_reindex_loop() -> None:
     while True:
         try:
             await asyncio.sleep(interval)
-            async with db.engine.connect() as conn:
-                await conn.execution_options(isolation_level="AUTOCOMMIT")
-                await conn.execute(text("REINDEX INDEX CONCURRENTLY idx_mem_embedding_hnsw;"))
-            logger.info("hnsw_reindex_completed")
+            reindexed = await run_hnsw_reindex_cycle()
+            logger.info("hnsw_reindex_completed", count=len(reindexed))
         except asyncio.CancelledError:
             logger.info("hnsw_reindex_loop_cancelled")
             raise

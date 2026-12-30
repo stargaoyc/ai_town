@@ -330,8 +330,12 @@ async def get_admin_status(user: AdminOrOperator) -> dict[str, Any]:
     current_world_time = None
     cluster_tick_id = world_engine.tick_id if world_engine else 0
     cluster_world_running = world_engine is not None
+    redis_alive = False
     if redis:
         try:
+            if hasattr(redis, "ping"):
+                await redis.ping()
+            redis_alive = True
             time_state = await redis.hgetall("world:state:time")
             if time_state:
                 decoded_ts = {
@@ -356,10 +360,11 @@ async def get_admin_status(user: AdminOrOperator) -> dict[str, Any]:
                     if parsed_ws_tick is not None:
                         cluster_tick_id = parsed_ws_tick
                         cluster_world_running = True
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("admin_status_redis_probe_failed", error=str(exc))
+            redis_alive = False
     return {
-        "redis": "connected" if redis else "disconnected",
+        "redis": "connected" if redis_alive else "disconnected",
         "world_engine": {
             "running": cluster_world_running,
             "tick_id": cluster_tick_id,

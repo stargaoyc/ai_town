@@ -107,6 +107,10 @@ export function useImportCharacter() {
     mutationFn: (yaml: string) => api.importCharacter(yaml),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.charactersAll });
+      qc.invalidateQueries({ queryKey: queryKeys.townMap });
+      qc.invalidateQueries({ queryKey: queryKeys.scenes });
+      qc.invalidateQueries({ queryKey: queryKeys.townDigestAll });
+      qc.invalidateQueries({ queryKey: queryKeys.recommendedCharactersAll });
     },
   });
 }
@@ -117,6 +121,10 @@ export function useImportCharacterBatch() {
     mutationFn: (yaml: string) => api.importCharacterBatch(yaml),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.charactersAll });
+      qc.invalidateQueries({ queryKey: queryKeys.townMap });
+      qc.invalidateQueries({ queryKey: queryKeys.scenes });
+      qc.invalidateQueries({ queryKey: queryKeys.townDigestAll });
+      qc.invalidateQueries({ queryKey: queryKeys.recommendedCharactersAll });
     },
   });
 }
@@ -127,6 +135,11 @@ export function useDeleteCharacter() {
     mutationFn: (characterId: string) => api.deleteCharacter(characterId),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.charactersAll });
+      qc.invalidateQueries({ queryKey: queryKeys.townMap });
+      qc.invalidateQueries({ queryKey: queryKeys.scenes });
+      qc.invalidateQueries({ queryKey: queryKeys.townDigestAll });
+      qc.invalidateQueries({ queryKey: queryKeys.recommendedCharactersAll });
+      qc.invalidateQueries({ queryKey: queryKeys.conversations });
     },
   });
 }

@@ -2,7 +2,7 @@
 
 > 本文档定义 aitown 项目的 Python 代码风格规范，适配 Python 3.13+ 生态。
 >
-> 所有贡献者（含 AI Coding Agent）在写入或修改 `packages/backend/` 与 `packages/mcp-servers/` 下的 Python 代码时，必须遵循本规范。
+> 所有贡献者（含 AI Coding Agent）在写入或修改 `packages/backend/` 下的 Python 代码时，必须遵循本规范。
 >
 > 配套文档：[domain-design-style.md](domain-design-style.md) · [prompt-style.md](prompt-style.md) · [refactor-style.md](refactor-style.md)
 
@@ -71,24 +71,20 @@ executor = ActionExecutor(action)
 
 | 真相源 | 位置 | 禁止 |
 |--------|------|------|
-| 角色实时状态 | Redis `char:{id}:state` | 在 PG / 内存 / Prompt 里再维护一份"当前状态" |
-| 世界实时状态 | Redis `world:state` | 在代码里硬编码场景列表 |
-| 场景静态定义 | `configs/world-map.yaml` | 在 Action 注册时重复声明场景属性 |
+| 角色档案与实时状态 | PostgreSQL `characters` / `character_states`（Redis `char:{id}:state` 仅作热缓存） | 绕过 PG 事务直接改 Redis 缓存 |
+| 世界快照与事件 | PostgreSQL `world_snapshots` / `world_events`（Redis `world:state` 作热态） | 在代码里硬编码场景列表 |
+| 场景与地图静态定义 | `configs/scenes.yaml` + `configs/world-map.yaml` | 在 Action 注册时重复声明场景属性 |
 | Prompt 模板 | `configs/prompts/*.yaml` | 在 Python 代码里内嵌 Prompt 字符串 |
 | 常量 | `src/config.py` 的 `settings` | 在业务代码里散落魔法数字 |
 
 ```python
-# ❌ 状态真相源重复
-class CharacterTickEngine:
-    async def tick(self, cid: UUID):
-        # 从 PG 读了一份状态
-        char = await self.char_repo.get(cid)
-        # 又从 Redis 读了一份状态
-        state = await self.redis.hgetall(f"char:{cid}:state")
-        # 两份状态不一致时以谁为准？
+# ❌ 双写顺序倒置或绕过 PG 权威表
+await self.redis.hset(f"char:{cid}:state", mapping=changes)
 
-# ✅ 实时状态只从 Redis 读
-state = await self.redis.hgetall(f"char:{cid}:state")
+# ✅ 先提交 PostgreSQL 事务（含 version 乐观锁），再经 fencing CAS 刷新 Redis 热缓存
+async with db.session() as session:
+    await repo.update_state(cid, expected_version=version, **changes)
+await fenced_state_write(redis, lock_key, token, f"char:{cid}:state", encoded)
 ```
 
 ### 4. 显式边界
@@ -109,9 +105,9 @@ async def update_character_state(
     self,
     character_id: UUID,
     changes: dict[str, Any],
-) -> None:
-    """更新角色实时状态（Redis）。PG 镜像由后台任务异步对齐。"""
-    await self.redis.hset(f"char:{character_id}:state", mapping=changes)
+) -> bool:
+    """在 PG 事务内更新角色权威状态并递增 version 乐观锁，提交后再刷 Redis 热缓存。"""
+    return await self.char_repo.update_state(character_id, **changes)
 
 # ❌ 副作用隐式
 async def process_character(self, character_id: UUID, data: dict) -> dict:
@@ -154,11 +150,11 @@ class MessageService: ...
 
 ```python
 # ✅ 解释约束
-# Redis 是实时状态真相源，PG 仅为镜像。
-# Action 执行时先写 PG 事务（保证可追溯），提交后再写 Redis（保证实时性）。
-# Redis 写失败时由 PG 镜像回灌任务补偿。
-await self.action_repo.insert(record)
-await self.redis.hset(f"char:{cid}:state", mapping=changes)
+# PostgreSQL 是状态单一事实真相源（见 ADR-0004）；
+# 先提交 PG 事务（行为记录 + 状态 + Outbox），再经 fencing CAS 刷新 Redis 热缓存。
+# Redis 写失败时由 reconcile.py 单向 pg_to_redis 自愈补偿。
+await self.action_repo.add(record)
+await fenced_state_write(self.redis, lock_key, token, f"char:{cid}:state", encoded)
 
 # ❌ 重复代码
 # 从 Redis 获取角色状态

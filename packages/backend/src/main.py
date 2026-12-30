@@ -99,7 +99,7 @@ async def _bootstrap_runtime(handles: dict[str, Any]) -> None:
     #   - Embedding Worker（异步向量化，降级后记忆不生成向量）
     #   - Partition Scheduler（分区预创建，降级后需手动创建）
     #   - Character Tick Engine（角色推进，降级后世界仍运行）
-    #   - Phase 2 模块（作息/移动/耗时计算，降级后角色行为受限）
+    #   - 行为扩展模块（作息/移动/耗时计算，降级后角色行为受限）
     #   - OneBot 适配器（QQ 接入，降级后仅 Web 可用）
 
     logger.info("ai_town_backend_starting")
@@ -514,7 +514,7 @@ app.include_router(tools_router)
 # 注册记忆扩展 API 路由（日记 + 角色对用户的记忆）
 app.include_router(memory_ext_router)
 
-# Phase 4: 可观测性初始化（OTel Trace + Prometheus Metrics + Langfuse）
+# 可观测性挂载（OTel Trace + Prometheus Metrics + Langfuse）
 setup_tracing(app)
 setup_metrics(app)
 setup_langfuse()

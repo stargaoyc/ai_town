@@ -227,8 +227,10 @@ uv run pytest              # 单元 + 集成测试
 
 # 前端
 cd packages/frontend
-pnpm run lint              # ESLint
-pnpm run type-check        # TypeScript 类型检查
+pnpm run lint              # oxlint + oxfmt --check
+pnpm run typecheck         # TypeScript 类型检查
+pnpm run test              # Vitest 单元测试
+pnpm run build             # 生产构建验证
 ```
 
 ### 5.2 关键路径手工验证
@@ -251,7 +253,7 @@ pnpm run type-check        # TypeScript 类型检查
 | 重构 PR 必须可独立回滚 | 不依赖其他未合并 PR |
 | 小步提交 | 每个 commit 独立可回滚 |
 | 保留旧代码一个版本 | 大重构时先保留旧实现，灰度切换后再删 |
-| 数据库迁移可回滚 | 每个迁移必须有 `downgrade()` |
+| 数据库迁移仅向前 | 遵循 Upgrade-Only 策略，`downgrade()` 显式抛 `RuntimeError`，变更通过新迁移向前修正 |
 
 ---
 
