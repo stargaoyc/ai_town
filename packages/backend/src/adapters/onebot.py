@@ -539,7 +539,6 @@ class OneBotAdapter(OneBotDispatchMixin, OneBotOutboundMixin, OneBotGroupMixin):
         # 调用 MessageService 处理用户消息
         try:
             async with db.session() as session:
-                assert llm_client is not None and prompts_obj is not None
                 svc = MessageService(
                     session=session,
                     llm=llm_client,

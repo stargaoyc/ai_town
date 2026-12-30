@@ -152,41 +152,46 @@ def resolve_duration(action: Action, decision: Decision, state: WorldState) -> i
 
 每个角色独立执行"感知→决策→执行→沉淀"闭环。角色之间通过 Redis 锁互斥，确保同一角色不被并发推进。
 
-### 3.2 五阶段闭环
+### 3.2 执行阶段（双系统认知）
 
 ```text
-① 感知环境
-   ├─ 读取角色状态（位置/精力/情绪/当前行为）
-   ├─ 读取世界状态（时间/天气/场景）
-   ├─ 读取周围角色（同位置的其他角色）
-   └─ 记忆检索（从 pgvector 检索 Top-K 相关记忆）
+① 轻量感知与门控（System 1 快路径，零 Embedding / 零 LLM）
+   ├─ 读取角色热态（Redis char:{id}:state，缺失回源 PG）与世界摘要（world:state）
+   ├─ 动作耗时门控：进行中动作未结束且无高优先级中断 → SKIP_BUSY 直接返回
+   ├─ 硬生理与作息稳态：极端疲惫/饥饿/低电量/睡眠窗口 → SYSTEM1 确定性决策
+   └─ 其余情境进入 System 2
         ↓
-② 候选 Action 过滤
-   └─ 遍历所有 Action，检查 precondition，生成候选列表
+② 深度感知与候选过滤（System 2）
+   ├─ 事务外异构 I/O 并发：llm.embed() + Redis 进行中事件/公告 + 全镇场景运行态
+   ├─ 单短 PG 会话批量读取：关系、同场邻里、Hybrid RRF 记忆、近期动作、反思、日报、传闻与双时态事实
+   └─ ActionRegistry 遍历 configs/actions.yaml 结构化前置谓词，生成候选动作集
         ↓
-③ LLM 决策
-   ├─ 输入: 角色状态 + 世界状态 + 候选列表 + 检索到的记忆
-   ├─ 模型: strong 类型（复杂决策）
-   └─ 输出: 结构化决策 { action, reason, params, duration }
+③ LLM 决策与 ReAct
+   ├─ 输入：分层 Prompt（静态人设前缀激活 Prefix Caching）+ 候选动作 + 感知上下文
+   ├─ 模型：chat 档位（MODEL_CHAT）
+   └─ 输出：结构化决策 { action, reason, params, duration, planChanges, proactiveShareIntent }
+            若 action == "use_tool" 则进入有界 ReAct 工具循环并记录预期偏差
         ↓
-④ Action 执行（单一 PG 事务）
-   ├─ 更新 Redis 状态（位置/精力/行为）
-   ├─ 写入 action_records
-   └─ 生成 memory_episodes 存入 pgvector
+④ 事务落库与热缓存刷新
+   ├─ 单一 PG 事务：CAS 更新 character_states（含二维情绪演化）、写 action_records、
+   │                写 character_state_history、应用 planChanges、写 outbox_events
+   └─ 事务外 fencing CAS：持 char:tick:lock:{id} 经 fenced_state_write 刷新 Redis 热缓存
         ↓
-⑤ 记忆沉淀与反思触发
-   ├─ 检查是否触发反思（如记忆数量达到阈值）
-   └─ 检查是否需要调整计划
+⑤ 记忆沉淀与群体动力学
+   ├─ 经显著性门禁与写前防注入准入后写入 memory_episodes（materialized=false，异步向量化）
+   ├─ 检查反思阈值、一手传闻扩散、群活动叙事
+   └─ 检查 proactiveShareIntent 与有效收件人前置门控，触发主动分享
 ```
 
 ### 3.3 调度策略
 
 | 策略 | 说明 |
 |------|------|
-| 角色级互斥锁 | Redis `SET char:{id}:lock NX EX 30`，确保单角色串行 |
-| 并发上限 | 信号量限制同时进行的 Character Tick 数（默认 10） |
-| 错过补偿 | 若某角色 Tick 耗时长，下一轮跳过该角色，避免雪崩 |
-| 优先级 | 用户对话中的角色优先推进；空闲角色按轮询 |
+| 分片 Actor 邮箱 | `ActorSupervisor` 按 `blake2b` 一致性哈希分片，单角色串行 FIFO 消费，消除同角色重入 |
+| 角色级互斥锁 | Redis `SET char:tick:lock:{id} <token> NX EX 30` + 看门狗续租（`ttl/3`），失锁立即中止写入 |
+| 并发上限 | `CharacterTickEngine.SEMAPHORE` 限制单实例并发 Tick 数（`CHARACTER_MAX_CONCURRENT`，默认 10，支持热更新） |
+| 事件驱动唤醒 | `char:wakeup:schedule`（Redis ZSet）仅派发到期或收到外部中断（对话/礼赠/公告）的角色 |
+| 空闲 Eco 降频 | `idle_monitor.py` 检测到长时间无活跃 WS 与人类交互时自动放大调度间隔 |
 
 ### 3.4 伪代码
 
@@ -254,15 +259,15 @@ class EventType(Enum):
     CHARACTER_SHARE = "character.share"          # 主动推送用户
 ```
 
-### 4.3 事件总线（Redis Streams）
+### 4.3 跨进程事件总线（Outbox + Redis Streams / PubSub）
 
 ```text
-Stream: events:world        # 世界事件
-Stream: events:character    # 角色事件
-消费组: character-tick-{character_id}  # 每角色独立消费组
+PostgreSQL outbox_events ──(OutboxRelay, SKIP LOCKED)──▶
+  ├─ Redis Stream : aitown:domain_events（持久消费）
+  └─ Redis Pub/Sub: aitown:events:<event_type>（跨副本实时扇出）
 ```
 
-角色 Tick 在感知阶段拉取自身消费组的事件，注入 LLM 上下文。
+API 与 Gateway 副本通过 `DomainEventSubscriber` 订阅领域事件，完成 WebSocket 推送、QQ 主动分享与跨副本配置热重载；角色间同场互动通过 `SceneLoader` 场景集合与 `SocialConversationService` 状态机协同。
 
 ---
 

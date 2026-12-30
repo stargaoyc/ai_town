@@ -91,7 +91,8 @@ class ReflectionRepository(BaseRepository[Reflection]):
         connection = await self.session.connection()
         raw_conn = await connection.get_raw_connection()
         dbapi_conn = raw_conn.driver_connection
-        assert dbapi_conn is not None
+        if dbapi_conn is None:
+            raise RuntimeError("AsyncPG driver connection unavailable")
         row = await dbapi_conn.fetchrow(
             """
             SELECT id, (embedding <=> $2::halfvec) AS dist FROM reflections
@@ -120,7 +121,8 @@ class ReflectionRepository(BaseRepository[Reflection]):
         connection = await self.session.connection()
         raw_conn = await connection.get_raw_connection()
         dbapi_conn = raw_conn.driver_connection
-        assert dbapi_conn is not None
+        if dbapi_conn is None:
+            raise RuntimeError("AsyncPG driver connection unavailable")
         # 事务内生效；int 插值防注入
         await dbapi_conn.execute(f"SET LOCAL hnsw.ef_search = {int(settings.hnsw_ef_search)}")
 

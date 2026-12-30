@@ -128,7 +128,6 @@ class OneBotGroupMixin:
                 if not character_name:
                     return False, "character_name_empty"
 
-                assert llm_client is not None and prompts_obj is not None
                 svc = MessageService(
                     session=session,
                     llm=llm_client,

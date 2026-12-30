@@ -191,9 +191,7 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin, ActionExecut
         )
 
         try:
-            self._ensure_semaphore()
-            semaphore = CharacterTickEngine.SEMAPHORE
-            assert semaphore is not None
+            semaphore = self._ensure_semaphore()
             async with semaphore:
                 await self._execute_tick(
                     character_id,
@@ -215,7 +213,7 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin, ActionExecut
                 logger.warning("character_tick_lock_release_failed", character_id=str(character_id))
 
     @classmethod
-    def _ensure_semaphore(cls) -> None:
+    def _ensure_semaphore(cls) -> asyncio.Semaphore:
         """确保信号量容量与 character_max_concurrent 配置一致（热更新生效点）
 
         重建瞬间旧信号量仍被持有中的协程引用，短暂双信号量无害：
@@ -228,6 +226,7 @@ class CharacterTickEngine(PerceptionMixin, SocialMixin, ReactMixin, ActionExecut
                 "character_tick_semaphore_rebuilt",
                 max_concurrent=settings.character_max_concurrent,
             )
+        return cls.SEMAPHORE
 
     async def _execute_tick(
         self,

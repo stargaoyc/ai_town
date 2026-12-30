@@ -65,18 +65,16 @@ class Action:
 ### 3.1 闭环阶段
 
 ```text
-① LLM 决策
+① LLM 决策（System 2）
    ├─ 输入: 角色状态 + 世界状态 + 候选 Action 列表 + 检索到的记忆 + 计划
-   ├─ 模型: strong 类型
+   ├─ 模型: chat 档位（MODEL_CHAT）
    └─ 输出: 结构化决策（见 §3.2）
         ↓
-② Action 执行（单一 PG 事务）
+② Action 执行（先 PG 单事务提交，再 fencing 刷新热缓存）
    ├─ 调用 action.executor(state, params) 计算新状态
-   ├─ 更新 Redis 实时状态
-   ├─ 写入 action_records（行为记录）
-   ├─ 生成 memory_episodes（记忆向量，存入 pgvector）
-   ├─ 更新 relations（若涉及社交）
-   └─ 应用 planChanges（若决策建议计划变更）
+   ├─ 单一 PG 事务：CAS 更新 character_states、写入 action_records、应用 planChanges、写入 outbox_events
+   ├─ 事务外经 fenced_state_write 刷新 Redis 热缓存（失锁拒写则入队 reconcile 自愈）
+   └─ 写入 memory_episodes（materialized=false，由 EmbeddingWorker 异步向量化）与关系更新
         ↓
 ③ 后置触发
    ├─ 检查是否触发反思（memory_episodes 累计阈值）

@@ -2833,12 +2833,17 @@ class TestMessagingNotificationsAndEventBusRegressions:
         from src.db.session import db as app_db
         from src.messaging.proactive_sharing import ProactiveSharingService
 
-        # 1. AST 架构门禁：src/ 内严禁出现静默吞错的 `except Exception: pass` 或裸 `except: pass`
+        # 1. AST 架构门禁：src/ 内严禁出现静默吞错的 `except Exception: pass`、裸 `except: pass` 或生产 `assert`
         src_root = Path(__file__).resolve().parents[2] / "src"
         violations: list[str] = []
+        assert_violations: list[str] = []
         for py_file in sorted(src_root.rglob("*.py")):
             tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            rel = py_file.relative_to(src_root.parent).as_posix()
             for node in ast.walk(tree):
+                if isinstance(node, ast.Assert):
+                    assert_violations.append(f"{rel}:{node.lineno}")
+                    continue
                 if not isinstance(node, ast.ExceptHandler):
                     continue
                 if len(node.body) != 1 or not isinstance(node.body[0], ast.Pass):
@@ -2854,9 +2859,9 @@ class TestMessagingNotificationsAndEventBusRegressions:
                             is_broad = True
                             break
                 if is_broad:
-                    rel = py_file.relative_to(src_root.parent).as_posix()
                     violations.append(f"{rel}:{node.lineno}")
         assert violations == [], f"Found forbidden bare except Exception: pass: {violations}"
+        assert assert_violations == [], f"Found forbidden production assert statements: {assert_violations}"
 
         # 2. ProactiveSharingService 对日常行为（relax/use_phone/eat_at_home）路由至 share_routine 模板
         rendered_templates: list[str] = []

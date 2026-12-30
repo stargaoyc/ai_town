@@ -1159,9 +1159,9 @@ safe_user_message = _prompt_guard.wrap_user_message(user_message)
 
 ```python
 # src/core/character/tick.py
-async def _execute_tick(self, character_id: UUID) -> None:
-    # ... 五阶段闭环 ...
-    # 6. 主动分享（若 LLM 决策产生分享意图）
+async def _execute_tick(self, character_id: UUID, ...) -> None:
+    # ... 感知 → 候选过滤 → 决策 → 事务执行 → 记忆沉淀 ...
+    # 主动分享（若 LLM 决策产生分享意图）
     if decision.proactive_share_intent:
         try:
             await self._maybe_proactive_share(character_id, decision, context)
