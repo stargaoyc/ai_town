@@ -4048,7 +4048,8 @@ class TestTownEndpointsRegressions:
         dropped, deleted_default = await drop_old_partitions(cast(Any, _PartRaceSession()))
         assert dropped == 1
         assert deleted_default == 1
-        assert nested_entered == 2
+        # 2 个月度分区 + 1 次 action_records_default 默认分区清理均经 SAVEPOINT 隔离
+        assert nested_entered == 3
         assert any("DROP TABLE IF EXISTS action_records_2020_02" in s for s in executed_sql)
 
         # 4. BudgetManager 兼容 bytes 键值与 Lua bytes 返回，防 check_budget/reserve 盲区
