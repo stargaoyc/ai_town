@@ -2992,3 +2992,99 @@ class TestMessagingNotificationsAndEventBusRegressions:
         handled_total = await loops_mod.expire_short_term_plans(datetime.now(UTC))
         assert handled_total == 2 and opened_sessions == 1
         assert len(unlinked_batches) == 1 and len(unlinked_batches[0]) == 2
+
+    async def test_character_messages_batch_query_and_partition_default_savepoint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from datetime import timedelta
+
+        import src.api.characters as chars_api
+        from src.db.session import db as app_db
+        from src.scheduler.partition_scheduler import drop_old_partitions
+
+        # 1. get_character_messages 在多会话时走单次 list_by_conversations 消除 N+1
+        conv1, conv2 = UUID(int=401), UUID(int=402)
+        batch_calls: list[tuple[list[UUID], int, bool]] = []
+        single_calls = 0
+
+        class _BatchConvRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def list_by_character(self, _cid: UUID, limit: int = 100) -> list[Any]:
+                del limit
+                return [SimpleNamespace(id=conv1, user_id="u1"), SimpleNamespace(id=conv2, user_id="u2")]
+
+        class _BatchMsgRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def list_by_conversations(
+                self, conversation_ids: list[UUID], limit: int = 50, *, order_desc: bool = True
+            ) -> list[Any]:
+                batch_calls.append((conversation_ids, limit, order_desc))
+                now_dt = datetime.now(UTC)
+                # 倒序返回（新到旧），路由反转后应为旧到新
+                return [
+                    SimpleNamespace(
+                        id=UUID(int=502),
+                        conversation_id=conv2,
+                        sender="character",
+                        content="最新回复",
+                        created_at=now_dt,
+                        extra_data=None,
+                    ),
+                    SimpleNamespace(
+                        id=UUID(int=501),
+                        conversation_id=conv1,
+                        sender="user",
+                        content="较早消息",
+                        created_at=now_dt - timedelta(seconds=30),
+                        extra_data=None,
+                    ),
+                ]
+
+            async def list_by_conversation(self, *_a: Any, **_kw: Any) -> list[Any]:
+                nonlocal single_calls
+                single_calls += 1
+                return []
+
+        @asynccontextmanager
+        async def _noop_sess() -> Any:
+            yield SimpleNamespace()
+
+        monkeypatch.setattr(app_db, "session", _noop_sess)
+        monkeypatch.setattr(chars_api, "ConversationRepository", _BatchConvRepo)
+        monkeypatch.setattr(chars_api, "MessageRepository", _BatchMsgRepo)
+
+        res = await chars_api.get_character_messages(
+            CHAR_ID,
+            user={"user_id": "admin", "role": "admin"},
+            limit=20,
+        )
+        assert single_calls == 0
+        assert batch_calls == [([conv1, conv2], 20, True)]
+        assert [m["content"] for m in res["data"]] == ["较早消息", "最新回复"]
+
+        # 2. drop_old_partitions 默认分区清理使用 savepoint 隔离，首表缺失不阻断第二表清理
+        nested_count = 0
+
+        class _DefaultCleanupSession:
+            @asynccontextmanager
+            async def begin_nested(self) -> Any:
+                nonlocal nested_count
+                nested_count += 1
+                yield self
+
+            async def execute(self, stmt: Any, _params: Any = None) -> Any:
+                sql = str(stmt)
+                if "pg_inherits" in sql:
+                    return []
+                if "action_records_default" in sql:
+                    raise RuntimeError("relation action_records_default does not exist")
+                if "character_state_history_default" in sql:
+                    return SimpleNamespace(rowcount=4)
+                return SimpleNamespace(rowcount=0)
+
+        dropped, deleted_default = await drop_old_partitions(cast(Any, _DefaultCleanupSession()))
+        assert dropped == 0 and deleted_default == 4 and nested_count == 2

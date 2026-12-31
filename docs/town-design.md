@@ -102,20 +102,20 @@ scenes:
 
 ### 3.3 场景动态状态
 
-实时态存 Redis `world:state.locations`，由 World Tick 更新：
+实时态由 `SceneEvolution` 与 `SceneLoader` 分键缓存在 Redis 中：
 
 ```text
-locations:
-  cafe:    { open: 1, crowdedness: 23, visitors: [uuid, uuid] }
-  school:  { open: 1, crowdedness: 68, visitors: [...] }
-  park:    { open: 1, crowdedness: 5,  visitors: [] }
+Hash world:state:scenes  → { scene_id: JSON{"open": true, "crowded": 23, "visitors": 5, "capacity": 20} }
+Hash world:scene:visitors → { scene_id: "5" }
+Set  scene:{id}:characters → { "<character_uuid>", ... }
+Hash scene:{id}:state      → { "current_count": "5" }
 ```
 
 | 字段 | 说明 | 更新规则 |
 |------|------|----------|
-| `open` | 是否开放 | 由 `open_hours` + `workday_only` 计算 |
-| `crowdedness` | 拥挤度 0–100 | 由 `len(visitors) / capacity * 100` 计算，叠加随机波动 |
-| `visitors` | 当前在场角色 id 列表 | Action 执行时实时维护 |
+| `open` | 是否开放 | 由 `is_open_hours(open_hours, hour)` 与 `workday_only` 计算 |
+| `crowded` | 拥挤度 0–100 | 确定性 `min(100, round(visitors / capacity * 100))` |
+| `visitors` / `scene:{id}:characters` | 在场人数与成员集合 | Action 移动执行提交后同步，由 `reconcile.py` 单向以 PG `character_states.location` 原子校准 |
 
 ---
 
@@ -158,33 +158,13 @@ Action(
 
 ### 5.1 移动 Action
 
-移动是一类特殊 Action，由 `current_location → target` 动态生成：
+移动采用单一参数化 Action `move`（定义于 `configs/actions.yaml`，执行器位于 `src/actions/move.py`），在 `params` 中传入 `target` 场景 ID，由 `MovementSystem.calculate_move()` 查表校验连通性、营业时间与容量上限（`residential` 标签豁免满员禁入）。
 
-```python
-def register_move_actions(registry, world_map):
-    for src, dsts in world_map.adjacency.items():
-        for dst, minutes in dsts.items():
-            registry.register(Action(
-                id=f"move_{src}_to_{dst}",
-                name=f"从{world_map.name(src)}前往{world_map.name(dst)}",
-                category=ActionCategory.MOVE,
-                precondition=lambda s, src=src: s.location == src,
-                executor=lambda s, p, dst=dst: s.replace(location=dst),
-                duration_minutes=minutes,
-                energy_cost=-2,              # 移动消耗体力
-            ))
-```
+### 5.2 移动决策与场景引力
 
-### 5.2 移动决策
-
-LLM 在候选 Action 中看到所有可达场景的移动选项，描述格式：
-
-```text
-3. move_home_to_school: 从家前往学校。[体力-2][耗时5分钟]
-4. move_home_to_cafe: 从家前往咖啡店。[体力-2][耗时8分钟]
-```
-
-> 移动耗时支持**动态调整**：恶劣天气下室外移动耗时 ×1.5，详见 [世界引擎 - 动态耗时](world-engine.md#动态耗时系统)。
+- System 2 感知阶段由 `scene_gravity.py`（纯确定性，零 LLM 成本）结合需求、同场熟人、活跃计划、双时态事实、进行中微事件、天气距离阻抗与去扎堆衰减，生成 Top-3 推荐场景注入决策 Prompt。
+- LLM 选择 `move` 并在 `params` 中填写目标场景 ID：`{"action": "move", "params": {"target": "cafe"}, "reason": "..."}`。
+- 恶劣天气下室外移动耗时受 `WEATHER_IMPACT.move_multiplier` 放大（雨/暴风 ×1.5，雪 ×2.0），详见 [世界引擎设计](world-engine.md)。
 
 ---
 
@@ -192,15 +172,16 @@ LLM 在候选 Action 中看到所有可达场景的移动选项，描述格式�
 
 ### 6.1 全局资源
 
-存于 Redis `world:state.resources`，由 World Tick 周期性更新：
+存于 Redis Hash `world:state:resources`（field 为商品键，value 为 `JSON{inventory, price, base_price}`），由 `ResourceEvolution` 每 Tick 更新，并与 `tools/shop.py` 零售定价及 Lua 原子扣减库存联动：
 
-| 资源 | 说明 | 影响场景 |
+| 资源键 | 说明 | 联动品类 |
 |------|------|----------|
-| `food` | 城镇食物供给 0–100 | 便利店/咖啡店食物可购买量 |
-| `energy` | 城镇能源 0–100 | 室内场景开放（< 20 时部分场景关闭） |
-| `goods` | 商品种类 0–100 | 商业街购物多样性 |
+| `food` | 食物供给与价格倍率 | `food`（便当、面包、蛋糕等） |
+| `coffee` | 饮品供给与价格倍率 | `drink`（咖啡、茶饮等） |
+| `book` | 书籍供给与价格倍率 | `book` |
+| `energy` | 医疗/能量补给与价格倍率 | `medicine` |
 
-商品清单与基础库存/价格/消耗量由 `configs/resources.yaml` 定义（ResourceEvolution 启动加载，缺失即启动失败），详见 [配置参考](config-reference.md#六场景与资源配置)。
+商品清单与基础库存/价格/消耗量由 `configs/resources.yaml` 定义（`ResourceEvolution` 启动期加载校验，缺失即启动失败），详见 [配置参考](config-reference.md)。
 
 ### 6.2 资源循环
 
@@ -265,13 +246,15 @@ World Tick 的 `check_events()` 按虚拟日期检查：
 
 ## 八、天气与场景联动
 
-| 天气 | 室外场景影响 | 行为影响 |
+天气类型由 `WeatherEvolution` 按季节权重抽样（`sunny` / `cloudy` / `rainy` / `snowy` / `stormy`），影响户外移动耗时倍率与户外行动耗时：
+
+| 天气 | 移动耗时倍率 | 户外影响 |
 |------|--------------|----------|
-| sunny | `crowdedness +10` | 户外放松/运动 Action 加分 |
-| cloudy | 无 | 正常 |
-| rainy | `crowdedness -30` | 室内场景拥挤度上升；移动耗时 ×1.5 |
-| snowy | `crowdedness -40` | 移动耗时 ×1.5；触发打雪仗 Action |
-| windy | `crowdedness -10` | 海岸/森林 Action 减分 |
+| `sunny` | `1.0x` | 适合户外活动与出行 |
+| `cloudy` | `1.0x` | 正常 |
+| `rainy` | `1.5x` | 户外场景引力衰减，室内场景更受偏好 |
+| `snowy` | `2.0x` | 户外移动显著变慢，偏好室内休息 |
+| `stormy` | `1.5x` | 户外活动耗时增加、引力大幅衰减 |
 
 > 室内场景 `weather_affected: false`，不受上述影响。
 

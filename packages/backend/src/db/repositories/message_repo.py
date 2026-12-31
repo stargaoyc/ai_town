@@ -121,6 +121,26 @@ class MessageRepository(BaseRepository[Message]):
         result = await self.session.execute(stmt)
         return list(result.scalars())
 
+    async def list_by_conversations(
+        self,
+        conversation_ids: list[UUID],
+        limit: int = 50,
+        *,
+        order_desc: bool = True,
+    ) -> list[Message]:
+        """按多个会话 ID 单次批量拉取最新/最早 N 条消息，消除跨会话 N+1 查询与全量内存排序。"""
+        unique_ids = list(dict.fromkeys(conversation_ids))
+        if not unique_ids:
+            return []
+        stmt = select(Message).where(Message.conversation_id.in_(unique_ids))
+        if order_desc:
+            stmt = stmt.order_by(Message.created_at.desc(), Message.id.desc())
+        else:
+            stmt = stmt.order_by(Message.created_at.asc(), Message.id.asc())
+        stmt = stmt.limit(limit)
+        result = await self.session.execute(stmt)
+        return list(result.scalars())
+
     async def list_recent(
         self,
         conversation_id: UUID,

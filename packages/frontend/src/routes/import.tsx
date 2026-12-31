@@ -93,15 +93,32 @@ function ImportPage() {
     setResult(null);
     importBatch.mutate(yamlText, {
       onSuccess: (data) => {
-        const res = data as { message?: string; total?: number } | undefined;
-        const msg =
+        const res = data as
+          | {
+              message?: string;
+              total?: number;
+              failed?: number;
+              errors?: Array<{ index?: number; error?: string }>;
+            }
+          | undefined;
+        const failed = res?.failed ?? 0;
+        const succeeded = res?.total ?? 0;
+        const baseMsg =
           res?.message ||
           (res?.total != null ? `批量导入完成，共 ${res.total} 位角色` : "批量导入成功");
+        const errorDetails = (res?.errors ?? [])
+          .slice(0, 5)
+          .map((item) => `第 ${(item.index ?? 0) + 1} 条：${item.error || "校验失败"}`)
+          .join("；");
+        const fullMsg = errorDetails ? `${baseMsg}（${errorDetails}）` : baseMsg;
         setResult({
-          type: "success",
-          message: msg,
+          type: failed > 0 && succeeded === 0 ? "error" : "success",
+          message: fullMsg,
         });
-        setYamlText("");
+        // 仅在全部成功时清空输入框，部分或全部失败时保留原 YAML 便于修改后重试
+        if (failed === 0) {
+          setYamlText("");
+        }
       },
       onError: (err) => {
         setResult({ type: "error", message: err.message });

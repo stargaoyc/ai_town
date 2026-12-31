@@ -32,7 +32,7 @@ CREATE EXTENSION IF NOT EXISTS "vector";     -- pgvector 向量检索
 - UUID v7 前 48 位为毫秒时间戳 → 时间单调递增 → 顺序追加 → 索引友好；
 - 后 80 位随机 → 防枚举、分布式可独立生成。
 
-详见 [架构设计 - 主键选型](architecture.md#51-主键选型uuid-v7时间有序-uuid)。
+详见 [总体架构设计](architecture.md) 与 [ADR-0004](adr/0004-postgresql-as-source-of-truth.md)。
 
 ---
 
@@ -124,7 +124,9 @@ CREATE TABLE character_states (
     location          TEXT,                               -- 当前场景 ID
     stamina           INT  NOT NULL DEFAULT 80,           -- 体力 0-100
     satiety           INT  NOT NULL DEFAULT 60,           -- 饱腹度 0-100
-    mood              TEXT,                               -- 情绪（happy/calm/sad/anxious 等）
+    mood              TEXT,                               -- 离散情绪标签（由二维情绪向量映射）
+    mood_valence      DOUBLE PRECISION NOT NULL DEFAULT 0.0,   -- 连续效价 [-1.0, 1.0]
+    mood_arousal      DOUBLE PRECISION NOT NULL DEFAULT 0.35,  -- 连续唤醒度 [0.0, 1.0]
     money             INT  NOT NULL DEFAULT 500,          -- 金钱
     inventory         JSONB,                              -- 物品栏（ORM 层 default={}）
     current_action    JSONB,                              -- 当前动作 {action_id, params, end_time}
@@ -197,7 +199,7 @@ CREATE TABLE memory_episodes (
     last_error         TEXT,                                -- v3 新增：最近失败错误信息（截断 1000 字）
     next_retry_at      TIMESTAMPTZ,                         -- v4 新增：下次重试时间，按指数退避（fail_count 越大间隔越长），NULL 表示未调度
     source_type        TEXT NOT NULL DEFAULT 'action'
-                       CHECK (source_type IN ('action','conversation','reflection','event')),
+                       CHECK (source_type IN ('action','conversation','reflection','event','gossip','archive')),
     PRIMARY KEY (id, character_id)                          -- 分区表主键必须含分区键
 ) PARTITION BY HASH (character_id);
 -- ：内容全文检索表达式索引（0019 迁移），关键词查询不再完全依赖向量
@@ -212,7 +214,7 @@ CREATE TABLE memory_episodes_p01 PARTITION OF memory_episodes FOR VALUES WITH (M
 --    无需手动为每个子分区建索引，避免运维噩梦
 --    ef_construction=128 提升图构建精度（原 64 偏低）
 CREATE INDEX idx_mem_embedding_hnsw ON memory_episodes
-    USING hnsw (embedding vector_cosine_ops)
+    USING hnsw (embedding halfvec_cosine_ops)
     WITH (m = 16, ef_construction = 128);
 
 -- 辅助索引（同样在父表创建，自动传播）
@@ -484,7 +486,7 @@ CREATE INDEX idx_person_mem_character_heat ON person_memories (character_id, hea
 | 检索场景 | 索引 | 说明 |
 |----------|------|------|
 | 角色按 traits 筛选 | `gin (traits jsonb_path_ops)` | JSONB 路径查询 |
-| 角色记忆向量召回 | `hnsw (embedding vector_cosine_ops)` | HNSW，生产首选 |
+| 角色记忆向量召回 | `hnsw (embedding halfvec_cosine_ops)` | HNSW（`halfvec`），生产首选 |
 | 角色内记忆按时间 | `(character_id, timestamp DESC)` | 范围扫描 |
 | 未反思记忆查找 | `(character_id) WHERE is_reflected=FALSE` | 部分索引，反思专用 |
 | 角色行为历史 | `(character_id, timestamp DESC)` | 分区裁剪 + 索引 |
@@ -628,20 +630,19 @@ PG 在 HNSW + 分区表下，单表千万级行检索 p95 < 50ms（HNSW 检索 +
 
 ```python
 # db/models/memory_episode.py
-from pgvector.sqlalchemy import Vector
-from sqlalchemy import ForeignKey, String, Integer, Boolean, Index, DateTime, Uuid
+from pgvector.sqlalchemy import HALFVEC
+from sqlalchemy import ForeignKey, String, Integer, Boolean, Index, DateTime, Uuid, text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 from datetime import datetime
 from uuid import UUID
-from uuid6 import uuid7                                  # 应用层兜底
 from .base import Base
 
 class MemoryEpisode(Base):
     __tablename__ = "memory_episodes"
 
     id: Mapped[UUID] = mapped_column(
-        primary_key=True, default=uuid7                  # 应用层生成 UUID v7
+        primary_key=True, server_default=text("uuidv7()")  # PG 18 内建 uuidv7()
     )
     # character_id 外键引用 characters(id) ON DELETE CASCADE
     # PostgreSQL 11+ 支持分区表引用非分区表，角色删除时记忆自动级联清理
@@ -688,7 +689,7 @@ def upgrade():
     # 3. HNSW 向量索引（父表创建，自动传播到所有子分区）
     op.execute(
         "CREATE INDEX idx_mem_embedding_hnsw ON memory_episodes "
-        "USING hnsw (embedding vector_cosine_ops) "
+        "USING hnsw (embedding halfvec_cosine_ops) "
         "WITH (m = 16, ef_construction = 128);"
     )
 

@@ -13,18 +13,18 @@
 | 构建       | Vite (Rolldown) | 8.1   | Rust 内核极速构建                                           |
 | 编译器     | React Compiler  | 1.0   | 自动记忆化，免手写 useMemo/useCallback                      |
 | 路由       | TanStack Router | 1.170 | 类型安全路由，文件路由                                      |
-| 服务端状态 | TanStack Query  | 5.101 | 缓存/重试/乐观更新                                          |
-| 校验       | Zod             | 4.4   | 表单与 API 运行时校验                                       |
-| 客户端状态 | Zustand         | 5.0   | 轻量全局状态                                                |
+| 服务端状态 | TanStack Query  | 5.101 | 缓存、重试、增量失效与乐观更新                              |
+| 客户端状态 | Zustand         | 5.0   | 轻量全局状态（登录态、Toast、陪伴/导演双视角）              |
 | 组件库     | 自建 UI 库      | —     | Glassmorphism 基础组件（`src/components/ui/`）              |
 | 样式       | Tailwind CSS    | v4    | 原子化 CSS，零运行时                                        |
-| Lint       | oxlint          | 最新  | Rust 内核极速 lint（替代 ESLint）                           |
-| 格式化     | oxfmt           | 最新  | Rust 内核极速格式化（替代 Prettier）                        |
-| 目标语法   | ES2024          | —     | 使用最新 ECMAScript 特性（如 `Set.prototype.intersection`） |
+| Lint       | oxlint          | 1.x   | Rust 内核静态检查                                           |
+| 格式化     | oxfmt           | 0.58  | Rust 内核代码格式化                                         |
+| 目标语法   | ES2024          | —     | 现代浏览器目标语法                                          |
 | 图表       | Recharts        | 3.x   | 数据可视化                                                  |
-| 动效       | Framer Motion   | 12.x  | 二次元风格过渡动效                                          |
-| 图标       | Lucide React    | 最新  | 现代图标库                                                  |
-| 包管理     | pnpm            | 11    | 硬链接节省磁盘                                              |
+| 动效       | Framer Motion   | 12.x  | 过渡与微动效                                                |
+| 图标       | Lucide React    | 1.x   | 图标库                                                      |
+| 测试       | Vitest + Testing Library | 4.x | 单元测试与 jsdom 组件测试                           |
+| 包管理     | pnpm            | 11    | 包管理与脚本编排                                            |
 
 ### ES2024 特性示例
 
@@ -233,10 +233,10 @@ export function CharacterCard({ character }: { character: Character }) {
           ))}
         </div>
 
-        {/* 状态条 - 精力/饥饿 */}
+        {/* 状态条 - 体力/饱腹 */}
         <div className="mt-4 space-y-2">
-          <StatBar label="精力" value={character.energy} color="bg-sky-soft-500" />
-          <StatBar label="饱腹" value={100 - character.hunger} color="bg-sakura-500" />
+          <StatBar label="体力" value={character.stamina} color="bg-sky-soft-500" />
+          <StatBar label="饱腹" value={character.satiety} color="bg-sakura-500" />
         </div>
       </div>
     </GlassCard>
@@ -269,45 +269,37 @@ export function CharacterCard({ character }: { character: Character }) {
 
 ---
 
-## 三、页面详细功能
+## 三、页面路由与双视角导航
 
-实际已实现 24 个页面，覆盖完整的管理与监控场景：
+应用采用 **陪伴视角（`companion`） / 导演运维视角（`director`）** 双模式（`stores/viewMode.ts`），普通 `viewer` 默认只看到居民陪伴主链路；`admin` / `operator` 可切换导演视角访问运维控制台与调试面。实际路由已收敛为 **19 个业务路由**（单角色记忆、计划、反思、日记、关系、状态趋势统一整合至 `/characters/$characterId` 的 6 标签档案组件）：
 
-| 页面路由                                      | 核心功能                                    | 关键组件                      |
-| --------------------------------------------- | ------------------------------------------- | ----------------------------- |
-| `/` 仪表盘                                    | 总览卡片、趋势图、最近事件流、世界时钟      | GlassCard、Recharts、滚动列表 |
-| `/characters` 角色列表                        | 角色卡牌墙、状态/位置/当前行为              | CharacterCard、状态条         |
-| `/characters/$characterId` 角色详情           | 状态、记忆、计划、关系、行为日志            | 标签页切换、Recharts          |
-| `/characters/import` 角色导入                 | YAML/JSON 角色卡导入                        | 表单、文件上传                |
-| `/characters/compare` 角色对比                | 多角色状态对比                              | 对比表格、Recharts            |
-| `/map` 小镇地图                               | 场景热力图、拥挤度可视化                    | 可视化地图                    |
-| `/memory` 记忆时间线                          | 记忆查询、重要程度筛选                      | 时间线、向量检索              |
-| `/memory/$characterId/reflections` 反思查看器 | 反思列表、来源记忆追溯                      | 卡片列表                      |
-| `/memory/vector-search` 向量检索测试          | 输入查询、查看相似记忆                      | 搜索表单、结果列表            |
-| `/plans` 规划系统                             | 角色计划列表、进度跟踪                      | 看板、进度条                  |
-| `/relations` 关系图谱                         | 角色关系网络可视化                          | 关系图、力导向图              |
-| `/events` 世界事件时间线                      | 事件流、可展开 EventCard                    | Framer Motion AnimatePresence |
-| `/actions` 角色行为日志                       | 行为历史、参数详情                          | 表格、JSON 查看器             |
-| `/messages` QQ 消息监控                       | 消息列表、会话详情                          | 聊天气泡、消息编辑器          |
-| `/messages/proactive` 主动分享历史            | 分享记录、文案查看                          | 卡片列表                      |
-| `/messages/export` 聊天记录导出               | 导出会话记录                                | 表单、下载                    |
-| `/conversations` 会话管理                     | 多渠道会话列表                              | 表格                          |
-| `/monitoring` 监控                            | Grafana 集成 + 原生日志/指标面板            | iframe、GlassCard             |
-| `/monitoring/llm-cost` LLM 成本仪表盘         | Token 消耗、成本趋势                        | Recharts                      |
-| `/snapshots` 世界快照管理                     | 快照列表、冷启动恢复                        | 表格、操作按钮                |
-| `/character-cards` 角色卡预览                 | 角色卡渲染预览                              | 卡片组件                      |
-| `/notifications` 通知中心                     | 系统通知列表                                | 列表                          |
-| `/settings` 系统设置                          | 模型配置、Prompt 编辑、**工具命名空间开关** | 表单、toggle 控件             |
-| `/settings/tools` 工具命名空间管理            | 工具命名空间列表、工具清单、启用状态        | 表格、toggle                  |
+| 路由 | 视角 / 权限 | 核心功能 |
+| --- | --- | --- |
+| `/login` | 公开 | 账号密码 / API Key 登录与零配置演示访客入口 |
+| `/` | 陪伴 / 导演 | 首页：新手引导、最近续聊、今日小镇速报、初见推荐与实时状态栏 |
+| `/map` | 陪伴 / 导演 | 2D SVG 小镇实时地图、昼夜天气换肤、6h/24h/72h 轨迹回放、广场公告与寄送礼物 |
+| `/characters` | 陪伴 / 导演 | 居民列表与搜索筛选 |
+| `/characters/$characterId` | 陪伴 / 导演 | 角色详情、6 标签成长档案（`CharacterArchiveTabs`，支持分页扩窗）与回忆纪念册导出 |
+| `/chat/$characterId` | 陪伴 / 导演 | WebSocket Token 级流式对话（REST 自动降级）、本轮无痕模式、语音输入/TTS 朗读、回忆线索微标签与「TA 的记忆」侧栏 |
+| `/notifications` | 陪伴 / 导演 | 通知中心、未读同步与主动分享防打扰/静音偏好（`SharePreferencesCard`） |
+| `/world` | 导演 | 世界实时状态、时间重置与强制 World Tick |
+| `/admin` | 导演（`admin`/`operator`） | 运维导航总台、系统状态概览与强制 Character Tick |
+| `/monitoring` | 导演（`admin`/`operator`） | Prometheus 详细指标、社会涌现健康度（香农熵/基尼/分化度）、熔断/缓存统计与实时日志 |
+| `/qq-monitor` | 导演（`admin`/`operator`） | OneBot QQ 通道入出站消息监控 |
+| `/settings` | 导演（`admin`/`operator`） | 运行时配置在线热更新（`RuntimeConfigCard`）、模块状态与本地工具命名空间开关 |
+| `/import` | 导演（`admin`） | 单条/批量 YAML 角色卡导入（失败明细展示与草稿保留） |
+| `/export` | 导演（`admin`/`operator`） | 指定角色历史聊天记录导出（Markdown / JSON） |
+| `/events` | 导演（`admin`/`operator`） | 世界事件差分时间线（支持 `event_type` 下推过滤） |
+| `/actions` | 导演（`admin`/`operator`） | 全镇角色行为审计日志 |
+| `/vector-search` | 导演（`admin`/`operator`） | pgvector 混合向量检索调试 |
+| `/person-memory` | 导演（`admin`/`operator`） | 跨角色用户记忆列表与排查 |
 
 ### 3.1 工具命名空间开关 UI
 
-设置页 `/settings` 中的工具命名空间卡片提供 toggle 开关（原 MCP Server 卡片，2026-07-15 转换为本地工具）：
+设置页 `/settings` 中的本地工具命名空间卡片提供独立启停开关：
 
-- **启用状态**：sakura 色主题（樱花粉 #FF8FAB），显示"已启用"绿色标签；
-- **禁用状态**：灰色 + `opacity-70`，显示"已禁用"灰色标签；
-- **交互**：点击 toggle 立即调用 `PUT /api/v1/tools/servers/{name}/enabled`，成功后 TanStack Query 自动刷新列表；
-- **数据流**：`useToggleMcpServer` mutation → `toggleMcpServer` API → 后端 Redis `hset tools:enabled`。
+- **启用状态**：sakura 主题标签；禁用状态灰显；
+- **交互**：点击开关调用 `PUT /api/v1/tools/servers/{name}/enabled`，后端持久化至 Redis `tools:enabled` 并经 Pub/Sub 广播失效所有副本缓存，前端由 TanStack Query 自动刷新列表。
 
 详见 [API 设计文档](api-spec.md) 与 `packages/backend/src/api/tools.py`。
 
@@ -315,125 +307,85 @@ export function CharacterCard({ character }: { character: Character }) {
 
 ## 四、目录结构
 
-> 实际结构（审查对账：与早期规划差异——路由为扁平 TSX 文件、组件层仅保留少量全局组件、无 storybook/e2e 目录；OpenAPI 客户端为 `lib/api.ts` + `lib/api-types.ts` + `types/api-generated.d.ts`，未落 `api/` 目录）。
-
 ```text
 packages/frontend/
 ├── index.html
 ├── package.json
-├── pnpm-workspace.yaml
-├── vite.config.ts              # 含 React Compiler 配置
-├── oxlint.config.json          # oxlint 配置
-├── tailwind.config.ts
+├── vite.config.ts                # TanStack Router + React Compiler 1.0 + Tailwind v4
 ├── tsconfig.json
-├── src/
-│   ├── main.tsx                # 入口（QueryClient + RouterProvider）
-│   ├── routeTree.gen.ts        # TanStack Router 生成路由树
-│   ├── routes/                 # TanStack Router 文件路由（扁平 TSX）
-│   │   ├── __root.tsx          # 根布局（登录守卫 + Dashboard Socket 挂载）
-│   │   ├── login.tsx / index.tsx（仪表盘）
-│   │   ├── characters.tsx / characters.$characterId.tsx / import.tsx / compare.tsx
-│   │   ├── map.tsx / world.tsx / events.tsx / actions.tsx / state-charts.tsx
-│   │   ├── memories.tsx / vector-search.tsx / reflections.tsx / diaries.tsx / person-memory.tsx
-│   │   ├── plans.tsx / relationships.tsx / snapshots.tsx / notifications.tsx
-│   │   ├── conversations.tsx / qq-monitor.tsx / shares.tsx / export.tsx
-│   │   ├── monitoring.tsx / metrics.tsx / cost.tsx / admin.tsx / settings.tsx
-│   │   └── character-card.tsx（角色卡预览）
-│   ├── components/
-│   │   ├── ui/                 # 基础组件（feedback / layout / primitives / index）
-│   │   ├── AnimeBackground.tsx # 动态渐变背景
-│   │   └── ErrorBoundary.tsx
-│   ├── stores/                 # Zustand（客户端状态）
-│   │   ├── auth.ts
-│   │   └── toast.ts
-│   ├── hooks/
-│   │   ├── useChatSocket.ts    # 角色对话 WebSocket
-│   │   └── useDashboardSocket.ts  # Dashboard 实时订阅
-│   ├── lib/
-│   │   ├── api.ts              # API 客户端（request + 方法）
-│   │   ├── api-types.ts        # API 契约类型（引用 api-generated）
-│   │   ├── queries.ts          # TanStack Query hooks
-│   │   └── format.ts
-│   ├── types/
-│   │   └── api-generated.d.ts  # openapi-typescript 生成
-│   └── index.css               # Tailwind v4 + 主题变量
-└── public/
+└── src/
+    ├── main.tsx                  # 应用入口（QueryClient + RouterProvider）
+    ├── routeTree.gen.ts          # TanStack Router 生成路由树
+    ├── index.css                 # Tailwind v4 主题变量与基础样式
+    ├── routes/                   # 文件路由（19 个业务页面 + __root.tsx）
+    │   ├── __root.tsx            # 根布局、登录守卫、ErrorBoundary 与 Dashboard Socket 挂载
+    │   ├── login.tsx / index.tsx / map.tsx / world.tsx
+    │   ├── characters.tsx / characters.index.tsx / characters.$characterId.tsx / chat.$characterId.tsx
+    │   ├── notifications.tsx / admin.tsx / monitoring.tsx / qq-monitor.tsx / settings.tsx
+    │   └── import.tsx / export.tsx / events.tsx / actions.tsx / vector-search.tsx / person-memory.tsx
+    ├── components/
+    │   ├── ui/                   # 基础组件（feedback / layout / primitives / index）
+    │   ├── character/            # CharacterArchiveTabs 6 标签档案组件
+    │   ├── chat/                 # ChatHeaderBar / ChatComposer / MemoryCuesChip / UserMemoryDrawer
+    │   ├── map/                  # TownMapCanvas / TownMapInspector / TownInterventionPanel / TownReplayBar
+    │   ├── monitoring/           # EmergencePanel / LogViewerCard / MonitoringCharts
+    │   ├── notifications/        # SharePreferencesCard
+    │   ├── settings/             # RuntimeConfigCard
+    │   └── AnimeBackground.tsx / CharacterAvatar.tsx / ErrorBoundary.tsx / TownDigestCard.tsx / ...
+    ├── hooks/
+    │   ├── useChatSocket.ts      # 角色流式对话 WebSocket（Sec-WebSocket-Protocol 鉴权 + 重连）
+    │   ├── useDashboardSocket.ts # 全局仪表盘实时订阅与前台可见页活跃心跳
+    │   ├── useSpeechPlayer.ts    # TTS 语音播放与 ObjectURL 生命周期回收
+    │   └── useVoiceInput.ts      # 浏览器 Web Speech API 语音听写
+    ├── stores/
+    │   ├── auth.ts               # 登录态、角色权限与退出清理
+    │   ├── viewMode.ts           # 陪伴/导演双视角切换
+    │   └── toast.ts              # 全局提示消息队列
+    ├── lib/
+    │   ├── api-client.ts         # 底层 fetch 封装、401 处理与 FastAPI 422 详情格式化
+    │   ├── api.ts / api-admin.ts # 业务域与运维域 API 客户端
+    │   ├── api-types.ts          # API 响应契约类型（引用 api-generated.d.ts）
+    │   ├── queries.ts / queries-admin.ts / queries-keys.ts
+    │   ├── companionStatus.ts    # 情绪/体力/饱腹度自然语言转译
+    │   └── format.ts             # cleanCQCodes 与相对时间格式化
+    └── types/
+        └── api-generated.d.ts    # openapi-typescript 自动生成的后端契约类型
 ```
 
 ---
 
-## 五、实时数据流设计
-
-```text
-┌─────────────┐      WebSocket      ┌─────────────────────────────┐
-│  后端服务   │ ──────────────────▶ │  前端状态管理               │
-│  (FastAPI)  │                     │  ┌─────────────────────────┐│
-└─────────────┘                     │  │  Zustand Store (实时)   ││
-                                    │  │  - 角色实时状态         ││
-                                    │  │  - 世界状态             ││
-                                    │  │  - 模块状态             ││
-                                    │  └─────────────────────────┘│
-                                    │              │              │
-                                    │              ▼              │
-                                    │  ┌─────────────────────────┐│
-                                    │  │  TanStack Query         ││
-                                    │  │  (服务端缓存/重试)      ││
-                                    │  └─────────────────────────┘│
-                                    └─────────────────────────────┘
-```
+## 五、实时数据流与状态分层
 
 ### 5.1 状态分层
 
-| 层         | 工具                       | 职责                                     |
-| ---------- | -------------------------- | ---------------------------------------- |
-| 服务端状态 | TanStack Query             | 角色列表、消息历史等可缓存数据；轮询仅作断连兜底 |
-| 实时推送   | `useDashboardSocket` + Query 失效 | `/ws/dashboard` 帧直接写入/失效 Query 缓存 |
-| UI 状态    | Zustand（auth-store 等）   | 登录态、当前选中角色、模态框开关         |
+| 层 | 工具 | 职责 |
+| --- | --- | --- |
+| 服务端状态 | TanStack Query | 角色列表、消息历史、地图快照等可缓存数据；低频轮询仅作 WS 断连兜底 |
+| 实时推送 | `useDashboardSocket` / `useChatSocket` | 接收 `/ws/dashboard` 与 `/ws/chat/{id}` 推送，直接写回或按前缀失效 Query 缓存 |
+| 客户端状态 | Zustand | 登录态与 RBAC 角色（`auth.ts`）、陪伴/导演视角（`viewMode.ts`）、未读角标与 Toast |
 
-### 5.2 Dashboard 实时订阅（已实现：`src/hooks/useDashboardSocket.ts`）
+### 5.2 Dashboard 实时订阅（`src/hooks/useDashboardSocket.ts`）
 
-登录后于根布局挂载，订阅 `/ws/dashboard?token=JWT`：
+登录后于根布局挂载，经 `Sec-WebSocket-Protocol: ["bearer", token]` 子协议鉴权连接 `/ws/dashboard`（令牌不出现在 URL 或访问日志中）：
 
-- 收到 `dashboard` 帧 → 世界字段直接写入 `["world"]` Query 缓存，`invalidateQueries(["health"])`
-- 通知未读数变化 → `invalidateQueries(["notifications"])`
-- 断线指数退避重连（上限 10 次）；未登录不建立连接
-
-### 5.3 TanStack Query Hooks（Zod 校验）
-
-```typescript
-// api/hooks/use-characters.ts
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { z } from "zod";
-import { api } from "../client";
-
-const CharacterSchema = z.object({
-  id: z.string().uuid(),
-  name: z.string(),
-  age: z.number(),
-  occupation: z.string(),
-  personality: z.array(z.string()),
-  status: z.enum(["active", "archived", "deleted"]),
-});
-
-export function useCharacters() {
-  return useQuery({
-    queryKey: ["characters"],
-    queryFn: async () => {
-      const raw = await api.characters.list();
-      return z.array(CharacterSchema).parse(raw); // 运行时校验
-    },
-  });
-}
-```
+- 收到 `dashboard` 帧 → 直接更新 `queryKeys.world` 与 `queryKeys.health` 缓存中的 `world_tick`，避免反向触发 HTTP 轮询；
+- 未读数变化 → 更新导航栏角标并失效 `queryKeys.notificationsAll`；
+- Tick 或场景人数变化 → 失效 `queryKeys.townMap`、`queryKeys.scenes` 与 `queryKeys.townDigestAll`；
+- 前台标签页可见时每 30 秒发送 `ping` 心跳，供后端跨进程刷新人类活跃戳（避免独立 Worker 误入 Eco 模式）；
+- 收到 `1008` 鉴权拒绝立即停止重连并清理登录态；断线指数退避重连（上限 10 次），监听浏览器 `online` 事件即时恢复。
 
 ---
 
-## 六、API 客户端生成
+## 六、API 契约类型生成
 
 ```bash
-# 从后端 OpenAPI 生成 TypeScript 类型
-pnpm exec openapi-typescript http://localhost:8000/openapi.json \
-  -o src/api/types.ts
+# 1. 后端导出最新 OpenAPI Schema
+cd packages/backend
+uv run python scripts/export_openapi.py
+
+# 2. 前端根据 openapi.json 生成 TypeScript 类型（输出至 src/types/api-generated.d.ts）
+cd ../frontend
+pnpm run gen:api
 ```
 
 ---
@@ -523,9 +475,7 @@ pnpm preview                # 预览生产构建
 | 类型     | 工具                          |
 | -------- | ----------------------------- |
 | 单元测试 | Vitest                        |
-| 组件测试 | Testing Library               |
-| E2E      | Playwright                    |
-| 视觉回归 | Storybook + Chromatic（可选） |
+| 组件测试 | Testing Library + jsdom       |
 
 ---
 

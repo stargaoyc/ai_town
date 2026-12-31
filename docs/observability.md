@@ -72,19 +72,25 @@
 属性集固定为 `code.function`、`args.*`（repr 截断 200 字符）、`result.type`，
 异常自动 `record_exception` 后原样上抛；span 名称即下表契约：
 
-| 埋点位置         | Span 名称          | 装饰目标                                          |
-| ---------------- | ------------------ | ------------------------------------------------- |
-| World Tick       | `world.tick`       | `WorldEngine._execute_tick`                       |
-| Character Tick   | `character.tick`   | `CharacterTickEngine.tick_character`              |
-| 角色感知         | `character.perceive` | `CharacterTickEngine._perceive`                 |
-| 角色决策         | `character.decide` | `CharacterTickEngine._decide`                     |
-| Action 执行      | `action.execute`   | `CharacterTickEngine._execute_action`             |
-| 记忆写入         | `memory.write`     | `CharacterTickEngine._memorize`                   |
-| 本地工具调用     | `tool.call`        | `CharacterTickEngine._execute_tool`               |
-| 消息处理         | `message.process`  | `MessageService.handle_user_message` 入口         |
-| 消息推送         | `message.push`     | `WebSocketManager.send_to_user`（Web 通道唯一埋点；QQ 通道经 OneBot 反向 WS 由外部实现发送，不加手动 span） |
-| LLM 调用         | `llm.generate`     | `LLMClient.chat_with_usage`                       |
-| Embedding 批处理 | `embedding.batch`  | `EmbeddingWorker._process_batch`                  |
+| 埋点位置         | Span 名称              | 装饰目标                                          |
+| ---------------- | ---------------------- | ------------------------------------------------- |
+| World Tick       | `world.tick`           | `WorldEngine.execute_tick`                        |
+| Character Tick   | `character.tick`       | `CharacterTickEngine.tick_character`              |
+| 角色轻量感知     | `character.perceive_light` | `PerceptionMixin._perceive_light`             |
+| 角色深度感知     | `character.perceive_enrich` | `PerceptionMixin._enrich_perception`         |
+| 角色完整感知     | `character.perceive`   | `PerceptionMixin._perceive`                       |
+| 角色决策         | `character.decide`     | `CharacterTickEngine._decide`                     |
+| Action 执行      | `action.execute`       | `ActionExecutionMixin._execute_action`            |
+| 记忆写入         | `memory.write`         | `CharacterTickEngine._create_memory`              |
+| 本地工具调用     | `tool.call`            | `ReactMixin._execute_tool`                        |
+| 消息处理         | `message.process`      | `MessageService.handle_user_message`              |
+| 消息推送         | `message.push`         | `WebSocketManager.send_to_user`（Web 通道唯一埋点；QQ 经 OneBot 反向 WS 由外部实现发送） |
+| LLM 对话         | `llm.generate`         | `LLMClient.chat_with_usage`                       |
+| LLM 流式对话     | `llm.generate_stream`  | `LLMClient.chat_stream_with_usage`                |
+| LLM 结构化输出   | `llm.structured_output` | `StructuredOutputMixin.structured_output_with_usage` |
+| LLM 嵌入         | `llm.embed` / `llm.embed_batch` | `EmbeddingMixin.embed` / `embed_batch`   |
+| Embedding 批处理 | `embedding.batch`      | `EmbeddingWorker._process_batch`                  |
+| A2A / 语音互操作 | `a2a.get_town_agent_card` / `a2a.get_character_agent_card` / `a2a.speak_as_character` | `src/api/interop.py` 对应路由 |
 
 除上述手动 span 外：
 
@@ -410,7 +416,7 @@ Langfuse 与 OTel 通过 metadata 中的 `otel_trace_id` 关联，可在 Jaeger 
 
 ### 9.2 基于快照的世界回放
 
-结合 `world_events` 差分事件表与 `action_records`，可重放历史某段时间内小镇的演化过程。详见 [世界引擎设计](world-engine.md#暂停--恢复--回放)。
+结合 `world_events` 差分事件表与 `character_state_history`，可按时间桶回放小镇演化过程（`GET /api/v1/town/replay`）。详见 [世界引擎设计](world-engine.md#五暂停--恢复--回放)。
 
 ---
 

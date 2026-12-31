@@ -18,6 +18,7 @@ import { ChatHeaderBar } from "@/components/chat/ChatHeaderBar";
 import { MemoryCuesChip } from "@/components/chat/MemoryCuesChip";
 import { UserMemoryDrawer } from "@/components/chat/UserMemoryDrawer";
 import { describeScene } from "@/lib/companionStatus";
+import { cleanCQCodes } from "@/lib/format";
 import {
   useCharacter,
   useMessages,
@@ -41,13 +42,6 @@ export const Route = createFileRoute("/chat/$characterId")({
 
 const WELLBEING_TURN_THRESHOLD = 30;
 const WELLBEING_DURATION_MS = 90 * 60 * 1000;
-
-const CQ_CODE_PATTERN = /\[CQ:[^\]]+\]/g;
-
-function cleanCQCodes(text: string): string {
-  if (!text) return "";
-  return text.replace(CQ_CODE_PATTERN, "").trim();
-}
 
 function buildIcebreakers(
   name: string,

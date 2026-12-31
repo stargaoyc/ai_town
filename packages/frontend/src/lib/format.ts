@@ -1,3 +1,11 @@
+const CQ_CODE_PATTERN = /\[CQ:[^\]]+\]/g;
+
+// 清理 QQ/OneBot CQ 码（如图片、表情、@ 片段），供聊天页、档案页、导出与监控页统一复用
+export function cleanCQCodes(text: string): string {
+  if (!text) return "";
+  return text.replace(CQ_CODE_PATTERN, "").trim();
+}
+
 // 相对时间文案的唯一实现：notifications / qq-monitor 等页面共用
 export function formatRelativeTime(dateStr?: string | null): string {
   if (!dateStr) return "—";

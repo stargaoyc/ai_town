@@ -23,6 +23,7 @@ import {
   describeStamina,
 } from "@/lib/companionStatus";
 import { useEffectiveViewMode } from "@/stores/viewMode";
+import { cleanCQCodes } from "@/lib/format";
 
 export const Route = createFileRoute("/characters/$characterId")({
   component: CharacterDetailPage,
@@ -37,14 +38,6 @@ const item = {
   hidden: { opacity: 0, y: 16 },
   show: { opacity: 1, y: 0 },
 };
-
-// CQ 码清理正则：匹配 [CQ:xxx,data=...] 格式
-const CQ_CODE_PATTERN = /\[CQ:[^\]]+\]/g;
-
-function cleanCQCodes(text: string): string {
-  if (!text) return "";
-  return text.replace(CQ_CODE_PATTERN, "").trim();
-}
 
 function CharacterDetailPage() {
   const { characterId } = Route.useParams();

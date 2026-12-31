@@ -109,7 +109,7 @@ LLM 决策返回的是一份**结构化决策结果**，只说明"本轮选择�
 | ---------------------- | ---- | ------------------------------------------------------------------------------------------------- |
 | `action`               | 是   | 只能来自候选列表，否则视为非法决策                                                                |
 | `reason`               | 是   | 进入行为记录与后续记忆上下文                                                                      |
-| `durationMinute`       | 否   | 仅 `allow_dynamic_duration=true` 的 Action 生效；受 [动态耗时](world-engine.md#动态耗时系统) 调整 |
+| `duration`             | 否   | 仅 `allow_dynamic_duration=true` 的 Action 生效；受 `DurationCalculator` 动态耗时调整（详见 [世界引擎设计](world-engine.md)） |
 | `planChanges`          | 否   | 计划变更建议，由业务流程写入 `plans` 表                                                           |
 | `proactiveShareIntent` | 否   | 主动分享意图，触发分享链路                                                                        |
 
@@ -447,7 +447,7 @@ class ActionCompleted(Event):
 | 记忆系统     | 沉淀为 MemoryEpisode            |
 | 反思触发器   | 累计未反思记忆数                |
 
-事件通过 Redis Streams 广播，详见 [世界引擎 - 事件总线](world-engine.md#43-事件总线redis-streams)。
+领域事件经 PG `outbox_events` 与 `OutboxRelay` 投递至 Redis Streams / PubSub，详见 [世界引擎 - 跨进程事件总线](world-engine.md#43-跨进程事件总线outbox--redis-streams--pubsub)。
 
 ---
 

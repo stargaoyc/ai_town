@@ -273,7 +273,7 @@ class PlanRepository:
 
 | 索引 | 用途 |
 |------|------|
-| `hnsw (embedding vector_cosine_ops)` | 向量近似最近邻 |
+| `hnsw (embedding halfvec_cosine_ops)` | 向量近似最近邻（`halfvec`） |
 | `(character_id, timestamp DESC)` | 角色内时间范围扫描 |
 | `(character_id, importance DESC)` | 重要度排序 |
 | `gin (related_characters)` | 关联角色反查 |
@@ -294,7 +294,7 @@ class PlanRepository:
 - HNSW 索引构建内存占用超过 PG `shared_buffers` 50%；
 - 检索 p95 > 200ms 且调参无效。
 
-`MemoryRepository` 已抽象，切换成本仅限实现类。详见 [架构设计 - 向量检索](architecture.md#53-向量检索pgvector--hnsw)。
+`MemoryRepository` 已抽象，切换成本仅限实现类。详见 [总体架构设计 - 真相源与一致性契约](architecture.md#2-真相源与一致性契约)。
 
 ---
 

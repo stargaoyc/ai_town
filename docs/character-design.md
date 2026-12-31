@@ -32,8 +32,7 @@
 | `name` | str | 姓名 |
 | `age` | int | 年龄 |
 | `occupation` | str | 职业/身份（高中生/咖啡师/书店店员/巫女…） |
-| `personality` | list[str] | 性格标签（开朗/细心/社恐/元气…） |
-| `traits` | jsonb | 特质字典（hobby / favorite_color / schedule / favorite_food…） |
+| `traits` | jsonb | 特质字典（`personality` / `hobby` / `favorite_color` / `schedule` / `favorite_food` / `dislikes` / `evolved_traits` 等） |
 | `backstory` | text | 背景故事 |
 | `avatar_url` | str | 头像 |
 | `voice_preset` | str | 语音预设（可选，TTS 用） |
@@ -65,7 +64,7 @@
 }
 ```
 
-`schedule` 字段会接入世界引擎的**作息系统**，影响睡眠/起床时间窗口（详见 [世界引擎 - 作息系统](world-engine.md#作息系统)）。
+`schedule` 字段接入 `ScheduleSystem` 作息系统（`src/modules/schedule/system.py`），控制睡眠、困倦与高峰期窗口（详见 [世界引擎设计](world-engine.md)）。
 
 ---
 
@@ -169,69 +168,73 @@
 class Plan:
     id: UUID
     character_id: UUID
-    type: Literal["long_term", "short_term"]
-    title: str                       # "期末考试进前10" / "今天完成数学作业"
-    description: str
-    status: Literal["active", "completed", "abandoned"]
-    priority: int                    # 1-5
-    deadline: datetime | None        # 截止时间（虚拟时间）
-    progress: int                    # 0-100
+    type: Literal["long_term", "short_term", "daily"]
+    title: str                                   # "期末考试进前10" / "今天完成数学作业"
+    description: str | None
+    reason: str | None                           # 制定理由
+    status: Literal["active", "completed", "abandoned", "expired"]
+    priority: int                                # 1-5
+    deadline: datetime | None                    # 截止时间（虚拟时间）
+    plan_date: date | None                       # daily 计划归属世界日
+    progress: int                                # 0-100
+    source_user_id: str | None                   # 对话承诺来源用户（完成后触发定向回信）
     created_at: datetime
-    related_memory_ids: list[UUID]   # 关联的 Episode
 ```
 
 ### 5.2 计划生命周期
 
 ```text
 创建(active) ──推进──► 推进(active) ──完成──► completed
-                          │
-                          └──放弃──► abandoned
+                          ├──放弃──► abandoned
+                          └──超期──► expired
 ```
 
 | 事件 | 触发方式 |
 |------|----------|
-| 创建 | LLM 在决策时建议新计划，由业务流程写入 `plans` 表 |
-| 推进 | Action 执行返回 `planChanges`，更新 `progress` |
-| 完成 | `planChanges.type = complete_short_term_plan` |
-| 调整 | 反思触发重新规划（`maybe_replan`） |
+| 创建 | LLM 在决策 `createPlanChanges` 中建议新计划（每轮最多 3 条有效条目），或清晨窗口由 `DailyPlanService` 自动生成当日计划 |
+| 推进 | LLM 返回 `planChanges`（或 `PlanChangeApplier.auto_progress` 启发式对账，推进上限 99） |
+| 完成 / 放弃 | `planChanges` 中携带 `action: "complete"` / `"abandon"` |
+| 超期处理 | `plan_maintenance.py` 按世界日期将过期 `daily` 置 `expired`，并对超期 `short_term` 计划执行事件过期或任务顺延补救 |
 
 ### 5.3 计划与 Action 的联动
 
-Action 决策结果可携带**计划变更建议**（详见 [Action 系统 - 结构化决策](action-system.md#结构化决策结果)）：
+Action 决策结果可携带**计划变更建议**（详见 [Action 系统 - 结构化决策](action-system.md#32-结构化决策结果)）：
 
 ```json
 {
-  "action": "study_at_library",
+  "action": "study",
   "reason": "下午没课，去图书馆复习数学，准备期末考试。",
   "planChanges": [
-    { "type": "progress_short_term_plan", "title": "今天完成数学作业", "delta": 30 }
+    { "planId": "01964000-0000-7000-8000-000000000001", "action": "update", "progress": 60 }
+  ],
+  "createPlanChanges": [
+    { "title": "周末去咖啡店买限定抹茶巴斯克", "type": "short_term", "priority": 4 }
   ]
 }
 ```
 
-> LLM 只能**建议**计划变更，真正的 `plans` 表写入由业务流程执行，避免 LLM 绕过事实记录。
+> LLM 只能**建议**计划变更，真正的 `plans` 表写入由 `PlanChangeApplier` 校验 `character_id` 归属后落库，避免跨角色篡改。
 
 ---
 
 ## 六、关系图谱
 
-角色与角色、角色与用户之间的关系存于 PG `relations` 表。
+角色与角色间的有向关系存于 PG `relations` 表，热缓存于 Redis `rel:{character_id}:{target_id}`。
 
 ### 6.1 关系字段
 
 | 字段 | 说明 |
 |------|------|
-| `character_id` / `target_id` | 双向关系 |
+| `character_id` / `target_id` | 有向边（A→B 与 B→A 独立演化） |
 | `strength` | 亲密度 0–100 |
-| `relationship_type` | friend / classmate / colleague / acquaintance / rival |
+| `relationship_type` | 按 `RelationGraph.UPGRADE_THRESHOLDS` 自动分档：`stranger` (0–19) / `acquaintance` (20–39) / `friend` (40–69) / `close_friend` (70–89) / `best_friend` (90–100) |
 | `last_interaction_at` | 最近交互时间 |
-| `notes` | 关系备注（如"在咖啡店认识的"） |
+| `notes` | 关系印象笔记（支持睡时认知整合自动刷新） |
 
 ### 6.2 关系更新规则
 
-- 社交类 Action（`chat_with` / `share_gift`）执行后自动更新 `strength`。
-- `strength` 增量由 Action 的 `social_impact` 决定，受双方性格调节（社恐角色增长更慢）。
-- 长时间无交互自然衰减（每周 `-1`，下限 0）。
+- 社交动作（`chat_with`、`group_activity`）及社交工具（`social.give_gift`、`social.invite_date`、`social.resolve_conflict`）执行后由 `RelationGraph` 更新双向（可非对称）`strength` 并按阈值升级 `relationship_type`。
+- 角色互动在 PG 事务提交后通过 `post_commit` 钩子或显式 `flush_cache()` 刷新 Redis 关系缓存，避免事务回滚留下脏缓存。
 
 ---
 
@@ -290,10 +293,16 @@ initial_plans:
 | 凛 | 神社巫女 | 神秘/冷静/守旧 | 神社/森林 |
 | 奏 | 书店店员 | 安静/博学/文艺 | 书店/图书馆 |
 
-通过 CLI 导入：
+通过 API、前端 `/import` 页或脚本导入：
 
 ```bash
-python -m cli.import_character configs/characters/yuina.yaml
+# 方式 1：批量导入默认目录（configs/characters/）
+cd packages/backend && uv run python scripts/seed_demo.py
+
+# 方式 2：管理端 API 单卡导入（需 admin 权限）
+curl -X POST http://localhost:8000/api/v1/admin/characters/import \
+  -H "Authorization: Bearer <admin_jwt>" -H "Content-Type: application/json" \
+  -d '{"yaml": "..."}'
 ```
 
 ---
@@ -307,7 +316,7 @@ python -m cli.import_character configs/characters/yuina.yaml
 | 日记生成 | 基于 Episode 整理叙事 | 替代 Episode 作为事实真相源 |
 | 主动分享 | 判断是否值得分享并生成分享文案 | 决定发送到哪个平台（由消息 handler 控制） |
 
-> 面向用户的回复**不能**暴露 Action、schema、字段名、completion event 等工程概念。表情包只能通过 `message.stickers` 中声明的稳定 key 引用。
+> 面向用户的回复**不能**暴露 Action、schema、字段名等工程概念，出站前由 `reply_utils._filter_outbound_reply()` 统一执行泄漏过滤。
 
 ---
 

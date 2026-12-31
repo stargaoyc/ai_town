@@ -16,6 +16,7 @@ import {
 import { useCharacters, queryKeys } from "@/lib/queries";
 import { api } from "@/lib/api";
 import type { Message } from "@/lib/api";
+import { cleanCQCodes } from "@/lib/format";
 
 export const Route = createFileRoute("/export")({
   component: ExportPage,
@@ -51,13 +52,6 @@ function formatTime(dateStr: string): string {
     minute: "2-digit",
     second: "2-digit",
   });
-}
-
-const CQ_CODE_PATTERN = /\[CQ:[^\]]+\]/g;
-
-function cleanCQCodes(text: string): string {
-  if (!text) return "";
-  return text.replace(CQ_CODE_PATTERN, "").trim();
 }
 
 // 将消息列表转换为 Markdown 格式

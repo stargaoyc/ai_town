@@ -110,24 +110,36 @@ async def drop_old_partitions(session: AsyncSession) -> tuple[int, int]:
                 )
 
     deleted_default_rows = 0
+    has_default_savepoint = hasattr(session, "begin_nested")
+    default_cleanups: list[tuple[str, str, datetime]] = []
     if ar_cutoff_dt is not None:
-        ar_result = cast(
-            "CursorResult[Any]",
-            await session.execute(
-                text("DELETE FROM action_records_default WHERE timestamp < :cutoff"),
-                {"cutoff": ar_cutoff_dt},
-            ),
+        default_cleanups.append(
+            ("action_records_default", "DELETE FROM action_records_default WHERE timestamp < :cutoff", ar_cutoff_dt)
         )
-        deleted_default_rows += int(ar_result.rowcount or 0)
     if csh_cutoff_dt is not None:
-        result = cast(
-            "CursorResult[Any]",
-            await session.execute(
-                text("DELETE FROM character_state_history_default WHERE recorded_at < :cutoff"),
-                {"cutoff": csh_cutoff_dt},
-            ),
+        default_cleanups.append(
+            (
+                "character_state_history_default",
+                "DELETE FROM character_state_history_default WHERE recorded_at < :cutoff",
+                csh_cutoff_dt,
+            )
         )
-        deleted_default_rows += int(result.rowcount or 0)
+    for table_name, sql_str, cutoff_dt in default_cleanups:
+        try:
+            if has_default_savepoint:
+                async with session.begin_nested():
+                    res = cast(
+                        "CursorResult[Any]",
+                        await session.execute(text(sql_str), {"cutoff": cutoff_dt}),
+                    )
+            else:
+                res = cast(
+                    "CursorResult[Any]",
+                    await session.execute(text(sql_str), {"cutoff": cutoff_dt}),
+                )
+            deleted_default_rows += int(res.rowcount or 0)
+        except Exception as exc:
+            logger.warning("partition_default_cleanup_skipped", table=table_name, error=str(exc))
 
     if dropped or deleted_default_rows:
         logger.info(

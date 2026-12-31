@@ -8,7 +8,7 @@
 
 ## 一、环境变量（Settings）
 
-以下为 `Settings` 类定义的全部 138 个配置项，按代码中的分组列出。
+以下列出 `Settings` 类的核心配置分组与默认值（完整字段清单以 `packages/backend/src/config.py` 为准）。
 
 ### 1.1 数据库
 
@@ -31,9 +31,10 @@
 | ----------------------------- | ---- | -------------------------------------- | ---------------------------------------------------------------------- |
 | `OPENAI_API_KEY`              | 是   | —                                      | OpenAI 兼容 API Key                                                     |
 | `OPENAI_BASE_URL`             | 否   | `https://api.openai.com/v1`            | API 基址（兼容代理）                                                    |
-| `MODEL_CHAT`                  | 否   | `gpt-4o-mini`                          | 日常对话模型                                                           |
+| `MODEL_CHAT`                  | 否   | `gpt-4o-mini`                          | 主对话与 System 2 决策模型                                             |
+| `MODEL_UTILITY`               | 否   | `""`                                   | 可选轻量工具模型（留空自动回退 `MODEL_CHAT`）；承担记忆抽取、评分、压缩、睡时整合与群聊判定 |
 | `MODEL_IMAGE`                 | 否   | `agnes-image-2.1-flash`                | 图像生成模型（仅 `llm.generate_image` 使用，勿复用文本推理模型计费）      |
-| `MODEL_VIDEO`                 | 否   | `agnes-video-v2.0`                     | 视频生成模型（原 `MODEL_FLASH` 更名：该档位只被 `generate_video` 消费） |
+| `MODEL_VIDEO`                 | 否   | `agnes-video-v2.0`                     | 视频生成模型（仅 `llm.generate_video` 使用）                            |
 | `MODEL_EMBEDDING`             | 否   | `text-embedding-3-small`               | 向量化模型                                                             |
 | `EMBEDDING_MODEL_KEY`         | 否   | `None`                                 | Embedding 专用 API Key（如 OpenRouter / 本地服务）                      |
 | `EMBEDDING_MODEL_URL`         | 否   | `None`                                 | Embedding 专用 API URL                                                  |

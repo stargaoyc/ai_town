@@ -717,18 +717,27 @@ async def get_character_messages(
                 conversations = [c for c in conversations if c.user_id == auth_user_id]
         if not conversations:
             return {"data": [], "total": 0}
-        all_messages = []
-        for conv in conversations:
-            msgs = await msg_repo.list_by_conversation(
-                conversation_id=conv.id,
+        if len(conversations) > 1 and hasattr(msg_repo, "list_by_conversations"):
+            # 多会话场景走单条 IN 查询，避免 admin/operator 跨百个会话 N+1 拉取数万行再内存截断
+            all_messages = await msg_repo.list_by_conversations(
+                [conv.id for conv in conversations],
                 limit=limit,
                 order_desc=True,
             )
-            all_messages.extend(msgs)
-        # 按时间倒序截断后转为时间正序（旧到新）
-        all_messages.sort(key=_msg_sort_key, reverse=True)
-        all_messages = all_messages[:limit]
-        all_messages.reverse()
+            all_messages.reverse()
+        else:
+            all_messages = []
+            for conv in conversations:
+                msgs = await msg_repo.list_by_conversation(
+                    conversation_id=conv.id,
+                    limit=limit,
+                    order_desc=True,
+                )
+                all_messages.extend(msgs)
+            # 按时间倒序截断后转为时间正序（旧到新）
+            all_messages.sort(key=_msg_sort_key, reverse=True)
+            all_messages = all_messages[:limit]
+            all_messages.reverse()
     return {
         "data": [
             {

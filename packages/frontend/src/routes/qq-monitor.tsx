@@ -13,7 +13,7 @@ import {
 } from "@/components/ui";
 import { ObservabilityHubNav } from "@/components/monitoring/EmergencePanel";
 import { useCharacters, useOnebotMessages } from "@/lib/queries";
-import { formatRelativeTime } from "@/lib/format";
+import { cleanCQCodes, formatRelativeTime } from "@/lib/format";
 
 export const Route = createFileRoute("/qq-monitor")({
   component: QqMonitorPage,
@@ -28,14 +28,6 @@ const item = {
   hidden: { opacity: 0, y: 12 },
   show: { opacity: 1, y: 0 },
 };
-
-// CQ 码清理正则：匹配 [CQ:xxx,data=...] 格式
-const CQ_CODE_PATTERN = /\[CQ:[^\]]+\]/g;
-
-function cleanCQCodes(text: string): string {
-  if (!text) return "";
-  return text.replace(CQ_CODE_PATTERN, "").trim();
-}
 
 function QqMonitorPage() {
   // 获取最近 100 条 QQ 消息，hook 内部已设置 30 秒自动刷新

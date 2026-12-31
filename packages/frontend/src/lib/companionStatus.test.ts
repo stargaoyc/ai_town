@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { describeDayPhase, MOOD_EMOJI, WEATHER_LABELS } from "@/components/map/mapConstants";
+import { cleanCQCodes } from "./format";
 import {
   describeEmotionAtmosphere,
   describeMood,
@@ -58,6 +59,8 @@ describe("companionStatus 自然状态语映射", () => {
     expect(WEATHER_LABELS.foggy?.label).toBe("薄雾");
     expect(MOOD_EMOJI.proud).toBeTruthy();
     expect(MOOD_EMOJI.anxious).toBeTruthy();
+    expect(cleanCQCodes("[CQ:at,qq=123] 你好 [CQ:face,id=1]")).toBe("你好");
+    expect(cleanCQCodes("")).toBe("");
     expect(describeDayPhase("evening")).toBe("傍晚黄昏");
   });
 });
