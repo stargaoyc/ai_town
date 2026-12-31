@@ -1,30 +1,7 @@
-"""商店工具模块 - 角色商店购买模拟
+"""商店工具模块：商品目录查询、宏观供需定价与购买/出售事务校验。
 
-从 MCP Server 迁移为直接工具调用，消除 HTTP/SSE 网络开销。
-所有函数签名与返回结构保持不变，仅移除 FastMCP 依赖。
-
-设计：
-- 无状态：每次调用由 caller 传入角色当前 money + inventory
-- 商店目录内置（可由配置文件覆盖）
-- 校验事务可行性，返回 deltas 由 caller 应用到 character_states
-- 价格可配置随机浮动（模拟市场波动）
-
-返回结构：
-    {
-        "success": bool,
-        "action": "buy" | "sell",
-        "item_id": str,
-        "quantity": int,
-        "unit_price": int,
-        "total_price": int,
-        "money_delta": int,           # 负为支出，正为收入
-        "inventory_delta": dict,       # {item_id: quantity_change}
-        "error": str | None,
-    }
-
-caller（Action executor）拿到结果后：
-    new_money = current_money + money_delta
-    new_inventory = merge(current_inventory, inventory_delta)
+工具本身无状态，由调用方传入角色当前 `money` 与 `inventory`，校验可行性并返回
+`money_delta` / `inventory_delta` 由主事务落库。限量活动与常规市场库存经 Redis Lua 原子扣减。
 """
 
 from __future__ import annotations

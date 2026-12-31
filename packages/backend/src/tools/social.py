@@ -1,29 +1,7 @@
-"""角色社交工具模块 - 送礼/约会/冲突解决
+"""角色社交工具模块：送礼、约会邀请与冲突解决校验。
 
-从 MCP Server 迁移为直接工具调用，消除 HTTP/SSE 网络开销。
-所有函数签名与返回结构保持不变，仅移除 FastMCP 依赖。
-
-设计：
-- 无状态：每次调用由 caller 传入角色当前 relation_strength / inventory / mood
-- 社交规则内置（关系等级、礼物价值、约会场景白名单）
-- 校验事务可行性，返回 deltas 由 caller 应用到 character_states
-
-返回结构（以 give_gift 为例）：
-    {
-        "success": bool,
-        "action": "give_gift",
-        "character_id": str,
-        "target_id": str,
-        "item_id": str,
-        "relation_strength_delta": int,   # 好感度变化
-        "inventory_delta": dict,          # {item_id: -1}
-        "new_relation_strength": int,
-        "error": str | None,
-    }
-
-caller（Action executor）拿到结果后：
-    new_relation = current_relation + relation_strength_delta
-    new_inventory = merge(current_inventory, inventory_delta)
+无状态计算模块：由调用方传入角色当前关系强度、库存与情绪，校验业务规则并返回
+`relation_strength_delta`、`inventory_delta` 与 `mood_delta` 由主事务统一应用。
 """
 
 from __future__ import annotations
@@ -185,8 +163,8 @@ def _get_gift_catalog_dict() -> dict[str, GiftItem]:
 def _get_relation_tier(relation_strength: int) -> tuple[str, float, int | None]:
     """根据关系强度返回 (等级名, 好感度乘数, 礼物价值上限)，阈值与 RelationGraph.UPGRADE_THRESHOLDS 严格对齐：
 
-    - stranger (0-19): ×0.5, 价值 <= 30
-    - acquaintance (20-39): ×1.0, 价值 <= 80
+    - stranger (0-19): ×0.5, 价值 < 30
+    - acquaintance (20-39): ×1.0, 价值 < 80
     - friend (40-69): ×1.2, 无限制
     - close_friend (70-89): ×1.5, 无限制
     - best_friend (90-100): ×2.0, 无限制
@@ -228,8 +206,8 @@ async def give_gift(
     根据物品价值和关系强度计算好感度增量，返回 deltas 由 caller 应用。
 
     关系强度规则（与 RelationGraph.UPGRADE_THRESHOLDS 严格对齐）：
-    - stranger (0-19): 只能送小礼物（价值 <= 30），好感度增量 ×0.5
-    - acquaintance (20-39): 可送中等礼物（价值 <= 80），好感度增量 ×1.0
+    - stranger (0-19): 只能送小礼物（价值 < 30），好感度增量 ×0.5
+    - acquaintance (20-39): 可送中等礼物（价值 < 80），好感度增量 ×1.0
     - friend (40-69): 可送任意礼物，好感度增量 ×1.2
     - close_friend (70-89): 好感度增量 ×1.5
     - best_friend (90-100): 好感度增量 ×2.0

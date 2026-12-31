@@ -152,6 +152,9 @@ async def force_tick(
             raise HTTPException(status_code=400, detail="Invalid UUID format") from None
 
         await character_engine.tick_character(cid, has_interrupt=True)
+        from src.api.town_helpers import invalidate_town_view_cache
+
+        invalidate_town_view_cache()
         return {"message": f"Tick executed for character {character_id}", "count": 1}
 
     async with db.session() as session:
@@ -169,6 +172,9 @@ async def force_tick(
         else:
             logger.error("force_tick_failed", character_id=str(char.id), error=str(exc), exc_info=exc)
 
+    from src.api.town_helpers import invalidate_town_view_cache
+
+    invalidate_town_view_cache()
     return {
         "message": f"Tick executed for {success_count}/{len(characters)} characters",
         "total": len(characters),
@@ -207,6 +213,9 @@ async def force_world_tick(user: AdminOrOperator) -> dict[str, Any]:
 
     try:
         await world_engine.execute_tick()
+        from src.api.town_helpers import invalidate_town_view_cache
+
+        invalidate_town_view_cache()
         return {
             "message": "World tick executed",
             "tick_id": world_engine.tick_id,
@@ -291,6 +300,9 @@ async def reset_world_time(
         await redis.hset(TIME_KEY, mapping=reset_mapping)
         # 同步到主哈希（含 day_phase / season / clock_multiplier，确保地图、仪表盘与唤醒队列立即一致）
         await redis.hset("world:state", mapping=reset_mapping)
+        from src.api.town_helpers import invalidate_town_view_cache
+
+        invalidate_town_view_cache()
         logger.info("world_time_reset", old_time=old_time, new_time=parsed.isoformat(), source="api_specified")
         return {
             "message": "World time reset successfully",
@@ -298,6 +310,9 @@ async def reset_world_time(
             "new_time": parsed.isoformat(),
         }
 
+    from src.api.town_helpers import invalidate_town_view_cache
+
+    invalidate_town_view_cache()
     logger.info(
         "world_time_reset", old_time=old_time, new_time="(will reinitialize on next tick)", source="api_default"
     )

@@ -1,36 +1,4 @@
-"""知识库工具模块 - 小镇设定库查询
-
-从 MCP Server 迁移为直接工具调用，消除 HTTP/SSE 网络开销。
-所有函数签名与返回结构保持不变，仅移除 FastMCP 依赖。
-
-为 AI Town 角色（LLM）提供小镇设定检索能力，覆盖世界规则、角色系统、场景系统、
-行动系统、记忆系统等核心设定。
-
-设计：
-- 内置硬编码知识库（模块级常量），生产环境可通过配置文件覆盖
-- 基于关键词的加权检索（keywords > title > content）
-- 支持按类别（category）过滤
-- 无状态：所有调用不依赖外部存储，单进程即可运行
-
-返回结构：
-    {
-        "success": bool,
-        "query": str,
-        "category": str | None,
-        "results": [
-            {
-                "id": str,
-                "category": str,
-                "title": str,
-                "content": str,
-                "keywords": list[str],
-                "score": float,
-            }
-        ],
-        "total": int,
-        "error": str | None,
-    }
-"""
+"""小镇设定知识库工具模块：按关键词加权检索世界规则、角色、场景、行动与记忆设定。"""
 
 from __future__ import annotations
 
@@ -83,10 +51,10 @@ DEFAULT_KB: list[KBEntry] = [
         category="world_rules",
         title="天气系统",
         content=(
-            "每 60 Tick 更新一次天气（即每虚拟 10 小时刷新一次）。"
-            "天气类型包括：晴、阴、雨、暴雨、雪、雾等，影响场景拥挤度与部分行动可行性。"
+            "每 60 Tick 更新一次天气（默认加速模式下每虚拟 10 小时刷新一次）。"
+            "天气类型包括：晴、阴、雨、雪、暴风，影响移动耗时倍率与户外活动可行性。"
         ),
-        keywords=["天气", "weather", "60 tick", "晴", "雨", "雪", "雾"],
+        keywords=["天气", "weather", "60 tick", "晴", "阴", "雨", "雪", "暴风"],
     ),
     KBEntry(
         id="world_season_system",
@@ -273,8 +241,8 @@ DEFAULT_KB: list[KBEntry] = [
         category="action_system",
         title="Action 事务化执行",
         content=(
-            "Action 执行为事务化：PostgreSQL 事务记录行动日志 + Redis 状态原子更新。"
-            "任一步失败则整体回滚，保证角色状态一致性。"
+            "Action 在单一 PostgreSQL 事务内提交状态 CAS、行动记录、计划变更与 Outbox 事件，"
+            "提交后再经 fencing 写回 Redis 热缓存，失锁或异常时自动由对账器单向自愈。"
         ),
         keywords=["事务", "transaction", "postgresql", "pg", "redis", "回滚", "原子", "一致", "日志"],
     ),

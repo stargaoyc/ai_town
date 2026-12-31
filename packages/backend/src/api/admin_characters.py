@@ -12,6 +12,7 @@ import yaml
 from fastapi import APIRouter, Body, Depends, HTTPException
 from structlog import get_logger
 
+from src.api.town_helpers import invalidate_town_view_cache
 from src.auth.rbac import require_role
 from src.db.session import savepoint
 from src.schemas.api_out import FlexibleOut
@@ -68,6 +69,7 @@ async def import_character_card(
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"角色卡校验失败: {e}") from e
 
+    invalidate_town_view_cache()
     return {
         "message": "角色更新成功" if updated else "角色导入成功",
         "updated": updated,
@@ -133,6 +135,8 @@ async def import_characters_batch(
                 logger.warning("batch_import_item_failed", index=i, error=str(e))
                 failed_errors.append({"index": i, "error": str(e)[:200]})
 
+    if characters:
+        invalidate_town_view_cache()
     created_count = len(characters) - updated_count
     fail_suffix = f"，失败 {len(failed_errors)} 个" if failed_errors else ""
     return {
@@ -163,6 +167,7 @@ async def delete_character(
     if not deleted:
         raise HTTPException(status_code=404, detail=f"角色不存在: {character_id}")
 
+    invalidate_town_view_cache()
     logger.info(
         "admin_character_deleted",
         character_id=str(character_id),

@@ -244,9 +244,13 @@ class RelationGraph:
         )
 
     async def get_relation(self, character_id: UUID, target_id: UUID) -> RelationSnapshot | None:
-        """查询单向关系快照（优先读取 Redis 缓存，未命中回源 PG）。"""
+        """查询单向关系快照（优先读取 Redis 缓存，Redis 异常或未命中时回源 PG）。"""
         key = self.RELATION_KEY.format(character_id=character_id, target_id=target_id)
-        cached = await self.redis.hgetall(key)
+        cached: dict[Any, Any] | None = None
+        try:
+            cached = await self.redis.hgetall(key)
+        except Exception as exc:
+            logger.debug("relation_cache_read_fallback_pg", key=key, error=str(exc))
         if cached:
             decoded: dict[str, str] = {
                 (k.decode("utf-8") if isinstance(k, bytes | bytearray) else str(k)): (
@@ -283,7 +287,10 @@ class RelationGraph:
                 return None
         else:
             rel = await self.repo.get_or_create(character_id, target_id)
-        await self._cache_relation(rel)
+        try:
+            await self._cache_relation(rel)
+        except Exception as exc:
+            logger.debug("relation_cache_backfill_failed", key=key, error=str(exc))
         return self._to_snapshot(rel)
 
     async def get_all_relations(self, character_id: UUID) -> list[RelationSnapshot]:

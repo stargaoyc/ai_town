@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import Any
 
@@ -14,6 +15,8 @@ from src.llm.prompts import PromptTemplates
 logger = get_logger(__name__)
 
 _DAILY_PLAN_MAX_PER_CHARACTER = 2
+# 批量生成当日计划时的有界并发度，避免多角色串行超窗且不冲击数据库连接池
+_DAILY_PLAN_CONCURRENCY = 4
 
 
 class DailyPlanService:
@@ -57,18 +60,20 @@ class DailyPlanService:
                     personality = "无"
                 pending_chars.append((char.id, char.name, personality, char.backstory or "无"))
 
-        # 阶段二：在数据库事务外调用 LLM 生成计划，成功后逐角色短会话落库
-        created = 0
-        for char_id, char_name, personality, backstory in pending_chars:
-            plans = await self._request_daily_plans(
-                char_id=char_id,
-                char_name=char_name,
-                personality=personality,
-                backstory=backstory,
-                world_now=world_now,
-            )
+        # 阶段二：有界并发调用 LLM 生成计划，成功后逐角色短会话落库
+        sem = asyncio.Semaphore(_DAILY_PLAN_CONCURRENCY)
+
+        async def _generate_one(char_id: Any, char_name: str, personality: str, backstory: str) -> int:
+            async with sem:
+                plans = await self._request_daily_plans(
+                    char_id=char_id,
+                    char_name=char_name,
+                    personality=personality,
+                    backstory=backstory,
+                    world_now=world_now,
+                )
             if not plans:
-                continue
+                return 0
             try:
                 async with self.session_factory() as session:
                     plan_repo = PlanRepository(session)
@@ -105,7 +110,6 @@ class DailyPlanService:
                                 plan_date=day_key,
                             )
                             count_for_char += 1
-                    created += count_for_char
                     if count_for_char:
                         logger.info(
                             "daily_plan_created",
@@ -113,12 +117,22 @@ class DailyPlanService:
                             count=count_for_char,
                             day=str(day_key),
                         )
+                    return count_for_char
             except IntegrityError:
                 logger.info(
                     "daily_plan_concurrent_duplicate_skipped",
                     character_id=str(char_id),
                     day=str(day_key),
                 )
+                return 0
+
+        counts = await asyncio.gather(
+            *(
+                _generate_one(char_id, char_name, personality, backstory)
+                for char_id, char_name, personality, backstory in pending_chars
+            )
+        )
+        created = sum(counts)
         if created:
             logger.info("daily_plans_generated", day=str(day_key), count=created)
         return created

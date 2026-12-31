@@ -63,11 +63,18 @@ class ReflectionService:
         if importance < settings.reflection_major_importance or self._redis is None:
             return False
         cooldown_key = f"char:{character_id}:reflect:major"
-        if await self._redis.get(cooldown_key) is not None:
+        try:
+            if await self._redis.get(cooldown_key) is not None:
+                return False
+        except Exception as exc:
+            logger.warning("reflection_major_cooldown_read_failed", character_id=str(character_id), error=str(exc))
             return False
         reflection = await self._do_reflection(character_id)
         if reflection is not None:
-            await self._redis.set(cooldown_key, "1", ex=settings.reflection_major_cooldown_seconds)
+            try:
+                await self._redis.set(cooldown_key, "1", ex=settings.reflection_major_cooldown_seconds)
+            except Exception as exc:
+                logger.warning("reflection_major_cooldown_set_failed", character_id=str(character_id), error=str(exc))
             logger.info(
                 "reflection_major_triggered",
                 character_id=str(character_id),
@@ -379,8 +386,11 @@ class ReflectionService:
             and major_importance >= settings.reflection_major_importance
             and redis is not None
         ):
-            if await redis.get(cooldown_key) is None:
-                should_major = True
+            try:
+                if await redis.get(cooldown_key) is None:
+                    should_major = True
+            except Exception as exc:
+                logger.warning("reflection_major_cooldown_read_failed", character_id=str(character_id), error=str(exc))
 
         # 2. 短会话读取未反思计数与候选快照后立即释放 DB 连接
         ep_snapshots: list[tuple[UUID, UUID, datetime, str]] = []
@@ -484,7 +494,10 @@ class ReflectionService:
                 await mem_repo.mark_reflected(snap_ids)
 
         if should_major and saved is not None and redis is not None:
-            await redis.set(cooldown_key, "1", ex=settings.reflection_major_cooldown_seconds)
+            try:
+                await redis.set(cooldown_key, "1", ex=settings.reflection_major_cooldown_seconds)
+            except Exception as exc:
+                logger.warning("reflection_major_cooldown_set_failed", character_id=str(character_id), error=str(exc))
             logger.info("reflection_major_triggered", character_id=str(character_id), importance=major_importance)
 
         logger.info(

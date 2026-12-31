@@ -76,7 +76,12 @@ class APIKeyManager:
                 "role": self._keys[key]["role"],
                 "created_at": self._keys[key]["created_at"].isoformat(),
             }
-            await store.hset(_REDIS_KEYS_HASH, _hash_key(key), json.dumps(record, ensure_ascii=False))
+            try:
+                await store.hset(_REDIS_KEYS_HASH, _hash_key(key), json.dumps(record, ensure_ascii=False))
+            except Exception:
+                # 持久化至 Redis 失败时回滚本地内存表，防止单副本残留未返回且未同步的幽灵 Key
+                self._keys.pop(key, None)
+                raise
             self._redis_backed.add(key)
         return key
 

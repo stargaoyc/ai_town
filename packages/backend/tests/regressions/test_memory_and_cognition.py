@@ -1595,3 +1595,142 @@ class TestMemoryRetrievalWorkerAndLLMRegressions:
             }
         )
         assert delivered_users == ["u_ok"]
+
+    async def test_api_key_rollback_relation_pg_fallback_reflection_redis_resilience_and_concurrent_daily_plans(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import src.api.admin as admin_mod
+        import src.api.admin_characters as admin_chars_mod
+        import src.api.town_helpers as town_helpers_mod
+        from src.auth.api_keys import APIKeyManager
+        from src.memory.daily_plan_service import DailyPlanService
+        from src.memory.reflection_service import ReflectionService
+        from src.modules.relation.graph import RelationGraph
+
+        # 1. APIKeyManager.generate_key_async 在 Redis 写盘失败时回滚本地内存，不留幽灵 Key
+        class _BrokenKeyRedis:
+            async def hset(self, *_a: Any, **_kw: Any) -> int:
+                raise ConnectionError("redis_write_failed")
+
+        mgr = APIKeyManager()
+        with pytest.raises(ConnectionError, match="redis_write_failed"):
+            await mgr.generate_key_async("u_ghost", role="admin", redis=_BrokenKeyRedis())
+        assert mgr._keys == {} and mgr._redis_backed == set()
+
+        # 2. RelationGraph.get_relation 在 Redis 读/回填双双异常时仍平稳回源 PG
+        target_id = UUID("01964000-0000-7000-8000-000000000d01")
+
+        class _DeadRelRedis:
+            async def hgetall(self, _k: str) -> dict[str, str]:
+                raise ConnectionError("redis_read_down")
+
+            async def hset(self, *_a: Any, **_kw: Any) -> int:
+                raise ConnectionError("redis_write_down")
+
+            async def expire(self, *_a: Any, **_kw: Any) -> int:
+                raise ConnectionError("redis_write_down")
+
+        graph = RelationGraph(cast(Any, SimpleNamespace()), cast(Redis, _DeadRelRedis()))
+
+        class _StubRelRepo:
+            async def get_relation(self, cid: UUID, tid: UUID) -> Any:
+                return SimpleNamespace(
+                    character_id=cid,
+                    target_id=tid,
+                    relationship_type="friend",
+                    strength=65,
+                    last_interaction_at=None,
+                    notes="一起喝过拿铁",
+                )
+
+        graph.repo = cast(Any, _StubRelRepo())
+        snap = await graph.get_relation(CHAR_ID, target_id)
+        assert snap is not None and snap.relationship_type == "friend" and snap.strength == 65
+
+        # 3. ReflectionService.check_and_reflect_if_major 在 Redis 冷却写回异常时不破坏已提交的反思结果
+        class _FlakyCooldownRedis:
+            async def get(self, _k: str) -> None:
+                return None
+
+            async def set(self, *_a: Any, **_kw: Any) -> None:
+                raise ConnectionError("redis_cooldown_set_down")
+
+        refl_svc = ReflectionService(
+            cast(Any, None),
+            cast(Any, None),
+            cast(Any, None),
+            redis=_FlakyCooldownRedis(),
+        )
+        monkeypatch.setattr(refl_svc, "_do_reflection", lambda _cid: async_val(SimpleNamespace(id=UUID(int=1))))
+        assert await refl_svc.check_and_reflect_if_major(CHAR_ID, importance=9) is True
+
+        # 4. DailyPlanService.generate_for_all_characters 并发请求多角色 LLM
+        p_c1 = SimpleNamespace(id=UUID(int=951), name="林汐", traits={"personality": ["温柔"]}, backstory="店员")
+        p_c2 = SimpleNamespace(id=UUID(int=952), name="阿澄", traits={"personality": ["开朗"]}, backstory="学生")
+
+        class _PlanCharRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def get_active_characters(self) -> list[Any]:
+                return [p_c1, p_c2]
+
+        created_titles: list[str] = []
+
+        class _FakePlanRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def get_character_ids_with_daily_plan_on(self, _day: Any) -> set[UUID]:
+                return set()
+
+            async def create_plan(self, _cid: UUID, **kw: Any) -> None:
+                created_titles.append(str(kw["title"]))
+
+        @asynccontextmanager
+        async def _plan_factory() -> Any:
+            yield SimpleNamespace()
+
+        monkeypatch.setattr("src.memory.daily_plan_service.CharacterRepository", _PlanCharRepo)
+        monkeypatch.setattr("src.memory.daily_plan_service.PlanRepository", _FakePlanRepo)
+
+        e1 = asyncio.Event()
+        e2 = asyncio.Event()
+        plans_overlapped = False
+
+        class _ConcurrentPlanService(DailyPlanService):
+            async def _request_daily_plans(self, *, char_id: Any, **_kw: Any) -> list[dict[str, Any]]:
+                nonlocal plans_overlapped
+                if char_id == p_c1.id:
+                    e1.set()
+                    await asyncio.wait_for(e2.wait(), timeout=0.5)
+                    plans_overlapped = True
+                elif char_id == p_c2.id:
+                    e2.set()
+                    await asyncio.wait_for(e1.wait(), timeout=0.5)
+                return [{"title": f"计划-{char_id.int}", "description": None, "reason": "晨间规划"}]
+
+        plan_svc = _ConcurrentPlanService(_plan_factory, cast(Any, None), cast(Any, None))
+        total_plans = await plan_svc.generate_for_all_characters(datetime(2026, 12, 30, 7, 30, tzinfo=UTC))
+        assert plans_overlapped is True and total_plans == 2 and len(created_titles) == 2
+
+        # 5. 管理端删除角色后主动失效小镇公共视图微缓存
+        town_helpers_mod._town_view_cache[("town_map", 1)] = (9999999999.0, {"stale": True})
+
+        class _DelCharRepo:
+            def __init__(self, _s: Any) -> None:
+                pass
+
+            async def delete_character(self, _cid: UUID, _r: Any) -> bool:
+                return True
+
+        @asynccontextmanager
+        async def _del_sess() -> Any:
+            yield SimpleNamespace()
+
+        monkeypatch.setattr(admin_mod, "get_redis", lambda: None)
+        monkeypatch.setattr(admin_mod.db, "session", _del_sess)
+        monkeypatch.setattr(admin_mod, "CharacterRepository", _DelCharRepo)
+        del_res = await admin_chars_mod.delete_character(CHAR_ID, {"user_id": "admin", "role": "admin"})
+        assert del_res["success"] is True
+        assert town_helpers_mod._town_view_cache == {}

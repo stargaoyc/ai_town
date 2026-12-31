@@ -1,17 +1,4 @@
-"""角色自省只读工具 - 查询自身关系与记忆
-
-从 MCP Server 迁移为直接工具调用，供角色 LLM 进行自我信息检索。
-所有函数仅执行读操作，不修改 Redis/PG 任何状态。
-
-设计：
-- 只读：不写入状态，无副作用，可被 LLM 安全调用
-- 字符串入参：character_id 由 caller 传入字符串，内部转 UUID
-- 错误显式返回：失败时返回 {"success": False, "error": str}，不抛异常给 caller
-
-工具职责：
-- get_relationships：查询角色的人际关系图（relations 表）
-- search_memories：按关键词模糊匹配角色记忆（memory_episodes 表）
-"""
+"""角色自省只读工具模块：查询自身人际关系与按关键词检索自身情景记忆。"""
 
 from __future__ import annotations
 

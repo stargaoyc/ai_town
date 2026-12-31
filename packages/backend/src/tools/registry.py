@@ -1,16 +1,8 @@
-"""工具注册表 - 替代 MCPClient 的直接工具调用中枢
+"""本地工具注册表：进程内 async 工具调度中枢。
 
-设计：
-- 将原 MCP Server 的工具收编为进程内 async 函数调用，消除 HTTP/SSE 网络开销
-- 工具按命名空间组织（shop/knowledge/social/world/self_info），全名格式 `namespace.tool`
-- 状态变更类工具（buy_item/give_gift 等）需要角色当前状态参数（current_money 等），
-  LLM 无法提供这些参数，由 registry 从调用方传入的 context 自动注入
-- 工具启用/禁用状态存储在 Redis hash `tools:enabled`（替代原 `mcp:enabled`）
-- 未配置时默认全部启用
-
-接口与原 MCPClient 保持兼容：
-- format_tools_for_prompt -> str | None（无启用工具时 None）
-- call_tool_by_full_name(full_name, args, context) -> dict
+工具按命名空间组织（`shop` / `knowledge` / `social` / `world` / `self_info` / `media`），
+全名格式 `namespace.tool`。状态变更类工具所需的角色实时状态由注册表从 `context` 注入，
+启停状态持久化至 Redis Hash `tools:enabled`（默认全部启用）。
 """
 
 from __future__ import annotations

@@ -1,20 +1,4 @@
-"""世界信息查询工具模块 - 只读世界状态查询
-
-从 MCP Server 概念迁移为直接工具调用，消除 HTTP/SSE 网络开销。
-为 AI Town 角色（LLM）在 Tick 决策时提供小镇世界状态的只读查询能力。
-
-设计：
-- 只读：所有函数不修改 Redis/PG 状态，仅查询
-- 直接调用：通过 src.runtime.get_redis() / src.db.session.db 直达存储层
-- 场景配置从 configs/scenes.yaml 读取（项目根目录相对路径）
-- 场景出口来自 SceneLoader 内存中的连通矩阵（runtime 注入）
-
-覆盖能力：
-- get_world_info: 世界当前状态（tick/时间/天气/季节/时段）
-- find_character_by_name: 按名查询角色档案（不暴露 location 等 Redis 私有状态）
-- get_scene_info: 单场景详情 + 邻接出口（移动矩阵）
-- list_scenes: 全部场景摘要
-"""
+"""世界信息只读查询工具模块：世界时钟与天气、角色静态档案查询、场景详情与连通出口。"""
 
 from __future__ import annotations
 

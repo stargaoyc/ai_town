@@ -8,7 +8,7 @@ import { toast } from "@/stores/toast";
  * 通知中心「主动分享免打扰、按角色静音与自适应防打扰退避」偏好卡片。
  */
 export function SharePreferencesCard() {
-  const { data } = useSharePreferences();
+  const { data, isLoading, error } = useSharePreferences();
   const { data: charsData } = useCharacters({ active_only: true });
   const updatePrefs = useUpdateSharePreferences();
 
@@ -66,13 +66,19 @@ export function SharePreferencesCard() {
         </div>
         <AnimeButton
           onClick={handleSave}
-          disabled={updatePrefs.isPending}
+          disabled={updatePrefs.isPending || isLoading || !data}
           className="!px-3 !py-1.5 !text-xs inline-flex items-center gap-1"
         >
           <Save className="w-3.5 h-3.5" />
-          {updatePrefs.isPending ? "保存中..." : "保存偏好"}
+          {updatePrefs.isPending ? "保存中..." : isLoading ? "加载中..." : "保存偏好"}
         </AnimeButton>
       </div>
+
+      {error && (
+        <div className="px-3 py-2 rounded-xl bg-red-50/80 border border-red-200/70 text-xs text-red-600">
+          防打扰偏好加载失败：{error instanceof Error ? error.message : "请稍后重试"}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-twilight-600">
         <div className="rounded-xl bg-white/65 border border-white/60 p-3 space-y-2">
