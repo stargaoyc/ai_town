@@ -229,7 +229,7 @@ uv run pytest              # 单元 + 集成测试
 cd packages/frontend
 pnpm run lint              # oxlint + oxfmt --check
 pnpm run typecheck         # TypeScript 类型检查
-pnpm run test              # Vitest 单元测试
+pnpm run test:run          # Vitest 单元测试（单次运行）
 pnpm run build             # 生产构建验证
 ```
 

@@ -13,7 +13,6 @@ import pytest
 from fastapi import HTTPException
 from pytest import MonkeyPatch
 
-import src.api.messages as messages_module
 from src.api.messages import list_conversations
 from src.db.session import db as db_singleton
 
@@ -51,30 +50,10 @@ class FakeSessionCtx:
         pass
 
 
-class FakeRepo:
-    instances: list["FakeRepo"] = []
-
-    def __init__(self, session: FakeSession) -> None:
-        self.session = session
-        self.get_by_user_character_calls: list[tuple[str, UUID, str | None]] = []
-        FakeRepo.instances.append(self)
-
-    async def get_by_user_character(
-        self,
-        user_id: str,
-        character_id: UUID,
-        platform: str | None = None,
-    ) -> None:
-        self.get_by_user_character_calls.append((user_id, character_id, platform))
-        return None
-
-
 @pytest.fixture
 def fake_db(monkeypatch: MonkeyPatch) -> FakeSession:
-    FakeRepo.instances.clear()
     session = FakeSession()
     monkeypatch.setattr(db_singleton, "session", lambda: FakeSessionCtx(session))
-    monkeypatch.setattr(messages_module, "ConversationRepository", FakeRepo)
     return session
 
 
@@ -98,8 +77,12 @@ async def test_list_conversations_exact_query_uses_authed_user(fake_db: FakeSess
         character_id=str(_CHARACTER_ID),
         user_id="user-a",
     )
-    repo = FakeRepo.instances[-1]
-    assert repo.get_by_user_character_calls == [("user-a", _CHARACTER_ID, None)]
+    # 同时传入 character_id 与 user_id 时走统一 SQL 过滤（覆盖该用户在 web/qq 等全平台会话）
+    assert len(fake_db.executed_stmts) == 1
+    sql = _compiled_sql(fake_db.executed_stmts[0])
+    assert "user_id" in sql
+    assert "'user-a'" in sql
+    assert _CHARACTER_ID.hex in sql
 
 
 async def test_list_conversations_character_branch_filters_user(fake_db: FakeSession) -> None:

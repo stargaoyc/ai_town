@@ -86,16 +86,40 @@ class TestGenerateVideoClip:
                 return "https://cdn.example.com/out/clip.mp4"
 
         stub = VideoLLM()
+        spawned: list[str] = []
+
+        def _fake_spawn(coro: Any, name: str) -> None:
+            spawned.append(name)
+            coro.close()
+
+        monkeypatch.setattr("src.core.background.spawn_background", _fake_spawn)
         _patch_llm(monkeypatch, stub)
 
-        result = await media.generate_video_clip("猫追蝴蝶", frames=30)
+        result = await media.generate_video_clip(
+            "猫追蝴蝶",
+            frames=30,
+            character_id="01964000-0000-7000-8000-000000000001",
+        )
 
         assert result["success"] is True
         assert result["pending"] is True
         # 30 对齐到 8n+1 -> 33
         assert result["frames"] == 33
-        # 无 character_id 时不起后台任务，LLM 不应被调用
+        # 异步受理：立即返回回执并投递后台任务，不在当前协程同步轮询 LLM
         assert stub.calls == []
+        assert len(spawned) == 1 and "media.generate_video" in spawned[0]
+
+    async def test_missing_character_id_returns_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """缺少有效 character_id 时拒绝受理，防止产物无法归属角色记忆。"""
+
+        class VideoLLM:
+            async def generate_video(self, **kwargs: Any) -> str:
+                return "https://cdn.example.com/out/clip.mp4"
+
+        _patch_llm(monkeypatch, VideoLLM())
+        result = await media.generate_video_clip("猫追蝴蝶", frames=30)
+        assert result["success"] is False
+        assert "character_id" in result["error"]
 
     async def test_background_failure_is_swallowed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """后台半场轮询失败只记日志，不向调用方抛错"""

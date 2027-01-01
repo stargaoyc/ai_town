@@ -178,12 +178,21 @@ async def test_rehydrate_restores_world_state_from_snapshot(monkeypatch: MonkeyP
 
     await rehydration.rehydrate_states(cast(Redis, redis))
 
-    assert len(redis.hset_calls) == 1
-    key, mapping = redis.hset_calls[0]
-    assert key == "world:state"
-    assert mapping["tick_id"] == "1234"
-    assert mapping["weather"] == "rainy"
-    assert mapping["world_time"] == "2026-08-20T12:00:00+00:00"
+    # 同步回灌 world:state:time 与 world:state，并将 UTC TIMESTAMPTZ 归一化为 WORLD_TIMEZONE (+08:00)
+    calls_by_key = dict(redis.hset_calls)
+    assert set(calls_by_key) == {"world:state:time", "world:state"}
+    time_mapping = calls_by_key["world:state:time"]
+    assert time_mapping["tick_id"] == "1234"
+    assert time_mapping["world_time"] == "2026-08-20T20:00:00+08:00"
+    assert time_mapping["day_phase"] == "evening"
+    assert time_mapping["season"] == "summer"
+
+    state_mapping = calls_by_key["world:state"]
+    assert state_mapping["tick_id"] == "1234"
+    assert state_mapping["weather"] == "rainy"
+    assert state_mapping["world_time"] == "2026-08-20T20:00:00+08:00"
+    assert state_mapping["day_phase"] == "evening"
+    assert state_mapping["season"] == "summer"
 
 
 async def test_rehydrate_skips_existing_world_state(monkeypatch: MonkeyPatch) -> None:

@@ -438,8 +438,7 @@ async def test_memory_search(db):
 
 ```bash
 cd packages/frontend
-pnpm test                 # 单元 + 组件测试
-pnpm test:e2e             # E2E
+pnpm run test:run         # 单元 + 组件测试（单次运行，退出返回码；交互监听用 pnpm test）
 ```
 
 ### 8.3 覆盖率要求
@@ -484,7 +483,7 @@ curl -X POST http://localhost:8000/api/v1/admin/tick \
 ## 十、贡献流程
 
 1. Fork 仓库并创建分支：`feat/my-feature`
-2. 编写代码 + 测试，确保 `pytest` 与 `pnpm test` 通过
+2. 编写代码 + 测试，确保 `uv run pytest` 与 `pnpm run test:run` 通过
 3. `ruff check` 与 `mypy` 无报错
 4. 提交 PR，描述变更与动机
 5. 通过 Code Review 后合并

@@ -35,7 +35,7 @@ uv run mypy src/ tests/
 uv run pytest                 # 单元 + 集成（需 PG:5433 / Redis:6379 可达）
 
 # 前端（packages/frontend 下）
-pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run build
+pnpm run lint && pnpm run typecheck && pnpm run test:run && pnpm run build
 ```
 
 4. **Conventional Commits**：`<type>(<scope>): <摘要>`，详见 [AGENTS.md §5.4](AGENTS.md#54-git-提交规范)

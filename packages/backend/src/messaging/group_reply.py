@@ -6,8 +6,6 @@ import re
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from structlog import get_logger
-
 from src.messaging.reply_utils import (
     GROUP_REPLY_EMOTION_PROBABILITY,
     GROUP_REPLY_GREETING_PROBABILITY,
@@ -21,8 +19,6 @@ if TYPE_CHECKING:
 
     from src.db.repositories import CharacterRepository
     from src.llm import LLMClient, PromptTemplates
-
-logger = get_logger(__name__)
 
 # 匹配 [CQ:xxx,...] 码（OneBot 图片/表情/at 等）
 _CQ_CODE_PATTERN = re.compile(r"\[CQ:[^\]]+\]")
@@ -125,7 +121,7 @@ class GroupReplyMixin:
             return False, f"llm_no:{reason}"
 
         except Exception as e:
-            logger.warning(
+            service_mod.logger.warning(
                 "group_reply_judge_failed",
                 character_id=str(character_id),
                 error=str(e),
