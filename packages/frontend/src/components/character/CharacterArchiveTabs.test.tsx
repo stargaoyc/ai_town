@@ -80,4 +80,32 @@ describe("CharacterArchiveTabs", () => {
     render(<CharacterArchiveTabs characterId="char-err" />);
     expect(screen.getByText(/memory_fetch_failed/)).toBeTruthy();
   });
+
+  it("陪伴视角自动过滤历史遗留的 [工具调用] 原始字典记忆条目", () => {
+    useMemoriesMock.mockReturnValue({
+      isLoading: false,
+      isFetching: false,
+      error: null,
+      data: {
+        data: [
+          {
+            id: "mem-raw",
+            content: "[工具调用] shop.list_items({'category': 'food'}) → {'items': [",
+            importance: 6,
+            timestamp: "2026-12-30T10:00:00Z",
+          },
+          {
+            id: "mem-clean",
+            content: "去商店逛了逛食物区，看到有面包、饭团、蛋糕。",
+            importance: 3,
+            timestamp: "2026-12-30T10:05:00Z",
+          },
+        ],
+      },
+    });
+
+    render(<CharacterArchiveTabs characterId="char-filter" />);
+    expect(screen.queryByText(/\[工具调用\]/)).toBeNull();
+    expect(screen.getByText("去商店逛了逛食物区，看到有面包、饭团、蛋糕。")).toBeTruthy();
+  });
 });

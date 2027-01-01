@@ -366,8 +366,8 @@ class ChatContextMixin:
 
                         lines = []
                         for mem in memories[:12]:
-                            content = str(mem.get("content", ""))
-                            if not content:
+                            content = str(mem.get("content", "")).strip()
+                            if not content or content.startswith("[工具调用]"):
                                 continue
                             ts_tag = format_memory_time_tag(mem.get("timestamp"), include_time=True)
                             entry_text = f"{ts_tag}{content}"[:_COGNITION_ITEM_MAX_CHARS]

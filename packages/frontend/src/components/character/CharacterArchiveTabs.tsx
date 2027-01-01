@@ -77,6 +77,13 @@ export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
     [history.data?.data],
   );
 
+  const visibleMemories = useMemo(() => {
+    const raw = memories.data?.data ?? [];
+    if (isDirectorView) return raw;
+    // 陪伴视角隐藏历史遗留的 `[工具调用]` 原始字典脏条目，导演视角保留供排查
+    return raw.filter((mem) => !mem.content.trimStart().startsWith("[工具调用]"));
+  }, [memories.data?.data, isDirectorView]);
+
   return (
     <GlassCard hover={false} className="space-y-4">
       <div className="flex items-center justify-between flex-wrap gap-2">
@@ -111,10 +118,10 @@ export function CharacterArchiveTabs({ characterId }: { characterId: string }) {
         <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
           {memories.isLoading && !memories.data && <LoadingSpinner text="正在加载记忆..." />}
           {memories.error && !memories.data && <ErrorDisplay error={memories.error} />}
-          {!memories.isLoading && !memories.error && (memories.data?.data?.length ?? 0) === 0 && (
+          {!memories.isLoading && !memories.error && visibleMemories.length === 0 && (
             <EmptyState icon="💭" title="暂无记忆" />
           )}
-          {memories.data?.data?.map((mem) => (
+          {visibleMemories.map((mem) => (
             <div
               key={mem.id}
               className="p-3 rounded-xl bg-white/40 border border-white/30 hover:bg-white/60 transition-colors"

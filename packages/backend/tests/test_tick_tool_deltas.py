@@ -158,9 +158,49 @@ async def test_execute_tool_stages_memory_instead_of_committing(monkeypatch: pyt
     assert probe.count == 0
     staged = context["pending_tool_memories"]
     assert len(staged) == 1
-    assert staged[0]["content"].startswith("[工具调用] world.info")
+    assert not staged[0]["content"].startswith("[工具调用]")
+    assert "{" not in staged[0]["content"]
     assert staged[0]["location"] == "home"
     assert staged[0]["reason"] == "使用工具 world.info"
+    assert staged[0]["importance"] == 3
+
+
+def test_summarize_tool_memory_and_filter_legacy_tool_cues() -> None:
+    """工具记忆应输出自然语言摘要而非原始截断字典，回忆线索应屏蔽历史 [工具调用] 脏条目。"""
+    from src.core.character.react import summarize_tool_memory
+    from src.messaging.memory_cues import extract_memory_cues
+
+    shop_summary = summarize_tool_memory(
+        "shop.list_items",
+        {"category": "food"},
+        {
+            "items": [
+                {"item_id": "bread", "name": "面包", "current_price": 17},
+                {"item_id": "rice_ball", "name": "饭团", "current_price": 23},
+                {"item_id": "cake", "name": "蛋糕", "current_price": 55},
+            ]
+        },
+    )
+    assert "食物区" in shop_summary and "面包" in shop_summary and "{" not in shop_summary
+
+    buy_summary = summarize_tool_memory(
+        "shop.buy_item",
+        {"item_id": "cake", "quantity": 1},
+        {"item_name": "蛋糕", "quantity": 1, "total_price": 55},
+    )
+    assert "蛋糕" in buy_summary and "55 金币" in buy_summary and "{" not in buy_summary
+
+    cues = extract_memory_cues(
+        {
+            "recent_experiences": (
+                "- [10-28 15:00] [工具调用] shop.list_items({'category': 'food'}) → {'items': [{'name': '面包'}]}\n"
+                "- [10-28 15:05] 去商店逛了逛食物区，看到有面包、饭团、蛋糕。"
+            )
+        },
+        "商店食物区今天有新鲜的面包、饭团和蛋糕哦。",
+    )
+    assert all("[工具调用]" not in cue for cue in cues)
+    assert any("面包" in cue for cue in cues)
 
 
 class FakeMemoryRepo:

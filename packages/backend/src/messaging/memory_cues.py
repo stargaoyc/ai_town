@@ -105,6 +105,9 @@ def extract_memory_cues(context: dict[str, Any], reply_text: str, *, max_cues: i
             # 剔除时间前缀、待确认后缀与隔离 XML 标签，避免日期数字稀释重叠度
             cleaned = _MEMORY_CUE_TIME_PREFIX_RE.sub("", cleaned)
             cleaned = _MEMORY_CUE_TAG_RE.sub("", cleaned).replace("（近期情绪推测，待确认）", "").strip()
+            # 过滤历史遗留的工程态 `[工具调用]` 原始字典记录，避免内部字段泄漏到对话回忆标签
+            if cleaned.startswith("[工具调用]") or "{'items':" in cleaned or "': {" in cleaned:
+                continue
             if len(cleaned) < 4:
                 continue
             grams = meaningful_bigrams(cleaned)

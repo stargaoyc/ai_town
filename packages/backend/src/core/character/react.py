@@ -18,6 +18,115 @@ logger = get_logger(__name__)
 
 # 工具调用记忆默认重要度低于永久保留阈值（7），避免高频工具调用永久占满索引
 _TOOL_MEMORY_IMPORTANCE = 6
+_READONLY_TOOL_MEMORY_IMPORTANCE = 3
+
+_SHOP_CATEGORY_CN: dict[str, str] = {
+    "food": "食物",
+    "drink": "饮品",
+    "book": "书籍",
+    "toy": "玩具",
+    "medicine": "日用药品",
+    "clothing": "服饰",
+    "other": "杂货",
+}
+
+
+def summarize_tool_memory(tool_name: str, tool_args: Any, tool_result: Any) -> str:
+    """将 ReAct 工具调用结果格式化为自然语言情景记忆，避免原始 Python 字典截断泄漏到记忆与对话。"""
+    args = tool_args if isinstance(tool_args, dict) else {}
+    res = tool_result if isinstance(tool_result, dict) else {}
+
+    if tool_name == "shop.list_items":
+        cat = str(args.get("category") or "").strip().lower()
+        cat_label = f"{_SHOP_CATEGORY_CN.get(cat, cat)}区" if cat else "货架"
+        items = res.get("items")
+        if isinstance(items, list) and items:
+            names = [str(it.get("name") or it.get("item_id") or "").strip() for it in items if isinstance(it, dict)]
+            names = [n for n in names if n]
+            if names:
+                preview = "、".join(names[:4])
+                suffix = f"等共 {len(names)} 种商品" if len(names) > 4 else ""
+                return f"去商店逛了逛{cat_label}，看到有{preview}{suffix}。"
+        return f"去商店逛了逛{cat_label}，看了看在售的商品。"
+
+    if tool_name == "shop.get_item_details":
+        raw_item = res.get("item")
+        item: dict[str, Any] = raw_item if isinstance(raw_item, dict) else {}
+        item_name = str(item.get("name") or args.get("item_id") or "商品")
+        price = item.get("current_price")
+        price_part = f"，目前售价 {price} 金币" if price is not None else ""
+        return f"在商店细看了「{item_name}」的详情{price_part}。"
+
+    if tool_name == "shop.get_shop_categories":
+        return "在商店浏览了一遍各类商品分区。"
+
+    if tool_name == "shop.buy_item":
+        item_name = str(res.get("item_name") or args.get("item_id") or "东西")
+        qty = res.get("quantity") or args.get("quantity") or 1
+        total = res.get("total_price")
+        cost_part = f"，花了 {total} 金币" if total is not None else ""
+        return f"在商店买了 {qty} 份「{item_name}」{cost_part}。"
+
+    if tool_name == "shop.sell_item":
+        item_name = str(res.get("item_name") or args.get("item_id") or "物品")
+        qty = res.get("quantity") or args.get("quantity") or 1
+        total = res.get("total_price")
+        gain_part = f"，换回了 {total} 金币" if total is not None else ""
+        return f"在商店卖出了 {qty} 份「{item_name}」{gain_part}。"
+
+    if tool_name == "social.give_gift":
+        item_name = str(res.get("item_name") or args.get("item_id") or "一份小礼物")
+        return f"把「{item_name}」当作礼物送给了朋友。"
+
+    if tool_name == "social.invite_date":
+        scene = str(res.get("scene_id") or args.get("scene_id") or "小镇里")
+        if res.get("accepted"):
+            return f"约朋友一起去 {scene} 逛逛，对方开心地答应了。"
+        return f"想约朋友去 {scene} 逛逛，不过对方暂时不太方便。"
+
+    if tool_name == "social.resolve_conflict":
+        return "试着和朋友把之前的误会说开，气氛缓和了不少。"
+
+    if tool_name == "knowledge.query_kb":
+        query = str(args.get("query") or "").strip()[:30]
+        results = res.get("results")
+        titles = (
+            [str(r.get("title") or "").strip() for r in results[:2] if isinstance(r, dict)]
+            if isinstance(results, list)
+            else []
+        )
+        titles = [t for t in titles if t]
+        topic = f"关于「{query}」的" if query else ""
+        detail = f"（查到了{'、'.join(titles)}）" if titles else ""
+        return f"翻阅了{topic}小镇设定资料{detail}。"
+
+    if tool_name == "knowledge.list_categories":
+        return "翻看了小镇设定资料的目录分类。"
+
+    if tool_name == "media.draw_image":
+        prompt_text = str(res.get("prompt") or args.get("prompt") or "").strip()[:40]
+        return f"画了一幅关于「{prompt_text}」的画。" if prompt_text else "随手画了一幅小画。"
+
+    if tool_name == "media.generate_video":
+        prompt_text = str(res.get("prompt") or args.get("prompt") or "").strip()[:40]
+        return f"构思并开始制作一段关于「{prompt_text}」的小短片。" if prompt_text else "构思并开始制作一段小短片。"
+
+    if tool_name.startswith("world."):
+        weather = str(res.get("weather") or "").strip()
+        scene_name = str(res.get("name") or "").strip()
+        if scene_name:
+            return f"留意了一下「{scene_name}」的开放情况与周边去处。"
+        if weather:
+            return f"留意了一下小镇此刻的天气情况（{weather}）。"
+        return "留意了一下小镇此刻的环境动态。"
+
+    if tool_name.startswith("self_info."):
+        return "静下心回忆了一下近期的经历与身边朋友的关系。"
+
+    msg = str(res.get("message") or "").strip()
+    if msg:
+        return msg[:160]
+    return "顺手查了些手头需要的信息。"
 
 
 class ReactMixin:
@@ -160,12 +269,15 @@ class ReactMixin:
                     tool_name=tool_name,
                 )
             else:
+                summary_text = summarize_tool_memory(tool_name, tool_args, tool_result)
+                is_mutating = bool(result.get("state_mutating")) or tool_name.startswith("media.")
                 context.setdefault("pending_tool_memories", []).append(
                     {
-                        "content": f"[工具调用] {tool_name}({tool_args}) → {str(tool_result)[:500]}",
+                        "content": summary_text,
                         "location": context["state"].get("location"),
                         "reason": f"使用工具 {tool_name}",
                         "mood": context["state"].get("mood"),
+                        "importance": _TOOL_MEMORY_IMPORTANCE if is_mutating else _READONLY_TOOL_MEMORY_IMPORTANCE,
                     }
                 )
         else:
@@ -352,7 +464,7 @@ class ReactMixin:
                 item["content"],
                 action_id="use_tool",
                 location=item["location"],
-                importance=_TOOL_MEMORY_IMPORTANCE,
+                importance=int(item.get("importance") or _TOOL_MEMORY_IMPORTANCE),
                 character_name=context["character"].name,
                 reason=item["reason"],
                 mood=item["mood"],
