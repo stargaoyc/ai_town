@@ -428,13 +428,13 @@ CREATE INDEX idx_conv_char             ON conversations (character_id);
 
 ### 3.10 world_events（世界变更事件，差分记录）
 
-> **事件溯源 + 定期快照架构（v3 修复）**：
-> - `world_events`：差分事件（高频，仅状态变化时写入），每 N Tick 记录各维度变更
-> - `world_snapshots`：完整状态快照（低频，每 1000 Tick 存一次），冷启动恢复用
+> **事件溯源与定期快照**：
+> - `world_events`：差分事件（高频，仅状态变化时写入），记录各维度变更
+> - `world_snapshots`：完整状态快照（低频），冷启动恢复用
 > - 冷启动恢复：加载最新快照 → 回放之后的增量事件 → 恢复状态（启动时间恒定）
 >
-> ⚠️ **幂等性保证（0006 迁移扩展）**：`UNIQUE(tick_id, event_type, event_key)` 三元组保证同类型多事件（如不同角色入场）各自幂等。
-> `add_batch` 使用 `INSERT ... ON CONFLICT DO NOTHING`，服务重启 / Tick 重试时自动跳过已存在事件。
+> **幂等性保证**：`UNIQUE(tick_id, event_type, event_key)` 三元组保证同类型多事件（如不同角色入场）各自幂等。
+> `add_batch` 使用 `INSERT ... ON CONFLICT DO NOTHING`，服务重启或 Tick 重试时自动跳过已存在事件。
 
 ```sql
 CREATE TABLE world_events (
@@ -443,13 +443,13 @@ CREATE TABLE world_events (
     event_type  TEXT NOT NULL,                           -- time/weather/scene/resource/event
     payload     JSONB NOT NULL,                          -- 变更内容（仅差分）
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    event_key   VARCHAR(100) NOT NULL DEFAULT 'default',  -- 0006 新增：同类事件细分键
-    UNIQUE (tick_id, event_type, event_key)              -- 幂等约束（0006 扩展）
+    event_key   VARCHAR(100) NOT NULL DEFAULT 'default',  -- 同类事件细分键
+    UNIQUE (tick_id, event_type, event_key)              -- 幂等约束
 );
 
 CREATE INDEX idx_world_events_tick        ON world_events (tick_id);
 CREATE INDEX idx_world_events_type_time   ON world_events (event_type, created_at DESC);
-CREATE INDEX idx_world_events_created_at  ON world_events (created_at);  -- 0014 新增：保留策略 DELETE 范围扫描
+CREATE INDEX idx_world_events_created_at  ON world_events (created_at);  -- 保留策略 DELETE 范围扫描
 ```
 
 ### 3.11 world_snapshots（世界快照，冷启动恢复）
@@ -728,7 +728,7 @@ class MemoryEpisode(Base):
         ForeignKey("characters.id", ondelete="CASCADE"), primary_key=True
     )
     content: Mapped[str] = mapped_column(String)
-    embedding: Mapped[list[float] | None] = mapped_column(HALFVEC(settings.embedding_dim))  # 维度与 EMBEDDING_DIM 对齐：与 0005 迁移对齐
+    embedding: Mapped[list[float] | None] = mapped_column(HALFVEC(settings.embedding_dim))  # 维度与 EMBEDDING_DIM 自动同步
     importance: Mapped[int] = mapped_column(Integer, default=5)
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     action_id: Mapped[str | None]
