@@ -17,8 +17,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from uuid6 import uuid7
 
 from src.core.reconcile import collect_drift, run_reconciliation
+from src.core.rehydration import character_state_mapping
 from src.core.state_codec import encode_state_mapping
 from src.db.models import Character, CharacterState
+from src.modules.town.loader import SceneLoader
 
 
 @asynccontextmanager
@@ -96,14 +98,17 @@ class TestUnidirectionalReconciliation:
         key = f"char:{state.character_id}:state"
         await it_redis.hset(
             key,
-            mapping=encode_state_mapping(  # type: ignore[arg-type]
-                {"location": "park", "stamina": 90, "money": 500, "inventory": {}}
-            ),
+            mapping=character_state_mapping(state),  # type: ignore[arg-type]
         )
+        await it_redis.hset(SceneLoader.VISITORS_KEY, "park", "1")
+        await it_redis.sadd(SceneLoader.SCENE_CHARACTERS_KEY.format(scene_id="park"), str(state.character_id))
 
         stats = await run_reconciliation(it_redis, lambda: _session_ctx(it_session))
 
         assert stats["repairs"] == 0
+        assert stats["value_drift"] == 0
+        assert stats["missing_keys"] == 0
+        assert stats["scene_visitors_repairs"] == 0
         await it_session.refresh(state)
         assert state.stamina == 90
 
