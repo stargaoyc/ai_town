@@ -3235,6 +3235,140 @@
         }
       }
     },
+    "/api/v1/admin/characters/import": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Import Character Card",
+        "description": "导入角色卡 YAML 文件（同名角色默认仅热更静态档案，传 reset_state=True 重置状态）。",
+        "operationId": "import_character_card_api_v1_admin_characters_import_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Payload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Import Character Card Api V1 Admin Characters Import Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/characters/import-batch": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Import Characters Batch",
+        "description": "批量导入角色卡（多角色 YAML，用 --- 分隔；单条包裹 SAVEPOINT 互不影响）。",
+        "operationId": "import_characters_batch_api_v1_admin_characters_import_batch_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Payload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlexibleOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/characters/{character_id}": {
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Delete Character",
+        "description": "删除角色及其所有相关数据（仅 admin，依赖 PG ON DELETE CASCADE 自动级联并清理 Redis 缓存）。",
+        "operationId": "delete_character_api_v1_admin_characters__character_id__delete",
+        "parameters": [
+          {
+            "name": "character_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Character Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlexibleOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/admin/tick": {
       "post": {
         "tags": [
@@ -3372,140 +3506,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AdminStatusOut"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/admin/characters/import": {
-      "post": {
-        "tags": [
-          "admin"
-        ],
-        "summary": "Import Character Card",
-        "description": "导入角色卡 YAML 文件（同名角色默认仅热更静态档案，传 reset_state=True 重置状态）。",
-        "operationId": "import_character_card_api_v1_admin_characters_import_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": true,
-                "type": "object",
-                "title": "Payload"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Import Character Card Api V1 Admin Characters Import Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/admin/characters/import-batch": {
-      "post": {
-        "tags": [
-          "admin"
-        ],
-        "summary": "Import Characters Batch",
-        "description": "批量导入角色卡（多角色 YAML，用 --- 分隔；单条包裹 SAVEPOINT 互不影响）。",
-        "operationId": "import_characters_batch_api_v1_admin_characters_import_batch_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": true,
-                "type": "object",
-                "title": "Payload"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FlexibleOut"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/admin/characters/{character_id}": {
-      "delete": {
-        "tags": [
-          "admin"
-        ],
-        "summary": "Delete Character",
-        "description": "删除角色及其所有相关数据（仅 admin，依赖 PG ON DELETE CASCADE 自动级联并清理 Redis 缓存）。",
-        "operationId": "delete_character_api_v1_admin_characters__character_id__delete",
-        "parameters": [
-          {
-            "name": "character_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid",
-              "title": "Character Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FlexibleOut"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }

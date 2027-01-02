@@ -222,6 +222,7 @@ class LLMClient(EmbeddingMixin, MediaGenerationMixin, StructuredOutputMixin):
                 completion_tokens=completion_tokens,
                 total_tokens=total_tokens,
                 cost=cost,
+                cached_tokens=cached_tokens,
             )
             self._record_chat_metrics(used_model, elapsed, prompt_tokens, completion_tokens, cached_tokens, cost)
             set_genai_span_attributes(
@@ -352,6 +353,7 @@ class LLMClient(EmbeddingMixin, MediaGenerationMixin, StructuredOutputMixin):
                 completion_tokens=completion_tokens,
                 total_tokens=total_tokens,
                 cost=cost,
+                cached_tokens=cached_tokens,
             )
             self._record_chat_metrics(used_model, elapsed, prompt_tokens, completion_tokens, cached_tokens, cost)
             set_genai_span_attributes(

@@ -97,9 +97,10 @@ class LLMUsage:
     completion_tokens: int
     total_tokens: int
     cost: float
+    cached_tokens: int = 0
 
 
-EMPTY_USAGE = LLMUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0, cost=0.0)
+EMPTY_USAGE = LLMUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0, cost=0.0, cached_tokens=0)
 
 
 def _strip_json_fences(raw: str) -> str:
