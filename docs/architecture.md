@@ -57,7 +57,7 @@ AI Town 是由大语言模型驱动的多智能体虚拟小镇与长期陪伴引
 | 用户私人记忆 | PostgreSQL `person_memories`、`person_memory_entries` | 按 `(character_id, user_id)` 隔离；支持遗忘、纠正、原句溯源与一键「重新认识」重置水位线 |
 | 配置与工具开关 | `.env` + `configs/*.yaml` + Redis `config:overrides` / `tools:enabled` | 热更新后通过 `aitown:events:config.updated` 广播至全部副本 |
 
-## 3. 核心运行闭环
+## 3. 核心运行链路
 
 ### 3.1 World Tick（世界演化）
 
@@ -70,7 +70,7 @@ AI Town 是由大语言模型驱动的多智能体虚拟小镇与长期陪伴引
 1. **事件驱动唤醒与分片**：`character_tick_loop` 先经 `char:wakeup:schedule`（Redis ZSet）筛选到期角色，再按 `blake2b` 分片投递给对应 `CharacterActor` 的串行 FIFO 邮箱。
 2. **前置轻量预检与 System 1 快路径**：不触发 Embedding 与 LLM，先检查进行中动作耗时门控（`SKIP_BUSY`）与硬生理/作息稳态规则（极度疲惫、极度饥饿、低电量、睡眠时段直接输出确定性 `SYSTEM1` 决策）。
 3. **System 2 深度感知与 ReAct**：拉取两级短 TTL 缓存的 Hybrid RRF 记忆、轻图关系事实、信念加权场景引力推荐（`scene_gravity.py`）与分层 Prompt（静态人设前缀激活 Prefix Caching）；若决策为 `use_tool` 则进入有界 ReAct 循环，校验内外层结果并捕捉 PIANO 预期偏差（`action_discrepancies`）。
-4. **单事务执行与补偿**：在单个 PG 事务内提交 `ActionRecord`、`CharacterState`（CAS + 连续二维情绪演化）、`CharacterStateHistory`、`Plan` 变更、`OutboxEvent` 及 ReAct 暂存的送礼/关系/工具记忆；若失锁或回滚则自动归还预扣的限量微事件与常规市场商品库存。
+4. **单事务执行与补偿**：在单个 PG 事务内提交 `ActionRecord`、`CharacterState`（CAS + 连续二维情绪演化）、`CharacterStateHistory`、`Plan` 变更、`OutboxEvent` 及 ReAct 暂存的送礼/关系/自然语言工具记忆摘要（`summarize_tool_memory`，避免原始字典截断污染记忆与陪伴视图）；若失锁或回滚则自动归还预扣的限量微事件与常规市场商品库存。
 5. **记忆沉淀与群体动力学**：经显著性门禁与写前防投毒准入后写入 `memory_episodes`，随后触发反思检查、一手传闻扩散（禁止二跳洗白）及前置有效收件人门控的主动分享。
 
 ### 3.3 用户对话与隐私隔离

@@ -46,7 +46,7 @@
 | `content` | 自然语言描述（"小明在咖啡店工作了 2 小时"） |
 | `embedding` | 半精度向量（`halfvec`，默认 2048 维，与 `EMBEDDING_DIM` 对齐；启动时自动同步物理列与 HNSW 索引，上限 4000 维） |
 | `importance` | 1–10 重要程度，影响检索权重。默认固定为 5；启用 `MEMORY_LLM_SCORING_ENABLED=true` 后由 LLM 按情感强度/关系影响/稀缺性/后续影响评分 |
-| `source_type` | `action` / `conversation` / `gossip` / `archive`（传闻为第二手记忆，归档为压缩产物） |
+| `source_type` | `action` / `conversation` / `reflection` / `event` / `gossip` / `archive`（传闻为第二手记忆，归档为压缩产物） |
 | `related_characters` | 涉及的其他角色 ID |
 | `location` | 发生地点 |
 | `is_reflected` | 是否已被反思吸收 |
@@ -79,7 +79,7 @@
 | `priority` | 优先级 1-5，影响决策权重 |
 | `deadline` | 截止时间 |
 | `progress` | 进度 0-100（决策后按标题二元组重叠自动推进） |
-| `plan_date` | daily 计划幂等键（精确日期，0022 迁移） |
+| `plan_date` | daily 计划幂等键（精确日期，见 `0002_memory_and_cognition` 终态迁移） |
 
 详细 DDL 见 [数据模型设计](data-model.md)。
 
@@ -100,8 +100,8 @@
    ORDER BY embedding <=> :q_vec
    LIMIT :top_k
         ↓
-   按时间衰减 + 重要度重排序
-   final_score = sim_score * w1 + recency * w2 + importance * w3
+   按混合打分（语义 0.6 + 重要度 0.25 + 热点召回对数加成）× 30 天指数时间衰减重排
+   + 同场邻里 1-hop GIN 共同经历补充召回 + 四信号 RRF (k=60) 融合
         ↓
    注入 LLM 上下文
 ```

@@ -22,7 +22,7 @@
 | 原生 AsyncOpenAI 网关 | 零 LangChain 依赖，复用持久连接池、双档路由（`MODEL_CHAT` / `MODEL_UTILITY`）、静态前缀分层以利用 Prefix Caching、递归 Pydantic Schema 校验、按能力隔离的 Lua 原子熔断器与跨零点预留预算 |
 | 声明式 World Pack | 动作规则、结构化前置谓词（Pydantic `extra="forbid"`，零 `eval()`）、场景与角色卡全面外置至 YAML（支持 `WORLD_PACK_DIR` 与离线校验脚本） |
 | 离线预览与评测 | 启用 `LLM_MOCK_ENABLED=true` 或 `docker-compose.demo.yml` 即可无 API Key 启动预览；内置离线架构基准（`scripts/eval_architecture.py`）与行为认知评测（`scripts/eval_behavior.py`） |
-| 本地工具与 ReAct | 18 个进程内 async 工具（`shop` / `knowledge` / `social` / `world` / `self_info` / `media`），支持 Redis 动态启停与参数范围校验 |
+| 本地工具与 ReAct | 18 个进程内 async 工具（`shop` / `knowledge` / `social` / `world` / `self_info` / `media`），支持 Redis 动态启停、参数白名单注入与自然语言工具记忆摘要 |
 | 可观测性 | OpenTelemetry（GenAI 语义约定 + Collector 尾采样）、Langfuse、Prometheus、Grafana、Jaeger 与 Loki |
 | 多端接入与可插拔语音 | Web 前端支持 WebSocket 流式输出、SSE（`POST /api/v1/messages/send/stream`）、REST 降级、本轮无痕模式及 OpenAI Audio Speech 兼容 TTS；QQ 支持 OneBot v11/v12 反向 WS |
 | 2D 小镇视图与回放 | 内置 SVG 2D 小镇视图（`/map` + `GET /api/v1/town/map` + `GET /api/v1/town/replay`），支持昼夜天气渲染、6h/24h/72h 轨迹回放、广场公告与礼赠介入 |
@@ -110,13 +110,15 @@ cd packages/backend
 uv sync
 cp ../../.env.example .env
 # 编辑 .env，至少填写 DATABASE_URL / REDIS_URL / OPENAI_API_KEY / JWT_SECRET
-alembic upgrade head
-uvicorn src.main:app --reload --port 8000
+# 若基础设施由根目录 docker compose up -d postgres redis 启动，PG 宿主机端口为 5433
+uv run alembic upgrade head
+uv run uvicorn src.main:app --reload --port 8000
 
 # 前端（新终端）
 cd packages/frontend
 pnpm install
 pnpm dev                         # http://localhost:5173
+pnpm run test:run                # 单次运行 Vitest 测试（非 watch 模式）
 ```
 
 ### 使用本地免费模型（Ollama / LM Studio / vLLM）
@@ -154,7 +156,7 @@ MODEL_EMBEDDING=qwen3-embedding:8b
 AI Town 通过 OneBot v11/v12 协议接入 QQ，支持私聊、群聊与主动分享推送：
 
 - **OneBot 反向 WebSocket 接入**：后端在 `/ws/onebot/v12` 暴露 WebSocket 服务端，由 OneBot 实现（NapCat / Lagrange 等）作为客户端主动反连，无需后端暴露公网入口。
-- **群聊智能回复**：默认 `ONEBOT_GROUP_AT_ONLY=false`，角色会读取所有群消息，按三层策略决策是否回复；被 @ 时则始终回复。
+- **群聊智能回复**：默认 `ONEBOT_GROUP_AT_ONLY=false`，角色会读取所有群消息，按关键词/启发式/轻量 LLM 相关性判定策略决策是否回复（判定异常时 fail-closed 保持沉默）；被 @ 时则始终回复。
   > 隐私提示：智能回复模式会将群消息内容发送给所配置的 LLM 服务用于回复决策。若群成员对消息出域敏感，请设为 `ONEBOT_GROUP_AT_ONLY=true`。
 - **多段回复**：长回复按段落拆分发送，段间附带打字间隔，单段上限 500 字符。
 - **主动分享推送**：角色在 Tick 中产生 `proactiveShareIntent` 时，主动推送分享文案到 QQ。
@@ -261,7 +263,7 @@ ai-town/
 |------|------|
 | 状态驱动 | LLM 是决策和生成能力，不是状态真相源；所有状态变更由代码执行 |
 | 事实优先 | 所有可追溯事实必须落到行为记录或明确的状态字段中 |
-| 闭环演化 | 行为沉淀为记忆 → 记忆影响未来决策 → 形成可追溯的生活轨迹 |
+| 自演化循环 | 行为沉淀为记忆 → 记忆影响未来决策 → 形成可追溯的生活轨迹 |
 | 模块解耦 | 核心引擎与功能模块分离，模块可独立开关、独立升级 |
 | 可观测性 | 埋点即契约，所有关键路径必须有 Trace 覆盖 |
 
@@ -358,7 +360,7 @@ ONEBOT_DEFAULT_CHARACTER_ID=01964000-...   # 必填
 ONEBOT_SELF_ID=123456789
 ONEBOT_GROUP_AT_ONLY=false
 ONEBOT_GROUP_CHARACTER_MAP={}
-ONEBOT_ACCESS_TOKEN=                       # 生产环境建议配置
+ONEBOT_ACCESS_TOKEN=                       # 生产环境（ENVIRONMENT=production）强制必填，缺失拒绝启动
 ```
 
 ---

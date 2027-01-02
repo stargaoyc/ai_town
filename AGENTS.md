@@ -95,7 +95,7 @@
 
 ### 2.5 类型检查与豁免约定
 
-全库 `mypy --strict` 当前 **0 错误**（310 文件），新增代码必须保持清零：
+全库 `mypy --strict` 当前 **0 错误**（318 文件），新增代码必须保持清零：
 
 | 约定 | 说明 |
 |------|------|
@@ -225,16 +225,18 @@ uv run pytest              # 单元 + 集成测试
 cd packages/frontend
 pnpm run lint              # oxlint + oxfmt 检查
 pnpm run typecheck         # TypeScript 类型检查
+pnpm run test:run          # Vitest 单次测试（不进入 watch 模式）
+pnpm run build             # 生产构建检查
 ```
 
 ### 5.3 完整验证（提交前）
 
 ```bash
 # 后端
-cd packages/backend && uv run ruff check && uv run ruff format --check src/ tests/ && uv run mypy && uv run pytest
+cd packages/backend && uv run ruff check && uv run ruff format --check src/ tests/ && uv run mypy src/ tests/ && uv run pytest
 
 # 前端
-cd packages/frontend && pnpm run lint && pnpm run typecheck
+cd packages/frontend && pnpm run lint && pnpm run typecheck && pnpm run test:run && pnpm run build
 ```
 
 > 任何一项不通过，不得提交。修复后重新运行全部命令。

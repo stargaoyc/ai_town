@@ -150,7 +150,7 @@ def resolve_duration(action: Action, decision: Decision, state: WorldState) -> i
 
 ### 3.1 职责
 
-每个角色独立执行"感知→决策→执行→沉淀"闭环。角色之间通过 Redis 锁互斥，确保同一角色不被并发推进。
+每个角色独立执行"感知→决策→执行→沉淀"周期。角色之间通过 Actor 串行邮箱与 Redis 锁互斥，确保同一角色不被并发推进。
 
 ### 3.2 执行阶段（双系统认知）
 
@@ -170,7 +170,7 @@ def resolve_duration(action: Action, decision: Decision, state: WorldState) -> i
    ├─ 输入：分层 Prompt（静态人设前缀激活 Prefix Caching）+ 候选动作 + 感知上下文
    ├─ 模型：chat 档位（MODEL_CHAT）
    └─ 输出：结构化决策 { action, reason, params, duration, planChanges, proactiveShareIntent }
-            若 action == "use_tool" 则进入有界 ReAct 工具循环并记录预期偏差
+            若 action == "use_tool" 则进入有界 ReAct 工具循环（工具结果经 summarize_tool_memory 转为自然语言记忆，并记录预期偏差）
         ↓
 ④ 事务落库与热缓存刷新
    ├─ 单一 PG 事务：CAS 更新 character_states（含二维情绪演化）、写 action_records、

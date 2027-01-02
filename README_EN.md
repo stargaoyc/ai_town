@@ -114,7 +114,7 @@ uv run pytest -q
 # Frontend
 cd ../frontend
 pnpm install
-pnpm run lint && pnpm run typecheck && pnpm test -- --run
+pnpm run lint && pnpm run typecheck && pnpm run test:run && pnpm run build
 ```
 
 ---
