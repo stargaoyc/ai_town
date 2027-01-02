@@ -31,9 +31,9 @@ docker compose up -d postgres redis
 ```bash
 cd packages/backend
 uv sync                           # 安装依赖
-cp ../../.env.example .env        # 填写密钥
-alembic upgrade head              # 数据库迁移
-uvicorn src.main:app --reload --port 8000
+cp ../../.env.example .env        # 填写密钥（若 PG 由 docker compose 启动，宿主机端口为 5433）
+uv run alembic upgrade head       # 数据库迁移
+uv run uvicorn src.main:app --reload --port 8000
 ```
 
 访问 `http://localhost:8000/docs` 查看 Swagger UI。
@@ -203,7 +203,7 @@ class MemoryEpisode(Base):
 
 ### 4.4 事务化最佳实践
 
-**Action 执行闭环**严禁在数据库事务内等待外部 LLM/Embedding HTTP RTT：先在 PG 单事务内完成状态 CAS、行为记录与 Outbox 落库，提交后再经 `fenced_state_write` 刷新 Redis 热缓存；情景记忆以 `materialized=False` 异步交由 `EmbeddingWorker` 批量向量化：
+**Action 执行链路**严禁在数据库事务内等待外部 LLM/Embedding HTTP RTT：先在 PG 单事务内完成状态 CAS、行为记录与 Outbox 落库，提交后再经 `fenced_state_write` 刷新 Redis 热缓存；情景记忆以 `materialized=False` 异步交由 `EmbeddingWorker` 批量向量化：
 
 ```python
 async def execute_action(db: DB, redis: Redis, lock_key: str, lock_token: str, character_id, decision):

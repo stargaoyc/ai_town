@@ -10,7 +10,7 @@
 | ---------- | --------------- | ----- | ----------------------------------------------------------- |
 | UI 渲染    | React           | 19.2  | 并发特性 + Actions                                          |
 | 类型       | TypeScript      | 7.0   | 类型系统                                                    |
-| 构建       | Vite (Rolldown) | 8.1   | Rust 内核极速构建                                           |
+| 构建       | Vite (Rolldown) | 8.1   | Rust 内核构建与打包                                         |
 | 编译器     | React Compiler  | 1.0   | 自动记忆化，免手写 useMemo/useCallback                      |
 | 路由       | TanStack Router | 1.170 | 类型安全路由，文件路由                                      |
 | 服务端状态 | TanStack Query  | 5.101 | 缓存、重试、增量失效与乐观更新                              |
@@ -55,7 +55,7 @@ const { promise, resolve, reject } = Promise.withResolvers<string>();
 
 ### oxlint + oxfmt 配置
 
-oxlint 与 oxfmt 使用同一配置文件（oxlint.json 或 biome.json），共享规则：
+oxlint 使用 `oxlint.json`，oxfmt 使用 `.oxfmtrc.json`（搭配 `.oxfmtignore`）：
 
 ```json
 // oxlint.json

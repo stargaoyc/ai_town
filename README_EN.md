@@ -1,16 +1,16 @@
-# AI Town — Living Multi-Agent Virtual Town & Companion Engine
+# AI Town
 
 <p align="center">
-  <strong><a href="README.md">简体中文</a></strong> · <strong>English</strong>
+  <a href="README.md">简体中文</a> · <strong>English</strong> · <a href="docs/architecture.md">Architecture</a> · <a href="docs/api-spec.md">API Spec</a> · <a href="docs/deployment.md">Deployment</a>
 </p>
 
-> A persistent, LLM-driven multi-agent virtual town where autonomous AI characters live, remember, reflect, plan, socialize, and build long-term companionship with you over Web and QQ (OneBot v11/v12).
+An LLM-driven multi-agent virtual town and long-term companion engine. Autonomous characters follow daily schedules, accumulate persistent memories, reflect, plan, and socialize across 12 town locations while interacting with users over Web and QQ (OneBot v11/v12).
 
-**Core Philosophy**: *Not on-demand chatbots, but inhabitants with lives of their own.* Every reply is grounded in what the character actually experienced in town—even while you were away.
+**Design Principle**: Character state and memory are persisted and mutated by application code, not fabricated inside a single prompt turn. Replies are grounded in recorded town events, memories, and relationships, and the simulation continues to advance while users are offline.
 
 ---
 
-## Architecture Highlights
+## Architecture Overview
 
 AI Town uses a four-plane architecture designed for both single-container local runs and horizontally scaled production deployments (see [ADR-0004](docs/adr/0004-postgresql-as-source-of-truth.md) and the [RFC Index](docs/rfc/README.md)):
 
@@ -40,9 +40,9 @@ AI Town uses a four-plane architecture designed for both single-container local 
 | **Native `AsyncOpenAI` Unified Gateway** | Zero LangChain runtime dependency. Persistent HTTP keep-alive connection pools, dual-tier model routing (`MODEL_CHAT` + optional low-cost `MODEL_UTILITY`), multi-source cooldown fallback, recursive Pydantic structured-output validation, Prefix-Cache-friendly prompt layering, capability-isolated Lua circuit breakers (`chat`/`embed`/`media`), and UTC-midnight-safe atomic budget reservations. |
 | **Token-Level Streaming Chat & Pluggable TTS** | Real-time streaming over both WebSocket (`/ws/chat/{id}` with `reply_start` / `reply_delta` / `reply` frames) and HTTP SSE (`POST /api/v1/messages/send/stream`), plus OpenAI Audio Speech-compatible TTS (`POST /api/v1/characters/{id}/speak`) wired to character `voice_preset`. |
 | **Interactive 2D Town Map & Time-Travel Replay** | Live SVG 2D town canvas (`/map`) with day/night & weather ambience, 12 interconnected scenes, travel-time road overlays, live character avatars/moods/actions, quick dispatch, and a `6h / 24h / 72h` time-travel replay bar (`GET /api/v1/town/replay`). |
-| **Bi-Temporal Memory, Admission Control & Sleep Consolidation** | PostgreSQL 18 HASH-partitioned `memory_episodes` with `halfvec` HNSW + RRF lexical reranking + access-count anti-decay, bi-temporal `person_memory_entries` conflict invalidation, pre-write delayed-injection admission control, sleep-time cognitive consolidation, continuous Valence-Arousal emotion dynamics, and asymmetric relations. |
-| **Declarative World Packs & Open Interop** | Zero-`eval()` Pydantic-validated `actions.yaml` + `WORLD_PACK_DIR` modding support, plus standard A2A Agent Card discovery (`GET /.well-known/agent.json` and `/api/v1/characters/{id}/agent-card`) and idle Eco auto-pause (`IDLE_AUTOPAUSE_MINUTES`). |
-| **Zero-Key Demo & Dual Eval Suite** | Set `LLM_MOCK_ENABLED=true` to launch the complete town loop locally without any API key. Includes offline benchmarks for both systems (`scripts/eval_architecture.py`) and agent cognition/safety (`scripts/eval_behavior.py`). |
+| **Bi-Temporal Memory, Provenance & Safety** | PostgreSQL 18 16-way HASH-partitioned `memory_episodes` with `halfvec` HNSW + 4-signal RRF reranking + access-count anti-decay; bi-temporal `character_facts` & `person_memory_entries` with verbatim `source_quote` provenance and derived-summary cleanup; pre-write injection admission, deterministic crisis safety circuit (`CrisisGuard`), incognito mode isolation, sleep consolidation, and continuous Valence-Arousal emotion dynamics. |
+| **In-Process Tooling, Declarative World Packs & Open Interop** | Zero-`eval()` Pydantic-validated `actions.yaml` + `WORLD_PACK_DIR` customization; 18 in-process async tools with parameter allowlists, server-side state injection, and natural-language ReAct tool memory summaries; optional A2A 1.0 Agent Card discovery (`/.well-known/agent.json`) and idle Eco auto-pause (`IDLE_AUTOPAUSE_MINUTES`). |
+| **Dual-View Web Client, Zero-Key Demo & Dual Eval Suite** | React 19 web app split by RBAC into a clean resident companion view and a director/ops console. Set `LLM_MOCK_ENABLED=true` or use `docker-compose.demo.yml` to run locally without API keys. Includes offline benchmarks for systems efficiency (`scripts/eval_architecture.py`) and agent cognition/safety (`scripts/eval_behavior.py`). |
 | **Production Observability** | OpenTelemetry GenAI Semantic Conventions + tail-sampling, Langfuse LLM tracing, Prometheus scraping for both `api` and `worker` (`:8001/metrics`), cross-instance Alertmanager rules, Grafana dashboards, and rotating Loki logs. |
 
 ---
@@ -56,7 +56,9 @@ AI Town uses a four-plane architecture designed for both single-container local 
 
 ```bash
 docker compose -f docker-compose.demo.yml up -d
-# Open http://localhost:80 (demo login: admin / admin123)
+# Open http://localhost:80
+#   Director console : admin / admin123
+#   Companion view   : resident / resident123 (or one-click guest login)
 ```
 
 ### 1. Docker Compose (All-in-One)

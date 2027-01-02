@@ -1,12 +1,38 @@
-# AI Town — AI小镇陪伴智能体
+# AI Town
 
 <p align="center">
-  <strong>简体中文</strong> · <strong><a href="README_EN.md">English</a></strong>
+  <strong>简体中文</strong> · <a href="README_EN.md">English</a> · <a href="docs/architecture.md">架构设计</a> · <a href="docs/api-spec.md">API 文档</a> · <a href="docs/deployment.md">部署指南</a>
 </p>
 
-> 基于大语言模型的多智能体虚拟小镇引擎。角色在持续推进的虚拟世界中自主生活、记忆、反思与社交，并经由 Web 或 QQ（OneBot v11/v12）与用户保持长期互动。
+基于大语言模型的多智能体虚拟小镇与长期陪伴引擎。24 个角色在持续推进的虚拟世界里按作息生活、记忆、反思与社交，并通过 Web 或 QQ（OneBot v11/v12）与用户保持长期互动。
 
-设计原则：**角色的状态与记忆由程序持久化驱动，而非依赖单轮提示词编造**。对话上下文引用角色在小镇中实际发生的行为、记忆与人际关系，离线期间世界时钟与角色作息仍按配置继续运转。
+核心原则：**角色状态与记忆由程序持久化驱动，不由单轮提示词编造**。所有状态变更经过 PostgreSQL 18 事务落库，对话上下文引用角色在小镇中实际发生过的行动、记忆与人际关系；用户离线期间，世界时钟与居民作息仍按配置持续运行。
+
+---
+
+## 架构概览
+
+支持单进程单容器本地运行（默认 `RUN_BACKGROUND_WORKERS=true`），也支持无状态 API 副本与分片 Worker 拆分水平扩展（`RUN_BACKGROUND_WORKERS=false` + `python -m src.worker`）：
+
+```text
+                       Web (React 19)  /  QQ (OneBot v11/v12)
+                                         │
+                                    Nginx 反向代理
+                                         │
+          ┌──────────────────────────────┴──────────────────────────────┐
+          ▼                                                             ▼
+  API / Gateway 平面（无状态，可水平扩展）                   仿真与后台维护平面（支持分片）
+  - FastAPI REST + SSE + /ws/chat + /ws/dashboard          - WorldEngine（分布式选主 + 5 阶演化链）
+  - CORS（外层）+ AuthMiddleware（JWT / API Key）           - ActorSupervisor（blake2b 一致性分片）
+  - DomainEventSubscriber（Pub/Sub + Stream 消费）         - System 1/2 认知 + ReAct + 记忆沉淀
+  - OneBotAdapter（反向 WS + Redis Streams 队列）          - OutboxRelay / EmbeddingWorker / 维护循环
+          │                                                             │
+          └──────────────────────────────┬──────────────────────────────┘
+                                         ▼
+     PostgreSQL 18 + pgvector（单一事实真相源 + Outbox）   +   Redis 8（热缓存 / 锁 / 总线 / Lua 控流）
+```
+
+详细架构与设计决策见 [总体架构设计](docs/architecture.md) 与 [ADR-0004](docs/adr/0004-postgresql-as-source-of-truth.md)。
 
 ---
 
@@ -96,8 +122,9 @@ uv run python scripts/eval_behavior.py
 ```
 
 启动成功后：
-- 后端 API：http://localhost:8001/docs
-- 前端：http://localhost:80
+- 前端（2D 地图与聊天）：http://localhost:80
+  - 演示栈账号：导演台 `admin / admin123`（可切换居民/导演双视角），居民陪伴账号 `resident / resident123`（也支持一键访客试玩）
+- 后端 OpenAPI 文档：http://localhost:8001/docs
 - Langfuse：http://localhost:3001（首次需创建账号 + API Key）
 - Grafana：http://localhost:3000
 - Jaeger：http://localhost:16686
@@ -119,6 +146,20 @@ cd packages/frontend
 pnpm install
 pnpm dev                         # http://localhost:5173
 pnpm run test:run                # 单次运行 Vitest 测试（非 watch 模式）
+```
+
+### 质量校验与离线评测
+
+```bash
+# 后端静态检查、严格类型检查与测试
+cd packages/backend
+uv run ruff check src/ tests/ scripts/ && uv run ruff format --check src/ tests/ scripts/
+uv run mypy src/ tests/
+uv run pytest -q
+
+# 前端静态检查、类型检查、单测与生产构建
+cd packages/frontend
+pnpm run lint && pnpm run typecheck && pnpm run test:run && pnpm run build
 ```
 
 ### 使用本地免费模型（Ollama / LM Studio / vLLM）
@@ -182,7 +223,7 @@ ONEBOT_GROUP_CHARACTER_MAP={"987654321":"01964000-0000-7000-8000-000000000002"}
 
 | 文档 | 内容 |
 |------|------|
-| [总体架构设计](docs/architecture.md) | 四平面架构、真相源契约、核心运行闭环与安全基线 |
+| [总体架构设计](docs/architecture.md) | 四平面架构、真相源契约、核心运行链路与安全基线 |
 | [角色设计](docs/character-design.md) | 角色档案、实时状态、记忆模型、计划系统、关系图谱与角色卡 |
 | [小镇设计](docs/town-design.md) | 世界地图、场景清单、移动矩阵、资源系统、节日与微事件 |
 | [世界引擎设计](docs/world-engine.md) | World Tick / Character Tick / 演化器链 / 作息 / 动态耗时 |

@@ -1,6 +1,6 @@
 # Action 系统设计
 
-> Action 是角色的原子行为单元。本文档定义 Action 的数据结构、分类、执行闭环、注册机制与事务化保证。
+> Action 是角色的原子行为单元。本文档定义 Action 的数据结构、分类、执行流程、注册机制与事务化保证。
 
 ---
 
@@ -60,9 +60,9 @@ class Action:
 
 ---
 
-## 三、执行闭环
+## 三、执行流程
 
-### 3.1 闭环阶段
+### 3.1 执行阶段
 
 ```text
 ① LLM 决策（System 2）
@@ -208,17 +208,17 @@ _decide（首次，tool_observations=[]）
 | 写 `action_records`                  | 行为记录持久化 |
 | 写 `memory_episodes`（含 embedding） | 记忆向量持久化 |
 | 更新 `relations`（社交场景）         | 关系图谱更新   |
-| 更新 `character_states`（PG 镜像）   | 持久状态对齐   |
+| 更新 `character_states`（PG 权威表） | 单一真相源落库（`version` CAS） |
 
-Redis 实时状态在事务提交后再写入（最终一致），失败时由 PG 镜像回灌。
+Redis 实时状态在 PG 事务提交后再经 `fenced_state_write` CAS 刷新，失败时入队 `reconcile.py` 由 PG 单向自愈。
 
 ### 3.5 执行器伪代码
 
 ```python
-async def execute_action(db: DB, redis: Redis, character_id: UUID, decision: Decision):
-    """Action 执行的原子化闭环"""
-    embedding_vec = await embed(episode_text(character_id, decision))
-
+async def execute_action(
+    db: DB, redis: Redis, lock_key: str, lock_token: str, character_id: UUID, decision: Decision
+):
+    """Action 执行的原子化事务与缓存刷新流程（严禁在事务内同步调 Embedding HTTP）"""
     async with db.session() as session:
         action_repo = ActionRepository(session)
         memory_repo = MemoryRepository(session)
@@ -246,11 +246,12 @@ async def execute_action(db: DB, redis: Redis, character_id: UUID, decision: Dec
         )
         await action_repo.add(record)
 
-        # 4. 写记忆向量（同一事务）
+        # 4. 写记忆文本（materialized=False, embedding=None，交由后台 EmbeddingWorker 异步批量向量化）
         episode = MemoryEpisode(
             character_id=character_id,
             content=f"{character.name} 在 {new_state.location} 执行了 {action.name}。理由: {decision.reason}",
-            embedding=embedding_vec,
+            embedding=None,
+            materialized=False,
             importance=estimate_importance(decision, action),
             timestamp=now(),
             action_id=action.id,
@@ -264,13 +265,12 @@ async def execute_action(db: DB, redis: Redis, character_id: UUID, decision: Dec
             for other_id in new_state.related_characters:
                 await relation_repo.adjust(character_id, other_id, action.social_impact)
 
-        # 6. 更新 PG 状态镜像
-        await state_repo.update(character_id, new_state)
-
+        # 6. CAS 更新 PG 权威状态与同事务 Outbox 事件
+        await state_repo.update(character_id, expected_version=state.version, **new_state.to_dict())
         # 事务在 contextmanager 退出时自动 commit
 
-    # 7. 事务提交后再写 Redis 实时状态
-    await redis.hset(f"char:{character_id}:state", mapping=new_state.to_dict())
+    # 7. PG 提交后再经 fencing CAS 刷新 Redis 热缓存（失锁拒写则入队对账自愈）
+    await fenced_state_write(redis, lock_key, lock_token, f"char:{character_id}:state", encode_state_mapping(new_state.to_dict()))
 
     # 8. 后置触发（异步）
     await schedule_post_action_hooks(character_id, episode)
@@ -278,7 +278,7 @@ async def execute_action(db: DB, redis: Redis, character_id: UUID, decision: Dec
 
 ### 3.6 多智能体交互：chat_with
 
-`chat_with` 是参数化 SOCIAL Action，`params.target_character_id` 指定对话对象。执行层（`CharacterTickEngine._handle_character_chat`）在状态变更前完成多智能体交互闭环：
+`chat_with` 是参数化 SOCIAL Action，`params.target_character_id` 指定对话对象。执行层（`CharacterTickEngine._handle_character_chat`）在状态变更前完成多智能体交互流程：
 
 1. **同场景校验**：目标必须在 `nearby_characters`（同 `location`）中，否则降级为 `wait`，不阻塞 Tick；
 2. **LLM 对话生成**：基于双方性格、关系亲密程度、当前情绪与场景，生成一段简短对话（双方各一两句，60–200 字），不暴露 Action/system 等工程概念；

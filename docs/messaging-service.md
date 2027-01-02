@@ -18,7 +18,7 @@
 
 1. **平台无关的核心流程**：`MessageService` 不感知具体平台，仅通过 `platform` 字段做差异化处理；
 2. **失败容错**：LLM 调用失败返回默认错误消息，不阻塞用户会话；单条事件处理失败不中断 WebSocket 连接；
-3. **事务边界**：用户消息与角色回复在同一数据库事务内提交，保证一致性；
+3. **短事务边界**：用户消息落库、事务外上下文装配与流式 LLM 生成、角色回复落库及可选摘要压缩拆分为独立短事务，严禁持有数据库连接等待外部 LLM/Embedding HTTP 往返；
 4. **成本可控**：每次 LLM 调用前检查预算与熔断器，调用后记录 usage；
 5. **安全防护**：用户输入经过 Prompt 注入检测、消毒、分隔符包裹三层防护后再进入 LLM。
 
@@ -32,8 +32,8 @@
 |------|------|----------|----------|------------|
 | **QQ** | OneBot v11 / v12 | 反向 WebSocket（NapCat / Lagrange 等实现主动连接本服务） | `/ws/onebot/v12` | `src/adapters/onebot.py` |
 | **飞书（规划中）** | Lark OpenAPI | `lark-python` SDK（**未落地**，无适配器文件；`platform` 枚举预留 `lark` 值） | - | - |
-| **Web** | WebSocket | FastAPI WebSocket 端点 | `/ws/chat/{character_id}` | `src/messaging/websocket.py` |
-| **API** | HTTP | 第三方集成（计划接入） | - | - |
+| **Web** | WebSocket | FastAPI WebSocket 端点（流式 Token + `cancel` 中断） | `/ws/chat/{character_id}` | `src/messaging/websocket.py` |
+| **API / SSE** | HTTP REST / SSE | 同步发送与 SSE 流式推送（支持 `incognito` 无痕模式） | `POST /api/v1/messages/send` / `/send/stream` | `src/api/messages.py` |
 
 **反向 WebSocket 说明**：传统 WebSocket 由客户端主动连接服务端，而 OneBot 反向 WebSocket 是指 OneBot 实现（如 NapCat、Lagrange）作为 WebSocket **客户端**主动连接本服务端。本服务端在 `/ws/onebot/v12` 端点接受连接，被动等待 OneBot 实现推送事件。这种模式的优点是无需在服务端配置 OneBot 的连接地址，部署更灵活。
 

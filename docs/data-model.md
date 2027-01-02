@@ -1,6 +1,6 @@
 # 数据模型设计
 
-> 本文档定义 AI Town 的全部数据库表结构、ER 关系、索引策略。所有持久化数据统一存储于 PostgreSQL 18 + pgvector，主键使用 UUID v7（时间有序），时间字段统一 TIMESTAMPTZ。
+> 本文档定义 AI Town 的全部 18 张数据库表结构、ER 关系与索引策略（对应终态迁移 `alembic/versions/0001`–`0004`）。所有持久化数据统一存储于 PostgreSQL 18 + pgvector，主键使用 UUID v7（时间有序），时间字段统一 `TIMESTAMPTZ`。
 
 ---
 
@@ -91,7 +91,7 @@ CREATE TABLE characters (
     voice_preset  TEXT,
     is_active     BOOLEAN NOT NULL DEFAULT TRUE,            -- 是否参与世界运行
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()        -- 0002_optimize 新增，触发器自动维护
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()        -- 触发器自动维护
 );
 
 CREATE INDEX idx_characters_traits    ON characters USING gin (traits jsonb_path_ops);
@@ -112,7 +112,7 @@ CREATE INDEX idx_characters_active    ON characters (is_active) WHERE is_active 
 | `created_at` | TIMESTAMPTZ | 创建时间 |
 | `updated_at` | TIMESTAMPTZ | 更新时间（触发器自动维护） |
 
-> ⚠️ **0002_optimize 迁移**：`personality` 列已删除，性格标签统一存储在 `traits.personality`（`list[str]`）。`updated_at` 字段+触发器新增。
+> 性格标签统一存储在 `traits.personality`（`list[str]`），不单独建列；`updated_at` 由通用 `update_updated_at()` 触发器维护。
 
 ### 3.2 character_states（实时权威状态）
 
@@ -129,17 +129,36 @@ CREATE TABLE character_states (
     mood_arousal      DOUBLE PRECISION NOT NULL DEFAULT 0.35,  -- 连续唤醒度 [0.0, 1.0]
     money             INT  NOT NULL DEFAULT 500,          -- 金钱
     inventory         JSONB,                              -- 物品栏（ORM 层 default={}）
-    current_action    JSONB,                              -- 当前动作 {action_id, params, end_time}
+    current_action    JSONB,                              -- 当前动作 {action_id, params, end_time, virtual_end_time}
+    action_ends_at    TIMESTAMPTZ,                        -- 当前动作虚拟结束时间
     phone_battery     INT  NOT NULL DEFAULT 75,           -- 手机电量 0-100
     social_energy     INT  NOT NULL DEFAULT 60,           -- 社交能量 0-100
-    version           INT  NOT NULL DEFAULT 1,            -- 乐观锁版本号（0002_optimize）
-    updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()  -- 自动更新触发器（0002_optimize）
-);
+    version           INT  NOT NULL DEFAULT 1,            -- 乐观锁版本号
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()  -- 触发器自动维护
+) WITH (fillfactor = 85);
 
 -- 启动时: SELECT * FROM character_states; → 灌入 Redis
 -- 更新时: ... SET version = version + 1 WHERE version = :old_version
--- updated_at 由通用 update_updated_at() 触发器自动更新
--- fillfactor=85 + autovacuum 调优（0002_optimize v4）
+-- fillfactor=85 + autovacuum (0.05 / 0.02) 支持高频原地 HOT 更新
+```
+
+#### 3.2.1 character_state_history（状态趋势历史，按月分区）
+
+```sql
+CREATE TABLE character_state_history (
+    id            UUID NOT NULL DEFAULT uuidv7(),
+    character_id  UUID NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+    location      VARCHAR(50),
+    stamina       INTEGER,
+    satiety       INTEGER,
+    mood          VARCHAR(20),
+    money         INTEGER,
+    phone_battery INTEGER,
+    social_energy INTEGER,
+    recorded_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (id, recorded_at)
+) PARTITION BY RANGE (recorded_at);
+-- 含月度分区与 character_state_history_default 兜底分区，供 2D 地图时间轴回放使用
 ```
 
 ### 3.3 action_records（行为历史，按月分区）
@@ -155,7 +174,7 @@ CREATE TABLE action_records (
     result             TEXT,
     duration_minutes   INT,
     location           TEXT,
-    related_characters UUID[] NOT NULL DEFAULT '{}',       -- 0013 迁移：JSONB→UUID[]
+    related_characters UUID[] NOT NULL DEFAULT '{}',
     timestamp          TIMESTAMPTZ NOT NULL DEFAULT now(), -- 执行时间（分区键）
     PRIMARY KEY (id, timestamp)
 ) PARTITION BY RANGE (timestamp);
@@ -171,67 +190,62 @@ CREATE TABLE action_records_default PARTITION OF action_records DEFAULT;
 
 CREATE INDEX idx_ar_char_time   ON action_records (character_id, timestamp DESC);
 CREATE INDEX idx_ar_action      ON action_records (action_id);
--- 0013 迁移后 related_characters 为 UUID[]，GIN 索引见 memory_episodes 的 idx_mem_related
 CREATE INDEX idx_ar_params      ON action_records USING gin (params jsonb_path_ops);
 ```
 
-### 3.4 memory_episodes（向量记忆，pgvector）
+### 3.4 memory_episodes（情景记忆，16 HASH 分区 + pgvector）
 
-> ⚠️ **性能优化（0002_optimize 迁移）**：表已改为按 `character_id` **HASH 分区**（16 分区，HASH 分区数固定，扩容需全表重分布）。HNSW 索引在**父表**创建，PostgreSQL 自动传播到所有子分区（含未来新增）。查询 `WHERE character_id = :cid` 触发分区裁剪，HNSW 只搜索该角色的数据（< 10ms），避免全局 HNSW + WHERE 过滤导致的召回率崩塌。
->
-> ⚠️ **外键修复（v4）**：`character_id` 已建立外键 `REFERENCES characters(id) ON DELETE CASCADE`。PostgreSQL 11+ 支持分区表引用非分区表，角色删除时记忆自动级联清理。
+> 按 `character_id` 分为 16 个 HASH 子分区（`MODULUS 16`），父表创建 `halfvec` HNSW 索引并自动传播到各子分区。查询带 `WHERE character_id = :cid` 时触发分区裁剪，只在单分区子图内检索，避免全局 HNSW 后过滤导致的召回率下降；`character_id` 带外键 `ON DELETE CASCADE`。
 
 ```sql
 CREATE TABLE memory_episodes (
     id                 UUID NOT NULL DEFAULT uuidv7(),
     character_id       UUID NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
-                                                                      -- 分区键（外键引用 characters.id）
     content            TEXT NOT NULL,
-    embedding          halfvec(4000),                       -- 与 EMBEDDING_DIM 对齐（启动自动同步，halfvec 上限 4000）
+    embedding          halfvec(2048),                       -- 默认 2048，与 EMBEDDING_DIM 自动同步（上限 4000）
     importance         INT  NOT NULL DEFAULT 5 CHECK (importance BETWEEN 1 AND 10),
     timestamp          TIMESTAMPTZ NOT NULL DEFAULT now(),
-    action_id          TEXT,
-    location           TEXT,
-    related_characters UUID[] NOT NULL DEFAULT '{}',
+    event_time         TIMESTAMPTZ,                         -- 事件实际发生时间（双时态）
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),  -- 归档计龄基准时间
+    action_id          VARCHAR(100),
+    location           VARCHAR(50),
+    related_characters UUID[] NOT NULL DEFAULT ARRAY[]::UUID[],
     is_reflected       BOOLEAN NOT NULL DEFAULT FALSE,
-    materialized       BOOLEAN NOT NULL DEFAULT FALSE,      -- embedding 是否已生成（异步 worker）
-    fail_count         INT  NOT NULL DEFAULT 0,             -- v3 新增：向量化失败次数，达 5 后熔断
-    last_error         TEXT,                                -- v3 新增：最近失败错误信息（截断 1000 字）
-    next_retry_at      TIMESTAMPTZ,                         -- v4 新增：下次重试时间，按指数退避（fail_count 越大间隔越长），NULL 表示未调度
-    source_type        TEXT NOT NULL DEFAULT 'action'
+    is_duplicate       BOOLEAN NOT NULL DEFAULT FALSE,      -- 改写式语义去重标记（余弦 >= 0.95）
+    materialized       BOOLEAN NOT NULL DEFAULT FALSE,      -- 向量是否已异步生成
+    fail_count         INT  NOT NULL DEFAULT 0,             -- 向量化失败计数（达 5 熔断）
+    last_error         TEXT,
+    next_retry_at      TIMESTAMPTZ,                         -- DB Lease 租约与指数退避重试时刻
+    source_type        VARCHAR(20) NOT NULL DEFAULT 'action'
                        CHECK (source_type IN ('action','conversation','reflection','event','gossip','archive')),
-    PRIMARY KEY (id, character_id)                          -- 分区表主键必须含分区键
+    trust_level        VARCHAR(24) NOT NULL DEFAULT 'agent_observed',
+    access_count       INTEGER NOT NULL DEFAULT 0,          -- 召回热度计数（抗衰减）
+    last_accessed_at   TIMESTAMPTZ,
+    PRIMARY KEY (id, character_id)
 ) PARTITION BY HASH (character_id);
--- ：内容全文检索表达式索引（0019 迁移），关键词查询不再完全依赖向量
+
 CREATE INDEX idx_mem_content_fts ON memory_episodes USING gin (to_tsvector('simple', content));
 
--- 16 个 HASH 分区（MODULUS 16，HASH 分区数固定，扩容到 32 需全表重分布）
+-- 16 个 HASH 分区（p00 ~ p15，均配 autovacuum 0.05 / 0.02；追加写为主不设 fillfactor）
 CREATE TABLE memory_episodes_p00 PARTITION OF memory_episodes FOR VALUES WITH (MODULUS 16, REMAINDER 0);
 CREATE TABLE memory_episodes_p01 PARTITION OF memory_episodes FOR VALUES WITH (MODULUS 16, REMAINDER 1);
 -- ... p02 ~ p15 同理
 
--- ⚠️ HNSW 索引在父表创建，PostgreSQL 自动传播到所有子分区（含未来新增）
---    无需手动为每个子分区建索引，避免运维噩梦
---    ef_construction=128 提升图构建精度（原 64 偏低）
 CREATE INDEX idx_mem_embedding_hnsw ON memory_episodes
     USING hnsw (embedding halfvec_cosine_ops)
     WITH (m = 16, ef_construction = 128);
 
--- 辅助索引（同样在父表创建，自动传播）
 CREATE INDEX idx_mem_char_time ON memory_episodes (character_id, timestamp DESC);
-CREATE INDEX idx_mem_char_imp  ON memory_episodes (character_id, importance DESC);
+CREATE INDEX idx_mem_char_imp  ON memory_episodes (character_id, importance);
 CREATE INDEX idx_mem_related   ON memory_episodes USING gin (related_characters);
 CREATE INDEX idx_mem_unreflected ON memory_episodes (character_id) WHERE is_reflected = FALSE;
--- v3: 排除 fail_count >= 5 的熔断记忆，避免 worker 反复拉取
---  (0020): 排序键为 timestamp（fetch_unmaterialized 实际 ORDER BY timestamp，修复 ORM/DDL 漂移）
 CREATE INDEX idx_mem_unmaterialized ON memory_episodes (timestamp)
     WHERE materialized = FALSE AND fail_count < 5;
---  (0020): 保留周期查询索引（fetch_retention_candidates 跨角色 importance<=6 的记忆）
 CREATE INDEX idx_mem_retention ON memory_episodes (importance, timestamp)
     WHERE importance <= 6;
 
--- 查询时调优（分区后可适当提高，单分区数据量小）
--- SET hnsw.ef_search = 100;
+-- 查询时事务内调优（防污染连接池）：
+-- SET LOCAL hnsw.ef_search = 100;
 ```
 
 | 字段 | 变更 | 说明 |
@@ -243,26 +257,28 @@ CREATE INDEX idx_mem_retention ON memory_episodes (importance, timestamp)
 
 > **异步 embedding**：记忆写入时 `materialized=false, embedding=NULL`，不阻塞 Tick 循环。后台 [EmbeddingWorker](../packages/backend/src/memory/embedding_worker.py) 批量拉取并生成向量。
 
-### 3.5 reflections（反思总结）
+### 3.5 reflections（两层认知反思 + HNSW 向量索引）
 
 ```sql
 CREATE TABLE reflections (
-    id                 UUID PRIMARY KEY DEFAULT uuidv7(),
-    character_id       UUID NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
-    content            TEXT NOT NULL,                    -- 反思内容
-    created_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+    id                    UUID PRIMARY KEY DEFAULT uuidv7(),
+    character_id          UUID NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+    content               TEXT NOT NULL,
+    tier                  INTEGER NOT NULL DEFAULT 1,         -- 1=批次主题反思，2=跨期元反思
+    importance            INTEGER NOT NULL DEFAULT 5,
+    source_reflection_ids JSONB,                              -- tier=2 来源的 tier=1 反思 ID 列表
+    embedding             halfvec(2048),                      -- 与 EMBEDDING_DIM 自动同步
+    created_at            TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- ⚠️ related_episodes 字段已在 0002_optimize v5 迁移中删除
---    关联记忆通过 reflection_sources 中间表管理（复合外键 ON DELETE CASCADE）
-
-CREATE INDEX idx_refl_char_time ON reflections (character_id, created_at DESC); -- 0016 补建
+CREATE INDEX idx_refl_char_time ON reflections (character_id, created_at DESC);
+CREATE INDEX idx_reflections_embedding ON reflections
+    USING hnsw (embedding halfvec_cosine_ops) WITH (m = 16, ef_construction = 128);
 ```
 
 #### 3.5.1 reflection_sources（反思来源中间表）
 
-> ⚠️ **改进（0002_optimize v3 迁移）**：替代 `reflections.source_memory_ids UUID[]`，解决数组无法建立外键约束的问题。
-> v3 修复：增加 `memory_character_id` 字段，与 `memory_id` 组成**复合外键**引用 `memory_episodes(id, character_id) ON DELETE CASCADE`，真正保证参照完整性。
+> 通过复合外键 `(memory_id, memory_character_id)` 引用分区表 `memory_episodes(id, character_id) ON DELETE CASCADE`，保证参照完整性。
 
 ```sql
 CREATE TABLE reflection_sources (
@@ -279,24 +295,53 @@ CREATE TABLE reflection_sources (
 CREATE INDEX idx_refl_sources_memory ON reflection_sources (memory_id, memory_character_id);
 ```
 
-### 3.6 plans（长期规划）
+### 3.6 plans（长期/短期/当日计划与对话承诺）
 
 ```sql
 CREATE TABLE plans (
-    id            UUID PRIMARY KEY DEFAULT uuidv7(),
-    character_id  UUID NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
-    type          TEXT,                                   -- 计划类型：long_term/short_term
-    title         TEXT,                                   -- 计划标题
-    description   TEXT,                                   -- 计划描述
-    status        TEXT,                                   -- active/completed/abandoned（ORM 层 default='active'）
-    priority      INT  NOT NULL DEFAULT 3,                -- 优先级 1-5
-    deadline      TIMESTAMPTZ,                            -- 截止时间
-    progress      INT  NOT NULL DEFAULT 0,                -- 进度 0-100
-    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()      -- 0002_optimize 新增，触发器自动维护
+    id             UUID PRIMARY KEY DEFAULT uuidv7(),
+    character_id   UUID NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+    type           VARCHAR(20) NOT NULL,                 -- long_term / short_term / daily
+    title          VARCHAR(200) NOT NULL,
+    description    TEXT,
+    reason         TEXT,
+    status         VARCHAR(20) NOT NULL DEFAULT 'active', -- active / completed / abandoned / expired
+    priority       INTEGER NOT NULL DEFAULT 3,           -- 1-5
+    deadline       TIMESTAMPTZ,
+    plan_date      DATE,                                 -- daily 计划幂等日期键
+    progress       INTEGER NOT NULL DEFAULT 0,           -- 0-100
+    extend_count   INTEGER NOT NULL DEFAULT 0,
+    source_user_id VARCHAR(100),                         -- 对话承诺来源用户 ID
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE INDEX idx_plans_char_status ON plans (character_id, status); -- 0016 补建
+CREATE INDEX idx_plans_char_status ON plans (character_id, status);
+CREATE UNIQUE INDEX uq_plans_daily_char_date
+    ON plans (character_id, plan_date, title) WHERE type = 'daily' AND plan_date IS NOT NULL;
+CREATE INDEX idx_plans_source_user
+    ON plans (character_id, source_user_id) WHERE source_user_id IS NOT NULL;
+```
+
+#### 3.6.1 character_facts（双时态世界与邻里语义事实账本）
+
+```sql
+CREATE TABLE character_facts (
+    id                  UUID PRIMARY KEY DEFAULT uuidv7(),
+    character_id        UUID NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+    subject             VARCHAR(80) NOT NULL,
+    predicate           VARCHAR(60) NOT NULL,
+    content             TEXT NOT NULL,
+    trust_level         VARCHAR(24) NOT NULL DEFAULT 'agent_observed',
+    source_character_id UUID REFERENCES characters(id) ON DELETE SET NULL,
+    valid_from          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    invalidated_at      TIMESTAMPTZ,
+    superseded_by       UUID,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_char_facts_active
+    ON character_facts (character_id, subject, valid_from DESC) WHERE invalidated_at IS NULL;
 ```
 
 ### 3.7 relations（角色关系）
@@ -409,10 +454,9 @@ CREATE INDEX idx_world_events_created_at  ON world_events (created_at);  -- 0014
 
 ### 3.11 world_snapshots（世界快照，冷启动恢复）
 
-> 每 1000 Tick 存一次完整世界状态快照。冷启动时从最新快照开始，仅回放之后的增量事件。
+> 定期存一次完整世界状态快照。冷启动时从最新快照开始，仅回放之后的增量事件。
 
 ```sql
--- 表结构在 0001_init 中创建，0002_optimize v3 保留（v2 曾误删）
 CREATE TABLE world_snapshots (
     id             UUID PRIMARY KEY DEFAULT uuidv7(),
     tick_id        BIGINT NOT NULL,                      -- 快照对应的 Tick 序号
@@ -425,6 +469,23 @@ CREATE TABLE world_snapshots (
 );
 
 CREATE INDEX idx_world_tick ON world_snapshots (tick_id);
+```
+
+#### 3.11.1 outbox_events（Transactional Outbox 领域事件表）
+
+```sql
+CREATE TABLE outbox_events (
+    id             UUID PRIMARY KEY DEFAULT uuidv7(),
+    event_type     VARCHAR(80) NOT NULL,
+    aggregate_type VARCHAR(50) NOT NULL,
+    aggregate_id   VARCHAR(100) NOT NULL,
+    payload        JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    published_at   TIMESTAMPTZ
+);
+
+CREATE INDEX idx_outbox_unpublished ON outbox_events (created_at) WHERE published_at IS NULL;
+CREATE INDEX idx_outbox_aggregate   ON outbox_events (aggregate_type, aggregate_id);
 ```
 
 ### 3.12 character_diaries（角色日记）
@@ -463,10 +524,39 @@ CREATE TABLE person_memories (
     last_interaction_at  TIMESTAMPTZ,                      -- 最后互动时间
     created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (character_id, user_id) -- 0008 实际定义：platform 不参与唯一性
+    UNIQUE (character_id, user_id) -- platform 不参与唯一性
 );
 
 CREATE INDEX idx_person_mem_character_heat ON person_memories (character_id, heat DESC, last_interaction_at DESC);
+```
+
+#### 3.13.1 person_memory_entries（双时态用户事实条目与原句溯源）
+
+```sql
+CREATE TABLE person_memory_entries (
+    id                UUID PRIMARY KEY DEFAULT uuidv7(),
+    character_id      UUID NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+    user_id           VARCHAR(100) NOT NULL,
+    platform          VARCHAR(20) NOT NULL DEFAULT 'web',
+    content           TEXT NOT NULL,
+    embedding         halfvec(2048),
+    compacted         BOOLEAN NOT NULL DEFAULT FALSE,
+    valid_from        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    invalidated_at    TIMESTAMPTZ,
+    superseded_by     UUID,
+    trust_level       VARCHAR(24) NOT NULL DEFAULT 'user_claimed',
+    source_message_id UUID REFERENCES messages(id) ON DELETE SET NULL,
+    source_quote      TEXT,                               -- 不可变原句摘录（最多 160 字）
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_pmem_entries_lookup ON person_memory_entries (character_id, user_id, compacted, created_at DESC);
+CREATE INDEX idx_pmem_entries_valid  ON person_memory_entries (character_id, user_id, created_at)
+    WHERE compacted = FALSE AND invalidated_at IS NULL;
+CREATE INDEX idx_pmem_entries_embedding ON person_memory_entries
+    USING hnsw (embedding halfvec_cosine_ops) WITH (m = 16, ef_construction = 128);
+CREATE INDEX idx_pmem_entries_source_msg ON person_memory_entries (source_message_id)
+    WHERE source_message_id IS NOT NULL;
 ```
 
 | event_type | payload 示例 |
@@ -540,39 +630,27 @@ LIMIT :top_k;
 
 > **评分公式说明**（`memory_repo.py` `_HYBRID_SCORE_SQL` 单一真相源）：`final_score = (sim_score × 0.6 + importance × 0.25) × (0.25 + 0.75 × e^(−天数/30))`。`importance` 权重 0.25（审查记忆-03），指数衰减设 25% 下限，`GREATEST(0, ·)` 钳制时钟回拨。
 
-### 5.3 反思层检索
+### 5.3 反思层向量检索
 
-> ⚠️ `reflections` 表已移除 `embedding` 字段（v5 简化），反思检索改用 `content` 全文匹配或应用层合并。
+`reflections` 表具备 `embedding halfvec(2048)` 列与 `idx_reflections_embedding` HNSW 索引（见 `0002_memory_and_cognition`），反思保存时生成向量，决策感知阶段优先按当前情境做语义召回（元反思 `tier = 2` 优先），不足时按时间倒序补齐：
 
 ```sql
--- 反思按时间倒序拉取（应用层再用 LLM 重排或与记忆联合检索）
-SELECT id, content
+SELECT id, content, tier, importance
 FROM reflections
-WHERE character_id = :cid
-ORDER BY created_at DESC
-LIMIT 20;
+WHERE character_id = :cid AND embedding IS NOT NULL
+ORDER BY tier DESC, embedding <=> :q_vec
+LIMIT 5;
 ```
 
-### 5.4 联合检索（应用层合并）
+### 5.4 HNSW 查询时调优与四信号 RRF
 
 ```sql
--- 原始记忆向量检索 + 反思按时间拉取，应用层按 final_score 合并排序
-SELECT 'memory' AS kind, id, content AS text, embedding <=> :q_vec AS dist
-FROM memory_episodes WHERE character_id = :cid
-ORDER BY embedding <=> :q_vec LIMIT :top_k;
--- UNION ALL
--- SELECT 'reflection', id, content, 0 FROM reflections WHERE character_id = :cid
--- ORDER BY created_at DESC LIMIT 5;
--- ⚠️ reflections 无 embedding 字段，反思合并由应用层用 LLM 重排实现
+-- 事务级调整搜索宽度（SET LOCAL 避免污染连接池），候选池放大至 top_k * 4
+SET LOCAL hnsw.ef_search = 100;
+SELECT ... FROM memory_episodes WHERE character_id = :cid ORDER BY embedding <=> :q_vec LIMIT :top_k * 4;
 ```
 
-### 5.5 HNSW 查询时调优
-
-```sql
--- 会话级调整搜索宽度 (越大召回越高, 延迟越大)
-SET LOCAL hnsw.ef_search = 80;
-SELECT ... FROM memory_episodes ORDER BY embedding <=> :q_vec LIMIT 10;
-```
+应用层 `src/db/repositories/memory_search.py` 在 SQL 混合打分（含 `LN(1 + access_count)` 召回抗衰减）之上叠加 1-hop 同场邻里 GIN 补充召回、词法二元组重叠与 RRF（$k = 60$）重排。
 
 ---
 

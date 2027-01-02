@@ -319,7 +319,7 @@ await engine.pause_character(character_id)
 | `character.tick` | `character_id`, `tick_duration`, `decision_action` |
 | `character.perceive` | `character_id`, `memories_retrieved` |
 | `character.decide` | `character_id`, `candidates_count`, `model` |
-| `character.execute` | `character_id`, `action_id`, `duration_minutes` |
+| `action.execute` | `character_id`, `action_id`, `duration_minutes` |
 
 详见 [可观测性设计](observability.md)。
 
@@ -331,7 +331,7 @@ await engine.pause_character(character_id)
 |------|------|
 | 角色设计 | [character-design.md](character-design.md) |
 | 小镇与场景 | [town-design.md](town-design.md) |
-| Action 系统与执行闭环 | [action-system.md](action-system.md) |
+| Action 系统与执行流程 | [action-system.md](action-system.md) |
 | 记忆系统 | [memory-system.md](memory-system.md) |
 | 数据模型 | [data-model.md](data-model.md) |
 

@@ -67,7 +67,7 @@ pnpm run lint && pnpm run typecheck && pnpm run test:run && pnpm run build
 
 ## 提交什么不该提交什么
 
-| ✅ 提交 | ❌ 不提交 |
+| 应提交 | 不应提交 |
 |--------|----------|
 | 源码 + 对应测试 | `.env`（真实密钥）、`data/` 运行时数据 |
 | 文档更新（与代码同步） | IDE 配置、临时脚本、日志 |

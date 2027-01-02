@@ -50,7 +50,7 @@
 | `LLM_PRICE_IMAGE_USD`         | 否   | 0.04                                   | 图像单次生成定额估价（USD），纳入统一预算控制                            |
 | `LLM_PRICE_VIDEO_USD`         | 否   | 0.25                                   | 视频单次生成定额估价（USD），纳入统一预算控制                            |
 | `LLM_MODEL_PRICES`            | 否   | `""`                                   | 按模型单价覆盖（JSON，如 `{"gpt-4o-mini": {"input": 0.15, "output": 0.6}}`） |
-| `EMBEDDING_DIM`               | 否   | 2048                                   | 向量维度，与 PG `halfvec(2048)` 物理列对齐；改值须新迁移重建列与 HNSW 索引 |
+| `EMBEDDING_DIM`               | 否   | 2048                                   | 向量维度，与 PG `halfvec` 物理列对齐（上限 4000）；改值后启动期由 `sync_embedding_dim()` 在 PG advisory lock 保护下自动重建三表列与 HNSW 索引并重排 `memory_episodes` 向量化 |
 | `EMBEDDING_PROBE_ENABLED`     | 否   | `true`                                 | 启动时对 `MODEL_EMBEDDING` 做真实调用，校验输出维度与 `EMBEDDING_DIM` 一致；维度错配 fail-fast，调用失败告警放行。离线开发可置 `false` 跳过 |
 
 ### 1.4 保留与治理（Retention）
